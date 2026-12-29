@@ -266,14 +266,21 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 
 - PUB and PEER replay merge by offset. The reader drops duplicates.
 - A reader's SUB joins a partition's live topic once the broker replies
-  SUBSCRIBED, which admits it. Going live cancels only the replay stream, so
-  the grant and the SUBSCRIBE stay. An acceptance after a reset or a quiet
-  refresh renews the SUBSCRIBE, which the broker may have refused or revoked
-  meanwhile; a replay that repairs a gap keeps it. The SUB cancels the topic
-  once the subscription ends, before the broker closes a connection that
-  keeps it.
+  SUBSCRIBED, which admits it. The reader goes live after eight publications
+  in a row, each within `refresh` of the one before. A partition with rarer
+  records keeps its replay and gets every record on both paths. To cancel the
+  replay for each record, and to open another after the silence, took more
+  messages.
+- Going live cancels only the replay stream, so the grant and the SUBSCRIBE
+  stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,
+  which the broker may have refused or revoked meanwhile; a replay that
+  repairs a gap keeps it. The SUB cancels the topic once the subscription
+  ends, before the broker closes a connection that keeps it.
 - `TopicReaderConfig::refresh` sets how long a quiet partition waits before
-  it checks for a lost final record.
+  it checks for a lost final record, and how often one without a leader asks
+  for its route. Brokers report a new leader on their own, and refuse requests
+  for partitions they do not lead. So a partition that a broker serves asks
+  only after 64 of these intervals without a record.
 - SUBSCRIBED reports the confirmed end. A replay that stays quiet short of
   it, or of a held publication, lost its final frame, as when the data
   connection was still reconnecting. The reader subscribes again from its
@@ -348,15 +355,29 @@ On the broker:
   PEER.
 - A reply to a full destination waits for that destination's send progress.
   Later replies to it keep their order. Other destinations continue.
+- Partitions whose message finds no room line up for that destination. Room
+  that gets free wakes as many of them as it fits, oldest first. So a client
+  that reads hundreds of a shard's partitions slowly costs the shard no more
+  visits than its messages.
 - Dequeue frees a queue slot. Bytes return when the last payload alias drops.
 - Control frames up to 4 KiB reach OMQ as copies, so frames queued for a
   stalled peer hold no shard budget. OMQ's per-peer queue bound limits them.
-- A publication the port refuses for one second drops. PEER repairs it.
+- A shard sends up to 64 publications before subscribers release the first, and
+  no more bytes than two of the largest messages. The dispatcher answers none.
+  One that finds no room for a second drops. PEER repairs it.
+- A partition's next small publication waits until the last one is released, so
+  records that come meanwhile share it. Compressed batches below 16 KiB of
+  records are unpacked for that when several wait. After a message with 16 KiB
+  or more the next one follows at once, up to eight of them.
 - OMQ provides fairness between connections inside each socket.
 
 On the SDK:
 
 - `send` waits while the writer's local intake is full.
+- A request to a broker takes one of a fixed number of slots until its reply.
+  A caller that finds none free waits in a task of the SDK owner, so one that
+  is no longer polled takes no slot from the others. A slot that comes after
+  the caller gave up goes to the next.
 - A full live lane drops publications. The reader repairs them over PEER.
 - A full replay lane pauses that broker source. Readers sharing a connection
   share that pressure. `ReaderLinkLimits` bounds both lanes.
@@ -366,6 +387,10 @@ On the SDK:
   a reader nobody reads cannot hold up the others.
 - PUB owns separate backing and drops under pressure, so a slow consumer
   cannot pin writer memory.
+- The partitions of a shard write messages for readers to one buffer. Up to
+  64 KiB leave as a copy of their size. A larger message takes the buffer
+  along, up to eight at a time, and more leave as copies. So a partition with
+  little traffic does not cost a buffer for the largest message.
 
 ## Partition scheduling
 
@@ -376,6 +401,11 @@ On the SDK:
   wakes itself, instead of waiting for later turns.
 - Freed reply slots and returned port capacity wake the shard only after a
   send was refused.
+- All readers of a partition share one read buffer, one read at a time. A
+  reader holds it only while its read runs or its records are on their way
+  out. When the journal takes no read at the moment, it gives the buffer back.
+- A partition checks which clients are still connected when a link changed,
+  not at each visit.
 - Detached storage jobs, such as sealed index builds, get two polls per
   journal turn, each at most two cooperative steps. A long build runs
   between partition steps instead of holding the shard for tens of
@@ -390,6 +420,8 @@ On the SDK:
   storage lane completes any job, also one of another partition.
 - The shard finds marked partitions in a bit set and due timers in an
   ordered set, so a turn costs what it visits, not what the shard holds.
+  After a turn it looks only at the partitions it visited for a new leader, a
+  route to tell clients, or progress that needs a first start.
 - A periodic safety sweep visits the next sixteen partitions, so a shard
   with more takes several intervals to see each once. Work that only the
   sweep finds counts as `partition_sweep_progress`; a nonzero value means a
@@ -788,8 +820,8 @@ the broker plan. Startup rejects conflicting active contexts.
 | `cpus`, `progress_cpu`, `aio_cpu` | Worker CPU pinning; empty `cpus` means none |
 | `aio_depth` | Kernel-outstanding direct writes |
 | `max_inflight` | Ordinary physical jobs in execution |
-| `queued_jobs`, `queued_bytes` | Retained ordinary jobs and bytes |
-| `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes |
+| `queued_jobs`, `queued_bytes` | Retained ordinary jobs and bytes, 256 and 128 MiB unless set. More where many shards share the controller: each takes at least two jobs, and room for twice the largest APPEND |
+| `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes; at least two jobs per shard |
 | `open_handles` | Open file and directory descriptors besides locks; idle handles give theirs up |
 
 `[brokers.NAME.devices.DEV.check]` turns on the

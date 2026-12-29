@@ -257,8 +257,7 @@ impl OwnedJournal {
         )?;
         owner.committed_base = committed_base;
         if fresh {
-            owner.restore_dedup().await?;
-            owner.restore_held().await?;
+            identities::restore_windows(&mut owner).await?;
         }
         Ok((owner, startup))
     }

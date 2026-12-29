@@ -6,7 +6,7 @@ mod retention;
 mod service;
 mod wire;
 use super::inproc::Inbox;
-use super::{PublicationResult, ReplyError, RouteState, ServiceError};
+use super::{ReplyError, RouteState, ServiceError};
 use crate::{
     dispatch::{self, Budget, Class},
     signal::Closed,
@@ -74,10 +74,6 @@ enum Command {
         message: Message,
         reply: oneshot::Sender<Completion<ReplyResult>>,
     },
-    Publication {
-        message: Message,
-        reply: oneshot::Sender<Completion<PublicationResult>>,
-    },
     Route(oneshot::Sender<Completion<RouteResult>>),
     /// A partition install or withdrawal.
     Install(oneshot::Sender<Completion<InstallResult>>),
@@ -90,9 +86,6 @@ impl Request {
         let retention = self.retention;
         match (self.command, status) {
             (Command::Reply { message, reply }, Status::Reply(result)) => {
-                finish(reply, result.map_err(|error| (error, message)), retention);
-            }
-            (Command::Publication { message, reply }, Status::Publication(result)) => {
                 finish(reply, result.map_err(|error| (error, message)), retention);
             }
             (Command::Route(reply), Status::Route(result)) => {
@@ -148,10 +141,10 @@ pub struct Port {
     watch: Arc<Watch>,
     /// `watch` as the lanes' waker.
     watcher: Waker,
-    /// Requests whose completion wakes the shard. A data reply or a
-    /// publication holds its payload, such as a read arena or a publication
-    /// body, until its completion, and a route has a waiting publisher. A
-    /// control reply frees only port capacity and the caller's slot.
+    /// Requests whose completion wakes the shard. A data reply holds its
+    /// payload, such as a read arena, until its completion, and a route has a
+    /// waiting publisher. A control reply frees only port capacity and the
+    /// caller's slot.
     watched: usize,
     /// The last admission was refused; completions free its capacity.
     refused: bool,
@@ -248,13 +241,15 @@ impl Port {
     }
 
     /// Queue one leader publication through the data lane. The dispatcher
-    /// validates its owning shard and current source before PUB admission.
-    /// Full capacity preserves the message; no control capacity is consumed.
+    /// validates its owning shard and current source before PUB admission, and
+    /// drops one that fails: PEER repairs any loss, so nobody waits for an
+    /// answer. Full capacity preserves the message; no control capacity is
+    /// consumed.
     pub fn try_publish(
         &mut self,
         message: Message,
         retained_bytes: usize,
-    ) -> Result<Pending<PublicationResult>, (PortError, Message)> {
+    ) -> Result<(), (PortError, Message)> {
         if message.len() != 4
             || message
                 .part_slice(0)
@@ -268,10 +263,10 @@ impl Port {
         if self.capacity.limits[2] == Budget::default() {
             return Err((PortError::Publication, message));
         }
-        match self.send(2, Class::Data, bytes, wire::Body::Publication(&message)) {
-            Ok(sent) => Ok(self.track(sent, |reply| Command::Publication { message, reply })),
-            Err(error) => Err((error, message)),
-        }
+        // The aliases on their way to subscribers keep the charge.
+        self.send(2, Class::Data, bytes, wire::Body::Publication(&message))
+            .map(drop)
+            .map_err(|error| (error, message))
     }
 
     /// Publish one actor's current route observation through this shard's
@@ -480,8 +475,13 @@ impl Port {
         bytes: usize,
         body: wire::Body<'_>,
     ) -> Result<Sent, PortError> {
-        // Only a control reply's completion waits for the next collection.
-        let watched = class == Class::Data || !matches!(body, wire::Body::Reply { .. });
+        // A control reply's completion waits for the next collection, and a
+        // publication has none.
+        let watched = match body {
+            wire::Body::Reply { .. } => class == Class::Data,
+            wire::Body::Publication(_) => false,
+            _ => true,
+        };
         let next_id = self.next_id.checked_add(1).ok_or(PortError::Exhausted)?;
         self.collect_results()?;
         let (queue, retention) = match self.capacity.reserve(bucket, bytes) {

@@ -1,22 +1,24 @@
 //! Bounded subscriptions on established shared broker links. No sockets or tasks.
 
+mod buffers;
 mod grants;
+mod outgoing;
 mod output;
 mod publication;
 mod receive;
 
 use super::{ActorError, NativeReceive, PartitionActor, reader_cursor::Cursor};
-use crate::scratch::Scratch;
 use crate::transport::Frames;
 use crate::{
     frontend::{Kind, Link, Links, ShardGrants},
-    reader_service::{Delivery, Failure, reader_frame},
+    reader_service::{Delivery, Failure},
     replica_journal::{PartitionReadBuffer, PartitionReadLimits, ReplicaJournal},
-    replicated::payload::Payload,
 };
+pub(super) use buffers::Buffers;
 use bytes::Bytes;
 use futures::task::AtomicWaker;
 use omq_tokio::{Message, TrySendError};
+use outgoing::Outgoing;
 use ozzy_proto::{
     Envelope, LinkSessionId, NodeId, Opcode, PartitionIncarnation, SubscriptionId,
     data::DataLimits, decode_packet, nack::AuthorityHint, reader,
@@ -57,7 +59,7 @@ struct Client {
 #[derive(Debug)]
 struct Slot {
     peer: NodeId,
-    payload: Payload,
+    outgoing: Outgoing,
     delivery: Delivery<Cursor>,
     pending: Option<Message>,
     /// The resolved start and the confirmed end when it resolved.
@@ -66,6 +68,11 @@ struct Slot {
 }
 
 impl Slot {
+    /// Whether a visit may have something to do beside sending `pending`.
+    fn wants_visit(&self) -> bool {
+        self.reply_due || self.delivery.schedule.is_runnable()
+    }
+
     /// The cursor for a SUBSCRIBE that replaces this slot's. A client that gives
     /// up waiting sends its start again in a new subscription. A search for a
     /// message ID can take longer than that, so the client gets its result, not
@@ -98,10 +105,13 @@ pub(super) struct SharedReaders {
     slots: Vec<Slot>,
     live: Vec<LiveReader>,
     pool: PartitionReadBuffer,
-    metadata: Scratch,
+    /// The shard's, where each message is written.
+    buffers: Buffers,
     rejection: Option<Message>,
     next: usize,
     observed: Option<(Scope, JournalGeneration, Prefix)>,
+    /// Generation of the links that every subscription was checked against.
+    checked: Option<u64>,
     /// Registered by each visit before it checks reader state. Returned read
     /// arenas and payloads, also from transport threads, wake it.
     wake: Arc<AtomicWaker>,
@@ -125,6 +135,7 @@ impl SharedReaders {
         config: SharedReaderConfig,
         links: Links,
         grants: Option<ShardGrants>,
+        buffers: Buffers,
     ) -> Result<Self, ActorError> {
         let (group, local, _) = actor.native_identity();
         let (_, journal) = actor.read_access().ok_or(ActorError::StartupMismatch)?;
@@ -153,7 +164,8 @@ impl SharedReaders {
             },
             wake.clone(),
         );
-        let publication = publication::Publication::new(journal, config, wake.clone())?;
+        let publication =
+            publication::Publication::new(journal, config, buffers.clone(), wake.clone())?;
         Ok(Self {
             local,
             config,
@@ -161,10 +173,11 @@ impl SharedReaders {
             slots: Vec::new(),
             live: Vec::new(),
             pool,
-            metadata: Scratch::new(config.limits.envelope.max_metadata_bytes),
+            buffers,
             rejection: None,
             next: 0,
             observed: None,
+            checked: None,
             wake,
             publication,
             grants: grants.map(|shard| {
@@ -202,7 +215,14 @@ impl SharedReaders {
             .map(|link| Client { peer, link })
     }
 
+    /// Drop what belongs to closed or replaced links. Links change rarely, and
+    /// a partition may have hundreds of readers.
     fn discard_stale(&mut self) {
+        // Read before the links, so a change meanwhile has them checked again.
+        let generation = self.links.generation();
+        if self.checked.replace(generation) == Some(generation) {
+            return;
+        }
         let links = &self.links;
         let before = (self.slots.len(), self.live.len());
         let current = |peer, session| {

@@ -105,8 +105,7 @@ impl OwnedJournal {
         let driver = Driver::recover(config.configuration, generation, applied, config.writeback)?;
         let mode = Mode::Local(config.configuration);
         let mut owner = Self::from_open(&config, mode, journal, Some(images), Some(reader))?;
-        owner.restore_dedup().await?;
-        owner.restore_held().await?;
+        super::identities::restore_windows(&mut owner).await?;
         Ok((owner, driver))
     }
 }

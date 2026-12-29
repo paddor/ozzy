@@ -42,15 +42,14 @@ async fn publication_gap() {
     };
     // Establish and then retire the initial replay subscription using PUB.
     wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
+    let first = publication(authority.primary, source, 0, &[(50, 0)], harness.wire);
     links
-        .inject_reader_publication(
-            authority.primary,
-            &publication(authority.primary, source, 0, &[(50, 0)], harness.wire),
-        )
+        .inject_reader_publication(authority.primary, &first)
         .await;
-    let first = harness.drive(reader.next(), true).await.unwrap();
-    assert_eq!(first.offset, Offset::ZERO);
-    drop(first);
+    let record = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(record.offset, Offset::ZERO);
+    drop(record);
+    repeat_publication(&links, &mut reader, authority.primary, &first).await;
     wait_for_request(&mut harness, &mut reader, Opcode::Unsubscribe).await;
     harness.readers.hold_records = false;
     links
@@ -62,7 +61,7 @@ async fn publication_gap() {
     let mut repaired = None;
     {
         let mut next = pin!(reader.next());
-        for _ in 0..10000 {
+        for () in rounds() {
             harness.pump(true);
             if let Poll::Ready(record) = futures::poll!(next.as_mut()) {
                 repaired = Some(record.unwrap());
@@ -115,21 +114,43 @@ pub(super) async fn open_writer(harness: &mut Harness, links: &BrokerLinks) -> S
         .unwrap()
 }
 
+/// Bring the last publication as often as it takes to end replay. The link
+/// queues one frame per subscription, so they come one at a time.
+async fn repeat_publication(
+    links: &BrokerLinks,
+    reader: &mut TopicReader,
+    broker: NodeId,
+    last: &Message,
+) {
+    for _ in 1..ozzy_core::live::LIVE_RUN {
+        links.inject_reader_publication(broker, last).await;
+        assert!(reader.try_next().unwrap().is_none(), "a duplicate");
+    }
+}
+
 pub(super) async fn wait_for_request(
     harness: &mut Harness,
     reader: &mut TopicReader,
     opcode: Opcode,
 ) {
     let mut next = pin!(reader.next());
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(true);
-        assert!(futures::poll!(next.as_mut()).is_pending());
+        // The broker may have answered already: do not poll the reader again.
         if harness.readers.requests.iter().any(|(op, _)| *op == opcode) {
             return;
         }
+        assert!(futures::poll!(next.as_mut()).is_pending());
         tokio::task::yield_now().await;
     }
     panic!("reader did not request {opcode:?}");
+}
+
+fn subscribes(harness: &Harness) -> usize {
+    let requests = harness.readers.requests.iter();
+    requests
+        .filter(|(opcode, _)| *opcode == Opcode::Subscribe)
+        .count()
 }
 
 async fn scenario() {
@@ -144,9 +165,11 @@ async fn scenario() {
         .unwrap();
     {
         let mut next = pin!(reader.next());
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + SETTLE;
+        while subscribes(&harness) < 2 {
             harness.pump(true);
             assert!(futures::poll!(next.as_mut()).is_pending());
+            assert!(std::time::Instant::now() < deadline, "no subscriptions");
             tokio::task::yield_now().await;
         }
         // The initial route watch may arrive after the first poll. Let that
@@ -158,16 +181,7 @@ async fn scenario() {
             tokio::task::yield_now().await;
         }
     }
-    assert_eq!(
-        harness
-            .readers
-            .requests
-            .iter()
-            .filter(|(opcode, _)| *opcode == Opcode::Subscribe)
-            .count(),
-        2,
-        "both replay subscriptions must be requested"
-    );
+    assert_eq!(subscribes(&harness), 2, "one replay subscription each");
     let quiet_at = clock.now();
     assert_eq!(
         reader.checkpoint().positions,
@@ -379,7 +393,7 @@ async fn lost_final_frame() {
         .unwrap();
     // Socket workers run independently of virtual time. Observe acceptance
     // at the resolved offset and the lost frame before advancing time.
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(true);
         assert!(futures::poll!(pin!(reader.next())).is_pending());
         if harness.readers.unroutable_records == 0
@@ -452,17 +466,16 @@ async fn received_frames() {
         partition: multiple::incarnation(0),
         owner_epoch: 1,
     };
-    // The first live frame retires the replay subscription.
+    // A run of live frames retires the replay subscription.
     wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
+    let first = publication(authority.primary, source, 0, &[(50, 0)], harness.wire);
     links
-        .inject_reader_publication(
-            authority.primary,
-            &publication(authority.primary, source, 0, &[(50, 0)], harness.wire),
-        )
+        .inject_reader_publication(authority.primary, &first)
         .await;
-    let first = harness.drive(reader.next(), true).await.unwrap();
-    assert_eq!(first.offset, Offset::ZERO);
-    drop(first);
+    let record = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(record.offset, Offset::ZERO);
+    drop(record);
+    repeat_publication(&links, &mut reader, authority.primary, &first).await;
     wait_for_request(&mut harness, &mut reader, Opcode::Unsubscribe).await;
     // Each further frame is received while nobody polls the reader, and
     // is ready without a broker turn or a wait. The link queues one frame
@@ -488,6 +501,47 @@ async fn received_frames() {
     assert!(reader.try_next().unwrap().is_none());
     harness.drive(reader.close(), true).await.unwrap();
     harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
+/// Thousands of quiet partitions would otherwise keep a broker busy with
+/// lookups that tell nothing new.
+#[tokio::test(flavor = "current_thread")]
+async fn quiet_partitions_rarely_ask_for_the_routes_they_use() {
+    tokio::time::timeout(Duration::from_secs(10), quiet_routes())
+        .await
+        .unwrap();
+}
+
+async fn quiet_routes() {
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((8, 8192, 4))).await;
+    let opening = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
+    let mut reader = harness.drive(opening, true).await.unwrap();
+    harness.drive(reader.subscribed(), true).await.unwrap();
+    let asked = harness.snapshots;
+    let refresh = TopicReaderConfig::default().refresh;
+    for _ in 1..64 {
+        clock.advance(clock.now() + refresh).unwrap();
+        for _ in 0..20 {
+            harness.pump(true);
+            assert!(futures::poll!(pin!(reader.next())).is_pending());
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(harness.snapshots, asked);
+    clock.advance(clock.now() + refresh).unwrap();
+    for () in rounds() {
+        harness.pump(true);
+        assert!(futures::poll!(pin!(reader.next())).is_pending());
+        if harness.snapshots == asked + 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(harness.snapshots, asked + 2, "one lookup for each");
+    assert_eq!(subscribes(&harness), 2);
+    harness.drive(reader.close(), true).await.unwrap();
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
 }

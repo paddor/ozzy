@@ -212,6 +212,11 @@
 
 ### Changed
 
+- Readers keep up when many producers each send small batches to many partitions.
+  They fell behind for good from about 100,000 records per second: a broker had
+  two live messages of a shard on their way at a time, sent each small batch by
+  itself, and read what readers had missed one batch at a time. It needs up to
+  half the CPU for such traffic.
 - Segment indexes hold the lowest and highest message ID of each batch, no longer
   a row for each record. A broker writes 20 bytes less per record and needs less
   CPU: about a fifth less for small records on a single broker. Batches of IDs
@@ -222,6 +227,15 @@
 - A broker holds many more partitions. An idle one takes about 100 KB of memory
   instead of 1.7 MB, so one broker serves 10,000 of them with 1 GB. Buffers for
   requests and readers come with their first use.
+- A broker with thousands of busy partitions needs far less for them. With 10,000
+  partitions that got one record per second each, it took 23 GB of memory and
+  eight cores, and now 3 GB and three cores. Each batch in an active segment adds
+  about 300 bytes. Records reached readers within 8 ms in 99 of 100 cases, and
+  before within 260 ms.
+- A reader that catches up on small batches needs less than half the disk reads. A
+  broker loaded up to 1,024 records for a reply that carried a few.
+- A broker with hundreds of clients that each send few records at a time answers
+  sooner. It spent 40% of its time on looking up which clients are connected.
 - An empty partition of a configured topic takes one segment on disk instead of
   two. The next one is allocated once the first is a quarter full, as created
   topics already did.
@@ -255,9 +269,34 @@
   was elected to lead hands over to the one whose history it needs, and then
   does the same. `ozzy-tui` shows a copy that catches up. One that has to
   wait is a problem, there and in `ozzy-admin status`.
+- A broker with long logs starts in less than half the time. It built the index of
+  each finished segment again, unpacked every batch to restore its state, and
+  read ahead less than a fast disk needs.
 
 ### Fixed
 
+- Readers of a partition no longer stop until its next record comes. All of them
+  could, when one of them caught up while the partition's journal was busy. It was
+  seen with 50 readers of the same partitions.
+- A client that reads many partitions slower than a broker sends no longer keeps
+  the broker's shards at 100% CPU.
+- Opening readers of thousands of partitions no longer fails with `SDK broker
+  request timed out` because the application does not read another reader at the
+  time.
+- A broker starts with every `max_clients` that the configuration allows. With
+  more than about 440 it said `invalid native partition intake configuration`.
+- A broker with eight or more shards on one storage controller starts with the
+  default `workers` settings. It said `APPEND framing and backend staging exceed the
+  device or segment budget`, or that the controller must reserve jobs for every
+  shard. `queued_jobs`, `queued_bytes`, and `progress_jobs` grow with the shards.
+- A client can use as many partitions as its limits say. The SDK and the Kafka
+  gateway stopped at about 2,040 with `invalid SDK broker link configuration`. A
+  topic beyond the limit is refused with both numbers. A client that uses few
+  partitions of large topics can say so with
+  `client::Config::with_partitions_of_topics`.
+- A client that reads thousands of partitions no longer asks the brokers without
+  pause who leads them. It asked for each partition every 100 ms, and could fall
+  behind for good when a broker had much to do.
 - The warning `index staging stopped` names the reason when records arrive faster
   than their index rows are written. It said one operation was too large.
 - A Kafka client cannot create the topic `kafka-groups`, in which the gateways

@@ -164,15 +164,13 @@ impl FrontendContext {
                     changed.map_err(failure)?;
                 }
                 message = control.socket.recv_with_receipt(None) => {
-                    let (receipt, body) = message.map_err(failure)?;
-                    control.receive(service, receipt, body).await?;
+                    control.receive(service, message.map_err(failure)?).await?;
                 }
                 changed = data.socket.connections_changed(data.seen.unwrap_or_default()) => {
                     changed.map_err(failure)?;
                 }
                 message = data.socket.recv_with_receipt(None) => {
-                    let (receipt, body) = message.map_err(failure)?;
-                    data.receive(service, receipt, body).await?;
+                    data.receive(service, message.map_err(failure)?).await?;
                 }
                 () = service.admission().policy_change() => {}
                 (publisher, received) = publications.receive() => {

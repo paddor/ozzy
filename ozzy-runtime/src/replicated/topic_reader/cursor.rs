@@ -49,6 +49,13 @@ impl<'a> VisitTime<'a> {
 
 type Selected = (NodeId, LinkSessionId, reader::Subscribed);
 
+/// Refresh intervals without a record after which a cursor asks for its route
+/// again, although its broker accepted it. Brokers report a new leader on
+/// their own, and the old one refuses the next request, so this only covers a
+/// report that got lost. At the refresh interval itself, thousands of quiet
+/// partitions would keep their broker busy with lookups.
+const SETTLED_REFRESHES: u32 = 64;
+
 /// What a cursor last saw of its input and route, by reader generation.
 #[derive(Default)]
 struct Seen {
@@ -300,20 +307,31 @@ impl Cursor {
             self.renew = true;
         }
         if now >= self.due && !self.waiting_for_capacity() {
-            self.due = now.saturating_add(self.refresh);
-            routes.refresh(self.number)?;
-            if self.live.replay().is_some()
+            let opens = self.live.replay().is_some()
                 && self.selected.is_none()
                 && self.opening.is_none()
-                && self.canceling.is_none()
-            {
+                && self.canceling.is_none();
+            if opens {
                 self.open(links, routes, route)?;
-                if self.opening.is_some() {
-                    cx.waker().wake_by_ref();
-                }
             }
+            if opens && self.opening.is_some() {
+                cx.waker().wake_by_ref();
+            } else {
+                routes.refresh(self.number)?;
+            }
+            self.wait_from(now);
         }
         Poll::Pending
+    }
+
+    /// Something was heard from the source, or asked, at `now`: look at the
+    /// route again after the refresh interval, or much later while a source
+    /// serves the cursor or has yet to answer it.
+    fn wait_from(&mut self, now: Duration) {
+        let settled =
+            self.opening.is_some() || self.selected.is_some() || self.live.replay().is_none();
+        let refreshes = if settled { SETTLED_REFRESHES } else { 1 };
+        self.due = now.saturating_add(self.refresh.saturating_mul(refreshes));
     }
 
     /// Whether the SDK owner canceled this replay: the cursor was not read

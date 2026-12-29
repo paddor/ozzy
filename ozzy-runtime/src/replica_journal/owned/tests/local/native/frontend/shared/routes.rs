@@ -27,7 +27,7 @@ async fn retry_scenario() {
     let routes = links.routes(topic).await.unwrap();
     harness.drop_snapshots = true;
     routes.interest(0).unwrap();
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(false);
         if harness.snapshots != 0 {
             break;

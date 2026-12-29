@@ -550,6 +550,7 @@ impl State {
         runtime.records.retain(record, plan.placement.retention);
         if let Some(partition) = self.partitions.of_mut(id) {
             partition.change(plan);
+            self.actors.wake(id);
         }
         Ok(())
     }

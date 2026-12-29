@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 
 use super::Damage;
 use crate::async_files::Access;
-use crate::directory::{CONFIGURATION_FILE, evidence, segment_reference_name};
+use crate::directory::{CONFIGURATION_FILE, segment_reference_name};
 use crate::{
     CanonicalOperation, CanonicalRecoveryLimits, CheckpointLimits, CommitMode, DecodeLimits,
     DecodedOperation, Digest, DirectoryError, GroupIdentity, GroupJournal, JournalFormat,
@@ -484,7 +484,6 @@ struct Device {
     fail_at: Option<usize>,
     omit_metadata_barriers: bool,
     omit_evidence_barrier: bool,
-    evidence_written: bool,
 }
 
 impl Device {
@@ -497,7 +496,6 @@ impl Device {
             fail_at: None,
             omit_metadata_barriers: false,
             omit_evidence_barrier: false,
-            evidence_written: false,
         })
     }
 
@@ -550,17 +548,8 @@ impl Device {
                     mode: SyncMode::All,
                     ..
                 } if self.omit_metadata_barriers => Effect::SkipBarrier,
-                Operation::Sync {
-                    mode: SyncMode::Data,
-                    ..
-                } if std::mem::take(&mut self.evidence_written) => Effect::SkipBarrier,
-                Operation::Write { offset, data, .. } => {
-                    // Evidence overwrites each copy in place, then barriers it.
-                    self.evidence_written |= self.omit_evidence_barrier
-                        && data.len() == evidence::RECORD_BYTES
-                        && matches!(*offset as usize, 0 | evidence::COPY_STRIDE);
-                    Effect::Normal
-                }
+                // Only evidence is overwritten in place with its barrier.
+                Operation::WriteSynced { .. } if self.omit_evidence_barrier => Effect::SkipBarrier,
                 _ => Effect::Normal,
             };
             controller.execute(id, effect).unwrap();

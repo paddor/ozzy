@@ -95,7 +95,10 @@ mod tests {
     }
 
     fn filter(ids: &[MessageId]) -> Vec<u8> {
-        let range = MessageIdRange::of(ids.iter().copied()).unwrap();
+        let range = MessageIdRange {
+            lowest: *ids.iter().min().unwrap(),
+            highest: *ids.iter().max().unwrap(),
+        };
         let mut filter = Vec::new();
         push(&mut filter, (range, ids.len()), NOW, ids.iter().copied());
         filter

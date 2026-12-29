@@ -161,16 +161,16 @@ impl Registry {
         // per-partition registrations and coalesced routes, and tree overhead.
         let charge = TopicRoutes::reservation_bytes(topic.partition_count())
             .ok_or(BrokerLinkError::Configuration)?;
-        let partitions = self
-            .partitions
-            .checked_add(topic.partition_count())
+        let full = || BrokerLinkError::Partitions {
+            partitions: topic.partition_count(),
+            maximum: self.maximum.min(TopicRoutes::partitions_in(self.bytes)),
+        };
+        let partitions = (self.partitions.checked_add(topic.partition_count()))
             .filter(|n| *n <= self.maximum)
-            .ok_or(BrokerLinkError::Configuration)?;
-        let used = self
-            .used
-            .checked_add(charge)
+            .ok_or_else(full)?;
+        let used = (self.used.checked_add(charge))
             .filter(|n| *n <= self.bytes)
-            .ok_or(BrokerLinkError::Configuration)?;
+            .ok_or_else(full)?;
         // Each group belongs to one topic, so one watch serves it.
         if topic.groups().any(|group| self.groups.contains_key(&group)) {
             return Err(BrokerLinkError::Response);
@@ -226,6 +226,10 @@ pub struct RouteGeneration {
     links: u64,
 }
 
+/// Routing data of a topic, without its partitions, and of each partition.
+const TOPIC_BYTES: usize = 16384;
+const PARTITION_BYTES: usize = 2048;
+
 impl TopicRoutes {
     /// Cached storage charged for one topic, including immutable metadata,
     /// routing registrations and coalesced hints. No partition authority is added.
@@ -233,7 +237,13 @@ impl TopicRoutes {
         if partitions == 0 {
             return None;
         }
-        partitions.checked_mul(2048)?.checked_add(16384)
+        (partitions.checked_mul(PARTITION_BYTES)?).checked_add(TOPIC_BYTES)
+    }
+
+    /// The most partitions one topic may have in `bytes` of
+    /// [`Self::reservation_bytes`].
+    const fn partitions_in(bytes: usize) -> usize {
+        bytes.saturating_sub(TOPIC_BYTES) / PARTITION_BYTES
     }
 
     pub(in crate::replicated) fn links(&self) -> &BrokerLinks {

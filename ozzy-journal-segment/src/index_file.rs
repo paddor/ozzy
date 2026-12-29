@@ -123,6 +123,35 @@ pub struct IndexEntries {
     pub filters: Vec<u8>,
 }
 
+impl SegmentIndexImage {
+    /// This image with control operations as its only rows, if it has others.
+    pub(crate) fn controls(&self) -> Option<Self> {
+        let entries = &self.entries;
+        let others = !(entries.batches.is_empty()
+            && entries.locations.is_empty()
+            && entries.schedules.is_empty());
+        others.then(|| Self {
+            entries: IndexEntries {
+                partition: entries.partition,
+                operations: entries.operations.clone(),
+                ..IndexEntries::default()
+            },
+            ..*self
+        })
+    }
+}
+
+impl IndexEntries {
+    /// Return the memory no row uses.
+    pub(crate) fn shrink(&mut self) {
+        self.batches.shrink_to_fit();
+        self.operations.shrink_to_fit();
+        self.locations.shrink_to_fit();
+        self.schedules.shrink_to_fit();
+        self.filters.shrink_to_fit();
+    }
+}
+
 impl IndexEntries {
     /// An image of these entries, each section sorted, before validation.
     fn sorted_image(mut self, source: IndexSource, build_memory_limit: u64) -> SegmentIndexImage {

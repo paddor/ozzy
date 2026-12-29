@@ -1,6 +1,7 @@
 use super::*;
 mod cooperation;
 mod dense;
+mod reopened;
 use crate::{
     IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, IndexedReadError, SegmentIndex,
     reader::asynchronous::ExtentReader, scan_segment, segment_index_name,
@@ -93,7 +94,7 @@ pub(super) fn packed_append_body(first: u8) -> Vec<u8> {
                     .map(|index| AppendRecord {
                         encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x40 + first + index; 16]),
-                        parts: vec![&[7; 2048][..]].into(),
+                        parts: vec![&[7; 8192][..]].into(),
                     })
                     .collect::<Vec<_>>()
                     .into(),
@@ -105,7 +106,7 @@ pub(super) fn packed_append_body(first: u8) -> Vec<u8> {
     let packed = pack_append_payload(
         &mut body,
         OperationLimits::default(),
-        &mut AppendPackScratch::new(8192),
+        &mut AppendPackScratch::new(32 * 1024),
     );
     assert!(matches!(packed, Ok(AppendPackResult::Packed { .. })));
     body

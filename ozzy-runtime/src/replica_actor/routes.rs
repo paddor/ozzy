@@ -1,7 +1,7 @@
 //! Bounded, coalesced observations of the actors' current election state.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
     task::{Context, Poll},
@@ -17,8 +17,10 @@ use crate::{
 
 type Observation = (u64, Option<NodeId>);
 
+/// One route on its way to the dispatcher.
 #[derive(Debug)]
 struct Publication {
+    group: GroupId,
     observation: Observation,
     pending: Pending<RouteResult>,
 }
@@ -27,9 +29,24 @@ struct Publication {
 struct Slot {
     latest: RouteState,
     delivered: Option<Observation>,
-    pending: Option<Publication>,
+    /// The slot is in the queue of those to publish.
+    queued: bool,
+    /// A publication of it is on its way.
+    sent: bool,
     /// The leader in the last [`LeaderMoves`], or the first one since.
     reported: Option<NodeId>,
+}
+
+impl Slot {
+    const fn observation(&self) -> Observation {
+        (self.latest.view, self.latest.leader)
+    }
+
+    /// The dispatcher holds another state than this one, and none is on its
+    /// way.
+    fn stale(&self) -> bool {
+        !self.sent && self.delivered != Some(self.observation())
+    }
 }
 
 /// How the leaders of a shard's watched partitions moved since the last
@@ -46,34 +63,20 @@ pub struct LeaderMoves {
     pub partitions: usize,
 }
 
-impl Slot {
-    fn observe_pending(&mut self, cx: &mut Context<'_>) -> Result<bool, RoutePublicationError> {
-        let Some(publication) = &mut self.pending else {
-            return Ok(false);
-        };
-        let Poll::Ready(result) = Pin::new(&mut publication.pending).poll(cx) else {
-            return Ok(false);
-        };
-        result??;
-        self.delivered = Some(publication.observation);
-        self.pending = None;
-        Ok(true)
-    }
-}
-
 /// Poll beside the shard's actors with its one shared frontend port. At most one
 /// publication per partition is awaiting dispatch; newer observations coalesce.
-/// Full watch or port queues cannot hold up elections or journal progress.
+/// Full watch or port queues cannot hold up elections or journal progress. A
+/// turn costs what changed, not what the shard holds.
 pub struct RoutePublisher {
-    slots: Vec<Slot>,
-    /// Watched groups and incarnations, each once.
-    groups: BTreeSet<GroupId>,
+    /// The watched partitions.
+    slots: BTreeMap<GroupId, Slot>,
     incarnations: BTreeSet<PartitionIncarnation>,
+    /// Most partitions one poll publishes, and most answers it takes.
     turn: usize,
-    /// The slot the scan visits next.
-    next: usize,
-    /// Slots the current pass has yet to visit: those from `next` on.
-    remaining: usize,
+    /// Partitions with a state to publish, in the order they changed.
+    queue: VecDeque<GroupId>,
+    /// Publications on their way. The dispatcher answers in this order.
+    sent: VecDeque<Publication>,
     capacity: Option<Pin<Box<dyn Future<Output = ()>>>>,
     /// A known leader changed since the last report.
     moved: bool,
@@ -102,12 +105,11 @@ impl RoutePublisher {
             return Err(RoutePublicationError::Configuration);
         }
         let mut publisher = Self {
-            slots: Vec::with_capacity(identities.len()),
-            groups: BTreeSet::new(),
+            slots: BTreeMap::new(),
             incarnations: BTreeSet::new(),
             turn,
-            next: 0,
-            remaining: 0,
+            queue: VecDeque::with_capacity(identities.len()),
+            sent: VecDeque::new(),
             capacity: None,
             moved: false,
         };
@@ -129,52 +131,62 @@ impl RoutePublisher {
         if !held.valid()
             || !actors.observe_route(&mut held)
             || self.slots.len() >= actors.len()
-            || self.groups.contains(&held.group)
+            || self.slots.contains_key(&held.group)
             || !self.incarnations.insert(held.partition)
         {
             return Err(RoutePublicationError::Configuration);
         }
-        self.groups.insert(held.group);
-        self.slots.push(Slot {
+        self.queue.push_back(held.group);
+        let slot = Slot {
             reported: held.leader,
             latest: held,
             delivered: None,
-            pending: None,
-        });
-        // A pass in progress ends at the last slot, so it visits this one.
-        if self.remaining > 0 {
-            self.remaining += 1;
-        }
+            queued: true,
+            sent: false,
+        };
+        self.slots.insert(slot.latest.group, slot);
         Ok(())
     }
 
     /// Stop watching `group` before its actor leaves the shard. A
     /// publication of it still on its way is not awaited.
     pub fn remove(&mut self, group: GroupId) -> bool {
-        if !self.groups.remove(&group) {
-            return false;
-        }
-        let Some(index) = self
-            .slots
-            .iter()
-            .position(|slot| slot.latest.group == group)
-        else {
+        let Some(slot) = self.slots.remove(&group) else {
             return false;
         };
-        let slot = self.slots.remove(index);
         self.incarnations.remove(&slot.latest.partition);
-        if self.remaining == 0 {
-            return true;
-        }
-        if index < self.next {
-            self.next -= 1;
-        } else {
-            self.remaining -= 1;
-        }
-        if self.remaining == 0 {
-            self.next = 0;
-        }
+        self.queue.retain(|queued| *queued != group);
+        self.sent.retain(|sent| sent.group != group);
         true
+    }
+
+    /// Look at `groups` of the shard's `actors`, those that may have changed:
+    /// [`PartitionActors::visited`] after each of its polls. Groups nobody
+    /// watches are left out.
+    pub fn observe(
+        &mut self,
+        actors: &PartitionActors,
+        groups: &[GroupId],
+    ) -> Result<(), RoutePublicationError> {
+        for group in groups {
+            let Some(slot) = self.slots.get_mut(group) else {
+                continue;
+            };
+            let leader = slot.latest.leader;
+            if !actors.observe_route(&mut slot.latest) {
+                return Err(RoutePublicationError::Configuration);
+            }
+            if slot.reported.is_none() {
+                slot.reported = slot.latest.leader;
+            } else if slot.latest.leader != leader {
+                self.moved = true;
+            }
+            if slot.stale() && !slot.queued {
+                slot.queued = true;
+                self.queue.push_back(*group);
+            }
+        }
+        Ok(())
     }
 
     /// Whether a leader changed since the last [`Self::take_leader_moves`].
@@ -190,7 +202,7 @@ impl RoutePublisher {
             partitions: self.slots.len(),
             ..LeaderMoves::default()
         };
-        for slot in &mut self.slots {
+        for slot in self.slots.values_mut() {
             let Some(leader) = slot.latest.leader else {
                 continue;
             };
@@ -206,11 +218,10 @@ impl RoutePublisher {
     /// Poll after actor progress in the same scheduler turn, after the caller
     /// progressed `port` in that turn. Pending port completions and capacity
     /// waits register wakeups without a retry timer.
-    /// Canceling this poll preserves every queued observation and scan position.
+    /// Canceling this poll preserves every queued observation.
     pub fn poll_progress(
         &mut self,
         cx: &mut Context<'_>,
-        actors: &PartitionActors,
         port: &mut Port,
     ) -> Poll<Result<(), RoutePublicationError>> {
         if let Some(wait) = &mut self.capacity
@@ -218,59 +229,82 @@ impl RoutePublisher {
         {
             self.capacity = None;
         }
-        if self.remaining == 0 {
-            self.remaining = self.slots.len();
+        self.publish(cx, port)?;
+        let more = self.take_answers(cx)?;
+        if more || self.capacity.is_none() && !self.queue.is_empty() {
+            cx.waker().wake_by_ref();
         }
-        let mut progressed = false;
-        let slots = self.slots.len();
-        for _ in 0..self.turn.min(self.remaining) {
-            let slot = &mut self.slots[self.next];
-            self.next = (self.next + 1) % slots;
-            self.remaining -= 1;
-            let leader = slot.latest.leader;
-            if !actors.observe_route(&mut slot.latest) {
-                return Poll::Ready(Err(RoutePublicationError::Configuration));
+        Poll::Pending
+    }
+
+    /// Send what is queued, as far as the port has room.
+    fn publish(
+        &mut self,
+        cx: &mut Context<'_>,
+        port: &mut Port,
+    ) -> Result<(), RoutePublicationError> {
+        for _ in 0..self.turn {
+            if self.capacity.is_some() {
+                break;
             }
-            if slot.reported.is_none() {
-                slot.reported = slot.latest.leader;
-            } else if slot.latest.leader != leader {
-                self.moved = true;
-            }
-            progressed |= slot.observe_pending(cx)?;
-            let observation = (slot.latest.view, slot.latest.leader);
-            if slot.pending.is_some()
-                || slot.delivered == Some(observation)
-                || self.capacity.is_some()
-            {
+            let Some(group) = self.queue.pop_front() else {
+                break;
+            };
+            let Some(slot) = self.slots.get_mut(&group) else {
+                continue;
+            };
+            slot.queued = false;
+            // It may have changed back since.
+            if !slot.stale() {
                 continue;
             }
             let generation = port.generation();
             match port.try_route(slot.latest.clone()) {
                 Ok(pending) => {
-                    slot.pending = Some(Publication {
-                        observation,
+                    slot.sent = true;
+                    self.sent.push_back(Publication {
+                        group,
+                        observation: slot.observation(),
                         pending,
                     });
-                    // Poll now so an immediate dispatcher completion cannot be
-                    // stranded behind a previously visited scheduler position.
-                    slot.observe_pending(cx)?;
-                    progressed = true;
                 }
                 Err((PortError::Admission(SendFailure::Admission(AdmissionError::Full)), _)) => {
+                    slot.queued = true;
+                    self.queue.push_front(group);
                     let mut wait = Box::pin(port.changed_after(generation));
-                    if wait.as_mut().poll(cx).is_ready() {
-                        progressed = true;
-                    } else {
+                    if wait.as_mut().poll(cx).is_pending() {
                         self.capacity = Some(wait);
                     }
                 }
-                Err((error, _)) => return Poll::Ready(Err(error.into())),
+                Err((error, _)) => return Err(error.into()),
             }
         }
-        if progressed || self.remaining > 0 {
-            cx.waker().wake_by_ref();
+        Ok(())
+    }
+
+    /// Take the dispatcher's answers, the oldest first. The first one that is
+    /// not there yet wakes the shard. Whether more may be there.
+    fn take_answers(&mut self, cx: &mut Context<'_>) -> Result<bool, RoutePublicationError> {
+        for _ in 0..self.turn {
+            let Some(oldest) = self.sent.front_mut() else {
+                return Ok(false);
+            };
+            let Poll::Ready(result) = Pin::new(&mut oldest.pending).poll(cx) else {
+                return Ok(false);
+            };
+            result??;
+            let (group, observation) = (oldest.group, oldest.observation);
+            self.sent.pop_front();
+            if let Some(slot) = self.slots.get_mut(&group) {
+                slot.sent = false;
+                slot.delivered = Some(observation);
+                if slot.stale() && !slot.queued {
+                    slot.queued = true;
+                    self.queue.push_back(group);
+                }
+            }
         }
-        Poll::Pending
+        Ok(!self.sent.is_empty())
     }
 }
 

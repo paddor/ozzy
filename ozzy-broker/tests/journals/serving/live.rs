@@ -372,6 +372,90 @@ async fn stays_live() {
     }
 }
 
+/// The leader of the topic's first partition, and what its publications name.
+async fn live_source(
+    sdk: &BrokerLinks,
+    metadata: &ozzy_runtime::topic_metadata::TopicMetadata,
+    owner_epoch: u64,
+) -> (NodeId, reader::Source) {
+    let routes = sdk.routes(metadata.clone()).await.unwrap();
+    let route = routes.route(0).unwrap().unwrap();
+    let source = reader::Source {
+        authority: Authority {
+            group_id: route.group,
+            config_epoch: route.config_epoch,
+            view: route.view,
+        },
+        partition: route.partition,
+        owner_epoch,
+    };
+    (route.leader.unwrap(), source)
+}
+
+/// Subscribers release a message late. Large batches that come meanwhile must
+/// not wait for that, or a partition sends one for each round trip.
+#[tokio::test(flavor = "current_thread")]
+async fn large_batches_follow_each_other_to_a_subscriber_that_keeps_them() {
+    tokio::time::timeout(Duration::from_secs(20), kept_publications())
+        .await
+        .unwrap();
+}
+
+async fn kept_publications() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = WriterRuntime::new().unwrap();
+    let deployment = deployment(root.path(), DeploymentMode::Single, 1);
+    let mut wire = limits();
+    wire.max_record_bytes = 20 * 1024;
+    wire.envelope.max_payload_bytes = 32 * 1024;
+    let node = NodeId::from_bytes(*Uuid::now_v7().as_bytes());
+    let roles = handshake::PRODUCER | handshake::CONSUMER;
+    let named = |config: &mut BrokerLinksConfig| config.local = node;
+    let sdk = role_links_with_config(&runtime, &deployment[0].0, roles, wire, named).await;
+    let brokers = start_brokers(&runtime, deployment).await;
+    let mut config = SharedTopicWriterConfig::new(wire);
+    config.compress_payloads = false;
+    let open = SharedTopicWriter::open(&sdk, "orders", config, RetryPolicy::default());
+    let mut writer = live_many(&brokers, "open writer", open).await.unwrap();
+    let metadata = writer.metadata().clone();
+    let first = publish_record(&brokers, &mut writer, 0).await;
+    let (leader, source) = live_source(&sdk, &metadata, first.record.owner_epoch).await;
+    // The leader admits a live topic only to a node holding a subscription.
+    let open = TopicReader::open(sdk.clone(), "orders", TopicReaderConfig::default());
+    let mut holder = live_many(&brokers, "open reader", open).await.unwrap();
+    live_many(&brokers, "start reader", holder.next())
+        .await
+        .unwrap();
+    let endpoint = &metadata.broker(leader).unwrap().reader_pub;
+    let keeping = subscriber(&runtime, endpoint, source, 64, Some(node)).await;
+    let next = settle_publications(&brokers, &mut writer, &keeping, leader, source, 0, 1).await;
+    let mut kept = Vec::new();
+    for offset in next..next + 5 {
+        let record = RecordInput::copy_from_slice(publication_id(offset), &vec![7; 20 * 1024]);
+        let pending = writer.send(record, None).await.unwrap();
+        live_many(&brokers, "confirm large record", pending.confirmed())
+            .await
+            .unwrap();
+        let message = live_many(&brokers, "large publication", keeping.recv())
+            .await
+            .unwrap();
+        assert_eq!(message.part_slice(3).unwrap().len(), 20 * 1024);
+        kept.push(message);
+    }
+    drop(kept);
+    live_many(&brokers, "close reader", holder.close())
+        .await
+        .unwrap();
+    live_many(&brokers, "close writer", writer.close())
+        .await
+        .unwrap();
+    keeping.close().await.unwrap();
+    sdk.shutdown().await.unwrap();
+    for broker in brokers {
+        broker.shutdown().await.unwrap();
+    }
+}
+
 fn compressed_parts(index: u8) -> Vec<bytes::Bytes> {
     match index {
         0 => vec![bytes::Bytes::from_static(b"tiny")],
@@ -423,23 +507,7 @@ async fn publication_check() {
     let metadata = writer.metadata().clone();
     // Confirmation does not drain the broker's separate publication queue.
     let before = publish_record(&brokers, &mut writer, 0).await;
-    let route = sdk
-        .routes(metadata.clone())
-        .await
-        .unwrap()
-        .route(0)
-        .unwrap()
-        .unwrap();
-    let leader = route.leader.unwrap();
-    let source = reader::Source {
-        authority: Authority {
-            group_id: route.group,
-            config_epoch: route.config_epoch,
-            view: route.view,
-        },
-        partition: route.partition,
-        owner_epoch: before.record.owner_epoch,
-    };
+    let (leader, source) = live_source(&sdk, &metadata, before.record.owner_epoch).await;
     let endpoint = &metadata.broker(leader).unwrap().reader_pub;
     // The leader admits a live topic only to a node holding a subscription.
     // These raw SUBs claim that of a node whose reader holds one.

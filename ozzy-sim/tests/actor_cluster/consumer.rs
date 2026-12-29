@@ -371,31 +371,31 @@ impl Consumers {
                 self.counts.replayed += 1;
                 match decision {
                     Replayed::Ignore => {}
-                    Replayed::Deliver => {
+                    Replayed::Deliver { skip } => {
                         read(
                             index,
                             consumer,
                             first,
                             &delivery.records,
-                            0,
+                            skip,
                             now,
                             ledger,
                             producers,
                         )?;
                     }
-                    Replayed::DeliverThenHeld { skip } => {
+                    Replayed::DeliverThenHeld { skip, held: rest } => {
                         read(
                             index,
                             consumer,
                             first,
                             &delivery.records,
-                            0,
+                            skip,
                             now,
                             ledger,
                             producers,
                         )?;
                         let held = consumer.held.take();
-                        if let (Some(skip), Some((held_first, records))) = (skip, held) {
+                        if let (Some(skip), Some((held_first, records))) = (rest, held) {
                             deliver(
                                 index, consumer, held_first, records, skip, now, ledger, producers,
                             )?;

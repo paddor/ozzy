@@ -198,13 +198,17 @@ impl Disk {
         self.controller.deliver(id).expect("deliver");
     }
 
-    /// Normal, or an injected failure of a write or sync.
+    /// Normal, or an injected failure of a write or sync. A job that writes
+    /// two copies can stop anywhere in either.
     fn effect(&mut self, id: JobId) -> Effect {
         if !self.failing {
             return Effect::Normal;
         }
         let length = match self.controller.operation(id).map(unprotected) {
             Some(Operation::Write { data, .. }) => data.len(),
+            Some(Operation::WriteSynced { copy, data, .. }) => {
+                data.len() * (1 + usize::from(copy.is_some()))
+            }
             Some(Operation::Sync { .. }) => 0,
             _ => return Effect::Normal,
         };

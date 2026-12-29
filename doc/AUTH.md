@@ -232,11 +232,27 @@ Limits and failures:
   admits a client.
 - Three brokers over CURVE run an election, a repair, and a restart.
 
+## What encryption costs
+
+Encryption runs on OMQ's I/O threads, and a PUB encrypts each copy. Measured on
+2026-12-29 with one broker on an i4i.4xlarge, clients on a c6i.4xlarge, 12
+partitions, six writers, six readers, LZ4 batches, and two I/O threads:
+
+| Records | Without | With CURVE |
+| --- | --- | --- |
+| 1 KiB, 100,000/s, median time to a reader | 2.74 ms | 2.90 ms |
+| 128 B, as fast as possible, written | 5.1 M/s | 5.4 M/s |
+| 1 KiB, as fast as possible, written | 2.66 M/s | 2.57 M/s |
+| 8 KiB, as fast as possible, written | 0.465 M/s | 0.427 M/s |
+
+At a fixed rate the broker needs no more CPU than the measurements vary. At full
+rate both I/O threads are busy with 1 KiB and larger records, and readers fall
+behind: they got 1.65 M/s of the 1 KiB records and 0.145 M/s of the 8 KiB ones.
+With `omq.io_threads = 4` they got 2.26 and 0.326 M/s. Raise it when the threads
+`ozzy/omq/IO/N` are busy.
+
 ## Before relying on it
 
-- **Throughput.** Encryption runs on OMQ's I/O threads, and a PUB encrypts each
-  copy. Ozzy with CURVE has not been measured. Compare it with trusted transport
-  at a fixed and at the maximum rate before documenting numbers.
 - **Unauthenticated load.** OMQ holds at most 128 pending handshakes per socket,
   16 of them from one remote host, and drops each after 10 seconds. Measure what
   a flood of handshakes costs an I/O thread, and whether known clients still

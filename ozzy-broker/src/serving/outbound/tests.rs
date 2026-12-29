@@ -1,3 +1,4 @@
+use super::publications::WAIT;
 use super::*;
 use bytes::Bytes;
 use ozzy_proto::{Envelope, LinkSessionId, RequestId};
@@ -7,6 +8,11 @@ fn limits() -> EnvelopeLimits {
         max_metadata_bytes: 64 * 1024,
         max_payload_bytes: 2 * 1024 * 1024,
     }
+}
+
+/// Send for a partition that nothing wakes.
+fn send(outbound: &mut Outbound, message: Message) -> Result<(), TrySendError> {
+    outbound.send(&Context::from_waker(Waker::noop()), message)
 }
 
 fn frame(opcode: Opcode, bytes: usize) -> Message {
@@ -37,7 +43,7 @@ fn configured_large_replica_and_reader_frames_use_data_capacity() {
     for opcode in [Opcode::PrepareFlow, Opcode::Ops, Opcode::Records] {
         let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
         let message = frame(opcode, 1024 * 1024 + 4096);
-        assert!(outbound.send(message).is_ok(), "{opcode:?}");
+        assert!(send(&mut outbound, message).is_ok(), "{opcode:?}");
         assert_eq!(outbound.usage.len(), 1);
         assert_eq!(
             outbound.usage[&(NodeId::from_bytes([4; 16]), Class::Data)].0,
@@ -171,40 +177,36 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
         ])
     };
     // Frames a stalled subscriber keeps fill the budget.
-    let mut held: Vec<_> = (0..2)
-        .map(|_| port.try_publish(publication(), 64 * 1024).unwrap())
-        .collect();
+    for _ in 0..2 {
+        port.try_publish(publication(), 64 * 1024).unwrap();
+    }
     let mut outbound = Outbound::new(1, 62 * 1024, limits());
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
 
-    outbound.send(publication()).unwrap();
+    send(&mut outbound, publication()).unwrap();
     outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
     assert!(outbound.port_refused());
-    assert_eq!(outbound.next_retry(Duration::ZERO), Some(PUBLICATION_WAIT));
-    let before = PUBLICATION_WAIT.saturating_sub(Duration::from_millis(1));
+    assert_eq!(outbound.next_retry(Duration::ZERO), Some(WAIT));
+    let before = WAIT.saturating_sub(Duration::from_millis(1));
     outbound.poll(&mut cx, &mut port, before).unwrap();
-    assert!(outbound.publications[1].is_some(), "still within its wait");
+    assert_eq!(waiting(&outbound), 1, "still within its wait");
 
-    outbound.poll(&mut cx, &mut port, PUBLICATION_WAIT).unwrap();
-    assert!(outbound.publications[1].is_none(), "PEER repairs the drop");
-    assert_eq!(outbound.next_retry(PUBLICATION_WAIT), None);
+    outbound.poll(&mut cx, &mut port, WAIT).unwrap();
+    assert_eq!(waiting(&outbound), 0, "PEER repairs the drop");
+    assert_eq!(outbound.next_retry(WAIT), None);
     // The budget is still full, so the next one does not wait again.
-    outbound.send(publication()).unwrap();
-    outbound.poll(&mut cx, &mut port, PUBLICATION_WAIT).unwrap();
-    assert!(outbound.publications[1].is_none());
+    send(&mut outbound, publication()).unwrap();
+    outbound.poll(&mut cx, &mut port, WAIT).unwrap();
+    assert_eq!(waiting(&outbound), 0);
 
     // Capacity back: publications flow, and the next refusal waits again.
-    held.clear();
     while service.poll_command().unwrap() {}
-    outbound.send(publication()).unwrap();
-    let later = PUBLICATION_WAIT * 2;
-    outbound.poll(&mut cx, &mut port, later).unwrap();
-    assert!(matches!(
-        outbound.publications[1],
-        Some(Publication::Pending(_))
-    ));
-    assert_eq!(outbound.publication_refused, None);
+    send(&mut outbound, publication()).unwrap();
+    outbound.poll(&mut cx, &mut port, WAIT * 2).unwrap();
+    assert_eq!(waiting(&outbound), 0);
+    assert!(!outbound.port_refused());
+    assert_eq!(outbound.publications.refused, None);
 }
 
 /// Bind peer 4 as a broker link and return its binding.
@@ -274,8 +276,8 @@ fn one_destination_receives_replies_in_send_order_across_a_refusal() {
     service
         .try_reply(Class::Control, bound_frame(binding, 9))
         .unwrap();
-    outbound.send(bound_frame(binding, 1)).unwrap();
-    outbound.send(bound_frame(binding, 2)).unwrap();
+    send(&mut outbound, bound_frame(binding, 1)).unwrap();
+    send(&mut outbound, bound_frame(binding, 2)).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut now = Duration::from_millis(1);
     // Reply 1 is refused for capacity. The queued frame then leaves, so
@@ -324,7 +326,7 @@ fn a_result_collected_by_the_poll_that_reads_it_does_not_wake_the_shard() {
     let mut cx = Context::from_waker(&shard);
     let woken = || count.0.load(std::sync::atomic::Ordering::Relaxed);
     // The port hands a reply over, and the dispatcher completes it.
-    outbound.send(frame(Opcode::Commit, 0)).unwrap();
+    send(&mut outbound, frame(Opcode::Commit, 0)).unwrap();
     outbound
         .poll(&mut cx, &mut port, Duration::from_millis(1))
         .unwrap();
@@ -336,7 +338,7 @@ fn a_result_collected_by_the_poll_that_reads_it_does_not_wake_the_shard() {
     assert!(outbound.usage.is_empty(), "the reply did not settle");
     assert_eq!(woken(), before);
     // A result that another port caller collects still wakes the shard.
-    outbound.send(frame(Opcode::Commit, 0)).unwrap();
+    send(&mut outbound, frame(Opcode::Commit, 0)).unwrap();
     outbound
         .poll(&mut cx, &mut port, Duration::from_millis(3))
         .unwrap();
@@ -434,10 +436,10 @@ fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
     // Production sizing: 32 clients and the two other brokers.
     let mut outbound = Outbound::new(34, 128 * 1024, limits());
     for _ in 0..8 {
-        outbound.send(frame(Opcode::Commit, 0)).unwrap();
+        send(&mut outbound, frame(Opcode::Commit, 0)).unwrap();
     }
     assert!(matches!(
-        outbound.send(frame(Opcode::Commit, 0)),
+        send(&mut outbound, frame(Opcode::Commit, 0)),
         Err(TrySendError::Full(_))
     ));
     let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -453,60 +455,69 @@ fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
             .unwrap();
         while service.poll_command().unwrap() {}
     }
-    assert!(outbound.send(frame(Opcode::Commit, 0)).is_ok());
+    assert!(send(&mut outbound, frame(Opcode::Commit, 0)).is_ok());
+}
+
+/// Publications for readers that wait for the port.
+fn waiting(outbound: &Outbound) -> usize {
+    outbound.publications.queues[Audience::Readers as usize].len()
+}
+
+/// A publication for the readers of `partition`.
+fn records(partition: u8) -> Message {
+    Message::multipart([
+        Bytes::from(vec![partition; 32]),
+        Bytes::new(),
+        Bytes::new(),
+        Bytes::from_static(b"records"),
+    ])
 }
 
 #[test]
-fn a_pending_publication_preserves_other_partitions_without_using_reply_capacity() {
+fn publications_of_many_partitions_wait_together_without_using_reply_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
-    let publication = |partition| {
-        Message::multipart([
-            Bytes::from(vec![partition; 32]),
-            Bytes::new(),
-            Bytes::new(),
-            Bytes::from_static(b"records"),
-        ])
+    for partition in 0..32 {
+        send(&mut outbound, records(partition)).unwrap();
+    }
+    let partition = std::sync::Arc::new(Count::default());
+    let waker = Waker::from(partition.clone());
+    let refused = outbound.send(&Context::from_waker(&waker), records(32));
+    let Err(TrySendError::Full(last)) = refused else {
+        panic!("a partition keeps the publication that finds no place");
     };
-    outbound.send(publication(1)).unwrap();
-    let Err(TrySendError::Full(second)) = outbound.send(publication(2)) else {
-        panic!("another partition's publication must remain available for retry");
-    };
-    assert_eq!(second.part_slice(0), Some([2; 32].as_slice()));
-    assert_eq!(second.part_slice(3), Some(b"records".as_slice()));
+    assert_eq!(last.part_slice(0), Some([32; 32].as_slice()));
+    assert_eq!(last.part_slice(3), Some(b"records".as_slice()));
     assert!(outbound.usage.is_empty());
-    outbound.send(frame(Opcode::Appended, 0)).unwrap();
-    let Some(Publication::Ready(first)) = outbound.publications[1].take() else {
-        panic!("first publication must remain queued");
-    };
-    assert_eq!(first.part_slice(0), Some([1; 32].as_slice()));
-    outbound.send(second).unwrap();
+    send(&mut outbound, frame(Opcode::Appended, 0)).unwrap();
     assert_eq!(outbound.usage.len(), 1);
+    // The partition hears about the first free place.
+    let budget = ozzy_runtime::dispatch::Budget {
+        queue_slots: 2,
+        retained_messages: 2,
+        bytes: 64 * 1024,
+    };
+    let (_service, mut port, _shard) = dispatcher_with(1, Some(budget));
+    let mut cx = Context::from_waker(Waker::noop());
+    outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
+    assert_eq!(waiting(&outbound), 30, "the port has room for two");
+    assert_eq!(partition.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    send(&mut outbound, last).unwrap();
 }
 
 #[test]
 fn follower_publication_pressure_preserves_reader_publication_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
-    outbound.send(frame(Opcode::PreparePub, 32)).unwrap();
-    let reader = Message::multipart([
-        Bytes::from(vec![1; 32]),
-        Bytes::new(),
-        Bytes::new(),
-        Bytes::from_static(b"records"),
-    ]);
-    outbound.send(reader).unwrap();
-    assert!(outbound.publications.iter().all(Option::is_some));
+    while send(&mut outbound, frame(Opcode::PreparePub, 32)).is_ok() {}
+    send(&mut outbound, records(1)).unwrap();
+    assert_eq!(waiting(&outbound), 1);
     assert!(outbound.usage.is_empty());
-    assert!(matches!(
-        outbound.send(frame(Opcode::PreparePub, 32)),
-        Err(TrySendError::Full(_))
-    ));
 }
 
 #[test]
 fn large_control_frames_cannot_consume_data_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
     assert!(matches!(
-        outbound.send(frame(Opcode::Commit, 1024 * 1024 + 4096)),
+        send(&mut outbound, frame(Opcode::Commit, 1024 * 1024 + 4096)),
         Err(TrySendError::Full(_))
     ));
     assert!(outbound.usage.is_empty());

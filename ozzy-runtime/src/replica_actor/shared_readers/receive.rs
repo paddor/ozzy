@@ -1,10 +1,10 @@
 use super::{
     ActorError, AuthorityHint, Bytes, Client, Cursor, Delivery, Envelope, Failure, LiveReader,
-    Message, NativeReceive, NodeId, Opcode, Payload, SharedReaders, Slot, decode_packet, reader,
+    Message, NativeReceive, NodeId, Opcode, Outgoing, SharedReaders, Slot, decode_packet, reader,
 };
 use crate::transport::Frames;
-use ozzy_proto::Packet;
 use ozzy_proto::nack::code;
+use ozzy_proto::{EnvelopeLimits, Packet};
 
 impl SharedReaders {
     pub(in crate::replica_actor) fn receive(
@@ -97,18 +97,15 @@ impl SharedReaders {
             .ok_or_else(|| Failure::new(code::UNKNOWN_SUBSCRIPTION))?;
         slot.delivery.observe(ack)?;
         if packet.envelope.request_id.is_some() {
-            let header = reader::encode_ack(
-                Envelope {
-                    response: true,
-                    sender: self.local,
-                    ..packet.envelope
-                },
-                ack,
-                self.metadata.room(),
-                client.link.send.envelope,
-            )
+            let envelope = Envelope {
+                response: true,
+                sender: self.local,
+                ..packet.envelope
+            };
+            self.reply(client, |metadata, limits| {
+                reader::encode_ack(envelope, ack, metadata, limits)
+            })
             .map_err(|_| Failure::new(code::MALFORMED))?;
-            self.reply(client, header);
         }
         Ok(())
     }
@@ -138,30 +135,33 @@ impl SharedReaders {
             });
         }
         self.slots_changed();
-        let header = reader::encode_unsubscribed(
-            Envelope {
-                opcode: Opcode::Unsubscribed,
-                response: true,
-                sender: self.local,
-                ..packet.envelope
-            },
-            unsubscribe,
-            self.metadata.room(),
-            client.link.send.envelope,
-        )
-        .map_err(|_| Failure::new(code::MALFORMED))?;
-        self.reply(client, header);
-        Ok(())
+        let envelope = Envelope {
+            opcode: Opcode::Unsubscribed,
+            response: true,
+            sender: self.local,
+            ..packet.envelope
+        };
+        self.reply(client, |metadata, limits| {
+            reader::encode_unsubscribed(envelope, unsubscribe, metadata, limits)
+        })
+        .map_err(|_| Failure::new(code::MALFORMED))
     }
 
-    /// Hold one encoded reply in the shared reply slot.
-    fn reply(&mut self, client: Client, header: [u8; 64]) {
+    /// Hold one reply in the shared reply slot. `encode` writes its metadata
+    /// within the client's limits.
+    fn reply<E>(
+        &mut self,
+        client: Client,
+        encode: impl FnOnce(&mut Vec<u8>, EnvelopeLimits) -> Result<[u8; 64], E>,
+    ) -> Result<(), E> {
+        let metadata = &mut self.buffers.take(self.config.limits.envelope).metadata;
         self.rejection = Some(crate::native_frames::message(
             client.peer.as_bytes(),
-            header,
-            &self.metadata,
+            encode(metadata, client.link.send.envelope)?,
+            metadata,
             Bytes::new(),
         ));
+        Ok(())
     }
 
     fn find(&mut self, peer: NodeId, subscription: reader::Subscription) -> Option<&mut Slot> {
@@ -211,10 +211,7 @@ impl SharedReaders {
                 .unwrap_or_else(|| Cursor::select(self.pool.clone(), start));
             let slot = Slot {
                 peer,
-                payload: Payload::waking(
-                    self.config.limits.envelope.max_payload_bytes,
-                    self.wake.clone(),
-                ),
+                outgoing: Outgoing::replies(self.wake.clone()),
                 delivery: Delivery::new(envelope, subscribe.clone(), source, cursor),
                 pending: None,
                 resolved: None,
@@ -251,24 +248,21 @@ impl SharedReaders {
         } else {
             error.detail()
         };
-        let header = ozzy_proto::nack::encode(
-            Envelope {
-                opcode: Opcode::Nack,
-                response: true,
-                sender: self.local,
-                ..envelope
-            },
-            ozzy_proto::nack::Nack {
-                code: error.code,
-                retry: error.retry,
-                detail,
-                diagnostic: "",
-            },
-            self.metadata.room(),
-            client.link.send.envelope,
-        )
-        .map_err(|_| ActorError::Limits)?;
-        self.reply(client, header);
-        Ok(())
+        let envelope = Envelope {
+            opcode: Opcode::Nack,
+            response: true,
+            sender: self.local,
+            ..envelope
+        };
+        let nack = ozzy_proto::nack::Nack {
+            code: error.code,
+            retry: error.retry,
+            detail,
+            diagnostic: "",
+        };
+        self.reply(client, |metadata, limits| {
+            ozzy_proto::nack::encode(envelope, nack, metadata, limits)
+        })
+        .map_err(|_| ActorError::Limits)
     }
 }

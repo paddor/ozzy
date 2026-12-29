@@ -21,6 +21,11 @@ pub(in crate::replica_journal) struct CapturedRecords {
 }
 
 impl CapturedRecords {
+    /// How many operations the selection takes records from.
+    pub(in crate::replica_journal) const fn operations(&self) -> usize {
+        self.operations.len()
+    }
+
     pub(in crate::replica_journal) fn visit_spans(
         &self,
         mut visit: impl FnMut(&ozzy_journal_segment::RecordSpan<'_>) -> usize,
@@ -57,6 +62,11 @@ impl CapturedRecords {
         let mut bytes = 0usize;
         let mut parts = 0usize;
         'operations: for operation in operations {
+            // A message carries such a batch alone: end before it, or after.
+            let alone = operation.goes_alone(partition, captured.end);
+            if alone && count != 0 {
+                break;
+            }
             let mut retained = false;
             // Sizes come from descriptors; nothing is decompressed here.
             let unused = operation.decoded_batches();
@@ -85,6 +95,9 @@ impl CapturedRecords {
                 {
                     break 'operations;
                 }
+            }
+            if alone {
+                break;
             }
         }
         if count == 0 {

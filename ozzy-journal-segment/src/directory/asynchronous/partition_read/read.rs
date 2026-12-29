@@ -2,11 +2,12 @@
 //! record visit.
 
 use super::{
-    ActiveReadIndex, Admission, Cache, CapturedReadEntries, ReadRange, Scope, Selection, Source,
+    ActiveReadIndex, Admission, Cache, CaptureLimits, CapturedReadEntries, ReadRange, Scope,
+    Selection, Source,
     sources::{cached_index, extent_reader},
 };
 use crate::JournalIndexError as Error;
-use crate::reader::{CachedOperation, ResidentOperations, asynchronous::Extents};
+use crate::reader::{COLD_RUNS, CachedOperation, ResidentOperations, asynchronous::Extents};
 use crate::retention::PreparedSegmentLease;
 use crate::{IndexBuildLimits, IndexedReadError, OperationLocation, RecordSpan};
 use ozzy_journal::ReadLimits;
@@ -45,6 +46,15 @@ fn fitting(span: &RecordSpan<'_>, first: bool, bytes: &mut usize, max_bytes: usi
 }
 
 impl Read {
+    /// Where the first selected operation is, if an index in memory names it.
+    #[cfg(test)]
+    pub(crate) fn first_operation(&self) -> Option<OperationLocation> {
+        let Selection::Indexed { entries, .. } = &self.selection else {
+            return None;
+        };
+        entries.operations().next()
+    }
+
     /// Detach a fully resident selection with no file access or payload copy.
     /// Releases file protection and the I/O slot; the caller must retain its
     /// own bounded output/transport admission while these payloads stay alive.
@@ -104,7 +114,15 @@ impl Read {
         source: Source,
         index: &ActiveReadIndex,
     ) -> Result<(Source, CapturedReadEntries), Error> {
-        Ok((source, self.range.capture(index, self.limits.max_records)?))
+        let entries = self.range.capture(
+            index,
+            CaptureLimits {
+                records: self.limits.max_records,
+                runs: COLD_RUNS,
+                bytes: self.limits.max_bytes,
+            },
+        )?;
+        Ok((source, entries))
     }
 
     /// Captured entries, or those of the cold source holding the range start,
@@ -134,8 +152,8 @@ impl Read {
     /// stored batches as written, compressed ones included, without decoding
     /// or copying them. File protection and the read slot end here.
     ///
-    /// A reply carries a compressed producer batch whole and alone, so one
-    /// ends the selection. Operations past it would be loaded only to be
+    /// A reply carries a large compressed batch whole and alone, so one ends
+    /// the selection. Operations past it would be loaded only to be
     /// dropped and read again by the next reply.
     pub async fn load(self) -> Result<crate::ResidentRecordRead, Error> {
         let (source, mut entries, resident) = self.entries().await?;
@@ -164,7 +182,7 @@ impl Read {
             }
             let batch = loaded[loaded.len() - 1].select(entry)?;
             let span = batch.span(entry, count)?;
-            let alone = span.is_prepared() && span.starts_batch();
+            let alone = span.goes_alone();
             if alone && runs != 0 {
                 if fresh {
                     loaded.pop();
@@ -178,6 +196,7 @@ impl Read {
             }
         }
         entries.truncate(runs);
+        self.cold.borrow_mut().keep_run(extents.rest());
         // Only a large first record exceeds the bound; it is delivered too.
         let limits = ReadLimits {
             max_bytes: self.limits.max_bytes.max(bytes),
@@ -237,6 +256,9 @@ impl Read {
                 break;
             }
         }
+        if resident.is_none() {
+            self.cold.borrow_mut().keep_run(extents.rest());
+        }
         Ok(next)
     }
 
@@ -247,9 +269,12 @@ impl Read {
             .root
             .join("segments")
             .join(source.reference.file_name());
+        let mut cold = self.cold.borrow_mut();
         Extents::new(
             extent_reader(&self.scope.access, path, source.index, self.scope.limits),
             entries.operations(),
+            cold.take_run(),
+            cold.budget(),
         )
     }
 }

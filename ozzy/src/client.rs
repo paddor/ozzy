@@ -6,6 +6,7 @@ use crate::{
     AppendLinkLimits, BrokerAddress, BrokerLinksConfig, DataLimits, EnvelopeLimits, NodeId,
     ReaderLinkLimits, SdkClock, SecretKey, SharedTopicWriterConfig, WriterRuntime, handshake,
 };
+use ozzy_runtime::replicated::TopicRoutes;
 use std::{num::NonZeroUsize, time::Duration};
 
 /// Whole-APPEND payload codec for every partition writer of a client.
@@ -132,7 +133,7 @@ impl Config {
             parameters,
             requests: 64,
             control_bytes: 0,
-            routing_bytes: 4 * 1024 * 1024,
+            routing_bytes: routing_bytes(partitions)?,
             append: Some(append),
             reader: Some(reader),
             maximum_partitions: partitions,
@@ -148,6 +149,16 @@ impl Config {
             compression,
             owner_threads: NonZeroUsize::MIN,
         })
+    }
+
+    /// Allow topics with `partitions` partitions in all, for a client that writes
+    /// or reads only some of them. The capacity given to [`Self::new`] is what it
+    /// has room to use at a time.
+    pub fn with_partitions_of_topics(mut self, partitions: usize) -> Result<Self, String> {
+        self.links.maximum_partitions = partitions;
+        self.links.routing_bytes = routing_bytes(partitions)?;
+        self.links.validate().map_err(|error| error.to_string())?;
+        Ok(self)
     }
 
     /// Use `threads` SDK owner threads, 1 to [`Self::MAX_OWNER_THREADS`].
@@ -172,6 +183,14 @@ impl Config {
 fn invalid() -> String {
     "invalid or overflowing client limits".into()
 }
+
+/// Room for the routes of every partition, each in a topic of its own.
+fn routing_bytes(partitions: usize) -> Result<usize, String> {
+    TopicRoutes::reservation_bytes(1)
+        .and_then(|bytes| bytes.checked_mul(partitions))
+        .ok_or_else(invalid)
+}
+
 fn append_limits(
     writer: &SharedTopicWriterConfig,
     partitions: usize,
@@ -252,6 +271,28 @@ mod tests {
         let append = config.links.append.ok_or("no append limits")?;
         assert_eq!((append.writers, append.requests), (8, 41));
         assert_eq!(append.records, 41 * 2048);
+        Ok(())
+    }
+
+    /// How many partitions a client may use is what it asked for, whether
+    /// they are of one topic or of many.
+    #[test]
+    fn a_client_has_routing_room_for_all_its_partitions() -> Result<(), String> {
+        let batching = Batching {
+            compression: Compression::Lz4,
+            target_bytes: None,
+            inflight_appends: None,
+            pending_bytes: None,
+        };
+        for partitions in [1, 1_024, 10_000] {
+            let links = config([partitions, 1, 1, 32], batching)?.links;
+            assert_eq!(links.maximum_partitions, partitions);
+            for topics in [1, partitions] {
+                let topic = TopicRoutes::reservation_bytes(partitions / topics);
+                let needed = topic.and_then(|bytes| bytes.checked_mul(topics));
+                assert!(needed.is_some_and(|bytes| bytes <= links.routing_bytes));
+            }
+        }
         Ok(())
     }
 

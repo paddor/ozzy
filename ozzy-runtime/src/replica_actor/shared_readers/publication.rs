@@ -1,9 +1,9 @@
 //! Leader-only, applied-record publication without a partition-owned socket.
 
-use super::{ActorError, Cursor, Payload, SharedReaderConfig, Visit, output::flush};
-use crate::scratch::Scratch;
+use super::{
+    ActorError, Buffers, Cursor, SharedReaderConfig, Visit, outgoing::Outgoing, output::flush,
+};
 use crate::{
-    reader_service::publication_frame,
     replica_actor::response,
     replica_journal::{PartitionReadBuffer, PartitionReadLimits, ReplicaJournal},
 };
@@ -20,13 +20,19 @@ use std::{
     task::{Context, Poll},
 };
 
+/// Messages one poll publishes. A shard turn takes several appends for a
+/// partition, so one message each would leave its live readers behind.
+const MAX_MESSAGES: usize = 8;
+/// Message bytes after which a poll leaves the rest to the next one.
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Debug)]
 pub(super) struct Publication {
     pool: PartitionReadBuffer,
     cursor: Cursor,
     schedule: ReadScheduler,
-    payload: Payload,
-    metadata: Scratch,
+    outgoing: Outgoing,
+    buffers: Buffers,
     pending: Option<Message>,
 }
 
@@ -34,6 +40,7 @@ impl Publication {
     pub(super) fn new(
         journal: &mut ReplicaJournal,
         config: SharedReaderConfig,
+        buffers: Buffers,
         wake: Arc<AtomicWaker>,
     ) -> Result<Self, ActorError> {
         let buffer = journal.lease_append_buffer_with_limits(PipelineLimits {
@@ -53,8 +60,8 @@ impl Publication {
             cursor: Cursor::new(pool.clone(), None),
             pool,
             schedule: ReadScheduler::new(),
-            payload: Payload::waking(config.limits.envelope.max_payload_bytes, wake),
-            metadata: Scratch::new(config.limits.envelope.max_metadata_bytes),
+            outgoing: Outgoing::publications(wake),
+            buffers,
             pending: None,
         })
     }
@@ -90,16 +97,25 @@ impl Publication {
         cx: &mut Context<'_>,
         send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, ActorError> {
-        let had_pending = self.pending.is_some();
-        let advanced = flush(&mut self.pending, cx, send)?;
-        if had_pending && self.pending.is_none() {
-            crate::profiling::event(crate::profiling::Event::ReaderPublication);
+        let mut advanced = false;
+        let mut bytes = 0_usize;
+        for _ in 0..MAX_MESSAGES {
+            if let Some(message) = &self.pending {
+                bytes = bytes.saturating_add(message.max_message_size_len());
+                advanced |= flush(&mut self.pending, cx, send)?;
+                if self.pending.is_none() {
+                    crate::profiling::event(crate::profiling::Event::ReaderPublication);
+                }
+            }
+            if self.pending.is_some() || bytes >= MAX_BYTES || !self.schedule.is_runnable() {
+                break;
+            }
+            if !self.publish(visit, config, cx)? {
+                break;
+            }
+            advanced = true;
         }
-        if self.pending.is_some() || !self.schedule.is_runnable() {
-            return Ok(advanced);
-        }
-        let published = self.publish(visit, config, cx)?;
-        Ok(advanced || published)
+        Ok(advanced)
     }
 
     /// Where the next frame starts: the cursor's open position under the
@@ -152,9 +168,11 @@ impl Publication {
                 .complete(ReadOutcome::CaughtUp)
                 .unwrap_or(false));
         }
-        let Some(mut payload) = self.payload.try_take() else {
+        if !self.outgoing.ready() {
             return Ok(false);
-        };
+        }
+        let buffers = self.buffers.clone();
+        let buffers = &mut *buffers.take(config.limits.envelope);
         let source = header.source;
         let mut output = RecordsEncoder::publication(
             Envelope {
@@ -165,8 +183,8 @@ impl Publication {
                 session: None,
             },
             header,
-            self.metadata.room(),
-            &mut payload.body,
+            &mut buffers.metadata,
+            &mut buffers.payload,
             config.limits,
         )
         .map_err(|_| ActorError::Limits)?;
@@ -184,15 +202,16 @@ impl Publication {
         if output.is_empty() {
             return Ok(more);
         }
+        let decoded = output.decoded_payload_bytes();
         let (header, shared) = output
             .finish_with_payload()
             .map_err(|_| ActorError::Limits)?;
-        let prefix = reader::publication_topic(source);
+        let payload = self.outgoing.publish(buffers, shared, decoded);
         self.pending = Some(crate::native_frames::message(
-            &prefix,
+            &reader::publication_topic(source),
             header,
-            &self.metadata,
-            publication_frame(payload, shared).ok_or(ActorError::Limits)?,
+            &buffers.metadata,
+            payload,
         ));
         Ok(true)
     }

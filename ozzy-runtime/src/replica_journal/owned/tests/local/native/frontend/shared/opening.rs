@@ -52,7 +52,7 @@ async fn scenario(lose_reply: bool) {
         ))
         .await
         .unwrap();
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(false);
         if harness.openings.len() == 2 {
             break;
@@ -166,20 +166,10 @@ async fn refused_opening_waits_for_its_backoff() {
             }
             let refused = harness.openings.len();
             harness.defer_openings = false;
-            let mut confirmed = pin!(record.confirmed());
-            let mut receipt = None;
-            for _ in 0..10000 {
-                harness.pump(true);
-                if let Poll::Ready(value) = futures::poll!(confirmed.as_mut()) {
-                    receipt = Some(value);
-                    break;
-                }
-                clock
-                    .advance(clock.now().saturating_add(Duration::from_millis(1)))
-                    .unwrap();
-                tokio::task::yield_now().await;
-            }
-            let receipt = receipt.expect("opening retry did not settle").unwrap();
+            let receipt = harness
+                .drive_advancing(&clock, record.confirmed(), true)
+                .await
+                .unwrap();
             assert_eq!(receipt.message_id, MessageId::from_bytes([50; 16]));
             assert_eq!(harness.openings.len(), refused + 1);
             harness.drive(writer.close(), true).await.unwrap();

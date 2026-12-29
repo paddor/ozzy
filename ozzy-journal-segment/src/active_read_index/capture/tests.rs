@@ -49,6 +49,14 @@ fn index() -> ActiveReadIndex {
     }
 }
 
+const fn limits(records: usize, runs: usize) -> CaptureLimits {
+    CaptureLimits {
+        records,
+        runs,
+        bytes: usize::MAX,
+    }
+}
+
 #[test]
 fn captured_ranges_match_individual_selection_under_every_boundary() {
     let index = index();
@@ -75,7 +83,7 @@ fn captured_ranges_match_individual_selection_under_every_boundary() {
                             .capture(
                                 partition,
                                 Offset::new(start)..Offset::new(end),
-                                cap,
+                                limits(cap, usize::MAX),
                                 through,
                             )
                             .map(|capture| capture.entries().collect::<Vec<_>>());
@@ -100,13 +108,23 @@ fn common_captures_keep_ranges_inline_and_do_not_retain_the_index() {
         (27, 4, true),
     ] {
         let capture = index
-            .capture(partition(), Offset::new(10)..Offset::new(end), 1024, 3)
+            .capture(
+                partition(),
+                Offset::new(10)..Offset::new(end),
+                limits(1024, usize::MAX),
+                3,
+            )
             .unwrap();
         assert_eq!(capture.runs.len(), runs);
         assert_eq!(capture.runs.spilled(), spilled);
     }
     let capture = index
-        .capture(partition(), Offset::new(12)..Offset::new(27), 1024, 2)
+        .capture(
+            partition(),
+            Offset::new(12)..Offset::new(27),
+            limits(1024, usize::MAX),
+            2,
+        )
         .unwrap();
     let expected = capture.runs.clone();
     index
@@ -123,6 +141,23 @@ fn common_captures_keep_ranges_inline_and_do_not_retain_the_index() {
 }
 
 #[test]
+fn a_capture_stops_after_its_most_runs() {
+    let index = index();
+    for (runs, records) in [(0, 0), (1, 3), (2, 10), (3, 13), (4, 15), (9, 15)] {
+        let capture = index
+            .capture(
+                partition(),
+                Offset::new(12)..Offset::new(27),
+                limits(1024, runs),
+                3,
+            )
+            .unwrap();
+        assert_eq!(capture.runs.len(), runs.min(4));
+        assert_eq!(capture.entries().count(), records);
+    }
+}
+
+#[test]
 fn capture_handles_extreme_offsets_without_wrapping() {
     let mut index = index();
     index
@@ -132,7 +167,7 @@ fn capture_handles_extreme_offsets_without_wrapping() {
         .capture(
             partition(),
             Offset::new(u64::MAX - 2)..Offset::new(u64::MAX),
-            usize::MAX,
+            limits(usize::MAX, usize::MAX),
             1,
         )
         .unwrap()
@@ -144,7 +179,7 @@ fn capture_handles_extreme_offsets_without_wrapping() {
         .capture(
             partition(),
             Offset::new(u64::MAX)..Offset::new(u64::MAX),
-            usize::MAX,
+            limits(usize::MAX, usize::MAX),
             1,
         )
         .unwrap();
@@ -154,7 +189,33 @@ fn capture_handles_extreme_offsets_without_wrapping() {
     index.partitions.insert(partition(), vec![invalid]);
     assert!(
         index
-            .capture(partition(), Offset::new(10)..Offset::new(12), 2, 1)
+            .capture(
+                partition(),
+                Offset::new(10)..Offset::new(12),
+                limits(2, usize::MAX),
+                1
+            )
             .is_err()
     );
+}
+
+#[test]
+fn captures_end_with_the_operation_that_fills_the_reply() {
+    let index = index();
+    let captured = |bytes| {
+        let limits = CaptureLimits {
+            records: 100,
+            runs: 100,
+            bytes,
+        };
+        let range = Offset::new(10)..Offset::new(27);
+        let captured = index.capture(partition(), range, limits, 3).unwrap();
+        captured.entries().count()
+    };
+    let payload = 4096 - FRAMING as usize;
+    // Both batches of the first operation count once, and are taken together.
+    assert_eq!(captured(1), 12);
+    assert_eq!(captured(payload), 12);
+    assert_eq!(captured(payload + 1), 15);
+    assert_eq!(captured(2 * payload + 1), 17);
 }

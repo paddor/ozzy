@@ -78,7 +78,7 @@ impl Journal {
     }
 
     /// Index sources of every sealed segment, oldest first.
-    fn sealed_sources(&self) -> Result<Vec<crate::IndexSource>, DirectoryError> {
+    pub(super) fn sealed_sources(&self) -> Result<Vec<crate::IndexSource>, DirectoryError> {
         self.manifest
             .segments
             .windows(2)
@@ -113,13 +113,20 @@ impl Journal {
     ) -> Result<(Snapshot, Snapshot), JournalIndexError> {
         let accepted = self
             .build_index_snapshot(JournalIndexBoundary::Accepted, limits)
-            .await?;
+            .await?
+            .controls();
         let mut committed = accepted.clone();
         // Both positions belong to the same exclusively borrowed journal.
         // Every lookup filters its result through this exact logical boundary.
         committed.through = self.committed_position()?;
         Ok((committed, accepted))
     }
+}
+
+/// Drop what the next build of an index snapshot could continue from: a row for
+/// each operation of the active segment. For when no build follows soon.
+pub fn forget_index_prefix(journal: &mut Journal) {
+    journal.run.indexes.forget_active();
 }
 
 /// Build the index of each sealed segment that `journal` selects and that has
@@ -193,7 +200,11 @@ async fn index_missing(
             }
         }
         validated.forget(id);
-        journal.build_sealed_index(id, limits).await?;
+        // Opening just validated the segment, so an intact index can stay.
+        let opened = journal.run.indexes.take_opened(source);
+        if !opened || !journal.index_builder().holds(source, limits).await {
+            journal.build_sealed_index(id, limits).await?;
+        }
         validated.record(source);
     }
     Ok(())

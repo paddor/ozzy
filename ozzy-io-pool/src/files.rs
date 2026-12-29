@@ -17,7 +17,7 @@ mod reading;
 mod writeback;
 use allocation::{allocate, extend, free_space};
 use handles::{Budget, OwnedFile};
-use parked::{Identity, Opened, Origin};
+use parked::{Descriptors, Identity, Opened, Origin};
 use writeback::write_behind;
 
 #[derive(Debug)]
@@ -28,6 +28,7 @@ pub(super) struct Files {
     entries: HashMap<u64, Slot>,
     /// The handles that would open each path again.
     paths: HashMap<PathBuf, Vec<u64>>,
+    descriptors: Descriptors,
 }
 
 #[derive(Debug)]
@@ -43,6 +44,7 @@ impl Files {
             budget: Budget::new(limit, shards),
             entries: HashMap::new(),
             paths: HashMap::new(),
+            descriptors: Descriptors::new(shards),
         }
     }
 
@@ -60,6 +62,7 @@ impl Files {
     /// for the caller to close outside the table lock.
     fn remove(&mut self, key: u64) -> Option<Arc<OwnedFile>> {
         let opened = self.entries.remove(&key)?.open?;
+        self.descriptors.remove(key, &opened);
         self.unname(key, &opened);
         opened.retire()
     }
@@ -83,6 +86,7 @@ impl Files {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.paths.clear();
+        self.descriptors.clear();
     }
 
     fn key(&self, handle: &Handle) -> io::Result<u64> {
@@ -101,14 +105,16 @@ fn foreign_handle() -> io::Error {
 /// The descriptor of an open handle, and whether it does direct I/O. A
 /// parked handle opens its file again here.
 fn get(shared: &Shared, handle: &Handle) -> io::Result<(Arc<OwnedFile>, bool)> {
+    find(shared, handle).map(|(file, opened)| (file, opened.direct))
+}
+
+fn find(shared: &Shared, handle: &Handle) -> io::Result<(Arc<OwnedFile>, Arc<Opened>)> {
     let owner = &shared.table.handles;
-    if owner.key(handle).is_none() {
-        return Err(foreign_handle());
-    }
+    let key = owner.key(handle).ok_or_else(foreign_handle)?;
     let opened = owner
         .resource::<Opened>(handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "closed file handle"))?;
-    Ok((parked::file(shared, &opened)?, opened.direct))
+    Ok((parked::file(shared, key, &opened)?, opened))
 }
 
 pub(super) fn direct_file(
@@ -156,20 +162,21 @@ pub(super) fn execute(
             data,
         } => {
             let (file, direct) = get(&handle)?;
-            Ok(Outcome::Written(write(&file, offset, &data, direct)?))
+            write(&file, offset, &data, direct).map(Outcome::Written)
         }
-        Operation::Metadata { handle } => metadata(&get(&handle)?.0),
-        Operation::SetLength { handle, length } => {
-            get(&handle)?.0.set_len(length).map(|()| Outcome::Done)
-        }
-        Operation::Allocate {
+        Operation::WriteSynced {
             handle,
             offset,
-            length,
-        } => allocate(&get(&handle)?.0, offset, length).map(|()| Outcome::Done),
-        Operation::Extend { handle, length } => {
-            extend(&get(&handle)?.0, length).map(|()| Outcome::Done)
+            copy,
+            data,
+        } => {
+            let data = WriteBuffer::from_vec(data.into_vec());
+            write_synced(&get(&handle)?, (offset, copy), &data).map(Outcome::Written)
         }
+        Operation::Metadata { handle } => metadata(&get(&handle)?.0),
+        resize @ (Operation::SetLength { .. }
+        | Operation::Allocate { .. }
+        | Operation::Extend { .. }) => change_size(shared, resize),
         Operation::Sync { handle, mode } => sync(&get(&handle)?.0, mode).map(|()| Outcome::Done),
         Operation::WriteBehind {
             handle,
@@ -218,6 +225,42 @@ fn metadata(file: &File) -> io::Result<Outcome> {
         kind: kind(metadata.file_type()),
         length: metadata.len(),
     }))
+}
+
+/// Change a file's length or its allocated space.
+fn change_size(shared: &Shared, operation: Operation) -> io::Result<Outcome> {
+    match operation {
+        Operation::SetLength { handle, length } => get(shared, &handle)?.0.set_len(length),
+        Operation::Allocate {
+            handle,
+            offset,
+            length,
+        } => allocate(&get(shared, &handle)?.0, offset, length),
+        Operation::Extend { handle, length } => extend(&get(shared, &handle)?.0, length),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+    .map(|()| Outcome::Done)
+}
+
+/// Write `data` at each offset in turn, then sync. A short write ends it.
+fn write_synced(
+    (file, direct): &(Arc<OwnedFile>, bool),
+    (offset, copy): (u64, Option<u64>),
+    data: &WriteBuffer,
+) -> io::Result<usize> {
+    if *direct {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let mut written = 0;
+    for offset in [Some(offset), copy].into_iter().flatten() {
+        let count = write(file, offset, data, false)?;
+        written += count;
+        if count != data.len() {
+            return Ok(written);
+        }
+    }
+    sync(file, SyncMode::Data)?;
+    Ok(written)
 }
 
 fn sync(file: &File, mode: SyncMode) -> io::Result<()> {
@@ -338,6 +381,7 @@ fn open(shared: &Arc<Shared>, origin: usize, path: &Path, target: Target) -> io:
         return Err(error);
     }
     files.name(key, path);
+    files.descriptors.insert(key, &opened);
     let slot = files
         .entries
         .get_mut(&key)

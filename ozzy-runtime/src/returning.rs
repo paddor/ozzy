@@ -156,12 +156,31 @@ impl<T, N: Notice> GiveBack<T> for Option<ReturnSlot<T, N>> {
     }
 }
 
-/// The notice of a lent value. It tells the owner only while the owner
-/// waits for the value; any other return waits for the owner's next lend.
+/// A notice that reaches the owner only while the owner waits for a returned
+/// value. Any other return waits for the owner's next look.
 #[derive(Debug)]
 pub(crate) struct Gated<N> {
     wanted: Wanted,
     notice: Arc<N>,
+}
+
+impl<N> Gated<N> {
+    pub(crate) fn new(notice: Arc<N>) -> Self {
+        Self {
+            wanted: Wanted::default(),
+            notice,
+        }
+    }
+
+    /// The owner waits from now on. It checks for returned values after this.
+    pub(crate) fn want(&self) {
+        self.wanted.want();
+    }
+
+    /// The owner no longer waits.
+    pub(crate) fn ignore(&self) {
+        self.wanted.ignore();
+    }
 }
 
 impl<N: Notice> Notice for Gated<N> {
@@ -184,13 +203,9 @@ pub(crate) struct Lent<T, N> {
 
 impl<T, N: Notice> Lent<T, N> {
     pub(crate) fn new(value: T, notice: Arc<N>) -> Self {
-        let gated = Gated {
-            wanted: Wanted::default(),
-            notice,
-        };
         Self {
             home: Some(value),
-            lane: ReturnLane::new(1, Arc::new(gated)),
+            lane: ReturnLane::new(1, Arc::new(Gated::new(notice))),
         }
     }
 
@@ -201,10 +216,10 @@ impl<T, N: Notice> Lent<T, N> {
         let value = if let Some(value) = value {
             value
         } else {
-            self.lane.notice().wanted.want();
+            self.lane.notice().want();
             self.lane.try_take()?
         };
-        self.lane.notice().wanted.ignore();
+        self.lane.notice().ignore();
         let Some(slot) = self.lane.reserve() else {
             self.home = Some(value);
             return None;

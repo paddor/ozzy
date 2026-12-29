@@ -1,14 +1,12 @@
-//! One bounded publication per broker PUB socket.
+//! Publications waiting for the broker's PUB sockets.
 
 use super::Service;
 use crate::transport::Frames;
 use omq_tokio::Message;
 use ozzy_proto::{GroupId, Packet, decode_packet, reader};
+use std::collections::VecDeque;
 
-/// Local publication admission. Neither admission nor transmission confirms a record.
-pub type PublicationResult = Result<(), (PublicationError, Message)>;
-
-/// Publication refused by metadata validation or finite outgoing capacity.
+/// Publication refused by metadata validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum PublicationError {
     /// Invalid framing, opcode, source, or subscription prefix.
@@ -20,9 +18,6 @@ pub enum PublicationError {
     /// The actor observation no longer names this broker as the source leader.
     #[error("stale publication source")]
     Stale,
-    /// One bounded publication already awaits socket admission.
-    #[error("publication queue full")]
-    Full,
 }
 
 /// The broker PUB socket a publication leaves on.
@@ -50,24 +45,25 @@ impl PublicationSocket {
     }
 }
 
-/// One publication of a source shard per broker PUB socket, taken from
-/// the sockets in turn.
+/// Publications with their source shard, in the order they came, for each
+/// broker PUB socket. Taken from the sockets in turn. The publication budget
+/// of each shard's port bounds how many wait here.
 #[derive(Debug, Default)]
 pub(super) struct Publications {
-    slots: [Option<(u32, Message)>; 2],
-    /// The slot taken from first next time.
+    queues: [VecDeque<(u32, Message)>; 2],
+    /// The queue taken from first next time.
     next: usize,
 }
 
 impl Publications {
-    /// Hold `message` of `shard` for its socket, unless one already waits.
-    fn hold(&mut self, shard: u32, message: Message) -> PublicationResult {
-        let slot = &mut self.slots[PublicationSocket::of(&message) as usize];
-        if slot.is_some() {
-            return Err((PublicationError::Full, message));
-        }
-        *slot = Some((shard, message));
-        Ok(())
+    /// Hold `message` of `shard` for its socket.
+    fn hold(&mut self, shard: u32, message: Message) {
+        self.queues[PublicationSocket::of(&message) as usize].push_back((shard, message));
+    }
+
+    /// Whether any waits for its socket.
+    pub(super) fn waiting(&self) -> bool {
+        self.queues.iter().any(|queue| !queue.is_empty())
     }
 
     /// Take the publication for the next socket `ready` accepts, with its
@@ -76,35 +72,41 @@ impl Publications {
         &mut self,
         ready: impl Fn(PublicationSocket) -> bool,
     ) -> Option<(u32, PublicationSocket, Message)> {
-        let slot = (0..2)
+        let queue = (0..2)
             .map(|offset| (self.next + offset) % 2)
-            .find(|&slot| self.slots[slot].is_some() && ready(PublicationSocket::ALL[slot]))?;
-        let (shard, message) = self.slots[slot].take()?;
-        self.next = (slot + 1) % 2;
-        Some((shard, PublicationSocket::ALL[slot], message))
+            .find(|&queue| {
+                !self.queues[queue].is_empty() && ready(PublicationSocket::ALL[queue])
+            })?;
+        let (shard, message) = self.queues[queue].pop_front()?;
+        self.next = (queue + 1) % 2;
+        Some((shard, PublicationSocket::ALL[queue], message))
     }
 }
 
 impl Service {
-    pub(super) fn publish(&mut self, shard: u32, message: Message) -> PublicationResult {
-        if let Err(error) = self.check_publication(shard, &message) {
-            return Err((error, message));
-        }
-        self.publications.hold(shard, message)
+    /// Hold one shard's publication for its socket, unless its source is not
+    /// the shard's or no longer current.
+    pub(super) fn publish(&mut self, shard: u32, message: Message) -> Result<(), PublicationError> {
+        self.check_publication(shard, &message)?;
+        self.publications.hold(shard, message);
+        Ok(())
     }
 
-    /// Take at most one validated publication for a socket `ready` accepts,
-    /// alternating between sockets. A socket that is not ready keeps its
-    /// slot full, which holds back its source shards. Retained-byte ownership
-    /// follows every transmitted alias until physical release; PEER repairs
-    /// any loss.
+    /// Take the oldest publication that is still valid for a socket `ready`
+    /// accepts, alternating between sockets. Those of a socket that is not
+    /// ready stay, and their charges hold back the source shards. Retained-byte
+    /// ownership follows every transmitted alias until physical release; PEER
+    /// repairs any loss.
     pub fn take_publication(
         &mut self,
         ready: impl Fn(PublicationSocket) -> bool,
     ) -> Option<(PublicationSocket, Message)> {
-        let (shard, socket, message) = self.publications.take(ready)?;
-        self.check_publication(shard, &message).ok()?;
-        Some((socket, message))
+        loop {
+            let (shard, socket, message) = self.publications.take(&ready)?;
+            if self.check_publication(shard, &message).is_ok() {
+                return Some((socket, message));
+            }
+        }
     }
 
     fn check_publication(&self, shard: u32, message: &Message) -> Result<(), PublicationError> {

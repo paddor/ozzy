@@ -3,7 +3,7 @@
 
 use std::iter::FusedIterator;
 
-use ozzy_proto::MessageId;
+use ozzy_proto::{MessageId, data::SingleRawParts};
 
 use crate::operation::{
     AppendTotals, OperationCodecError, OperationLimits, ReadFields, Reader, TinyTable,
@@ -42,6 +42,43 @@ impl<'a> AppendRecordDescriptors<'a> {
             self.lengths.as_ref().map(Reader::rest),
         )
     }
+}
+
+impl AppendRecordDescriptors<'_> {
+    /// The lowest and the highest remaining message ID, compared as bytes.
+    /// `None` without records.
+    pub fn message_id_bounds(&self) -> Option<(MessageId, MessageId)> {
+        let table = self.descriptors.rest();
+        if self.lengths.is_some() {
+            bounds(table.as_chunks::<16>().0.iter().map(number))
+        } else if table.len() == self.remaining * SingleRawParts::ENTRY_BYTES {
+            // No entry is shorter, so all have this layout.
+            let entries = table.as_chunks::<{ SingleRawParts::ENTRY_BYTES }>().0;
+            bounds(
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.first_chunk().map(number)),
+            )
+        } else {
+            bounds(
+                self.clone()
+                    .map(|record| number(record.message_id.as_bytes())),
+            )
+        }
+    }
+}
+
+const fn number(id: &[u8; 16]) -> u128 {
+    u128::from_be_bytes(*id)
+}
+
+fn bounds(mut ids: impl Iterator<Item = u128>) -> Option<(MessageId, MessageId)> {
+    let first = ids.next()?;
+    let (lowest, highest) = ids.fold((first, first), |(low, high), id| {
+        (low.min(id), high.max(id))
+    });
+    let id = |number: u128| MessageId::from_bytes(number.to_be_bytes());
+    Some((id(lowest), id(highest)))
 }
 
 /// One record identity and its logical multipart lengths.

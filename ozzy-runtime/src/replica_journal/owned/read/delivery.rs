@@ -50,47 +50,74 @@ impl PartitionDelivery {
     }
 }
 
+/// The records of a selection held in memory, without file work or payload
+/// copying. Returns the read that must load them otherwise.
+#[expect(
+    clippy::result_large_err,
+    reason = "return the read without an allocation per cold read"
+)]
+fn in_memory(
+    source: Source,
+) -> Result<Option<ResidentSource>, ozzy_journal_segment::PartitionRead> {
+    match source {
+        Source::Empty => Ok(None),
+        Source::Memory(records) => Ok(Some(ResidentSource::Pending(records))),
+        Source::Stored(records) => records
+            .into_resident()
+            .map(|records| Some(ResidentSource::Stored(records))),
+    }
+}
+
 impl PreparedRead {
-    /// Resolve resident captures without file work or payload copying; load
-    /// cold captures through the shared backend and deliver them the same
-    /// way, compressed batches unchanged. Neither path advances a reader
-    /// until the owner checks the result and transport encoding succeeds.
-    pub async fn read_delivery(self) -> CompletedDelivery {
-        let Self {
-            key,
-            cursor,
-            limits,
-            buffer,
-            source,
-        } = self;
-        let records = match source {
-            Source::Empty => Ok(None),
-            Source::Memory(records) => Ok(Some(ResidentSource::Pending(records))),
-            Source::Stored(records) => match records.into_resident() {
-                Ok(records) => Ok(Some(ResidentSource::Stored(records))),
-                Err(records) => {
-                    crate::profiling::event(crate::profiling::Event::HistoricalReadDelivery);
-                    records
-                        .load()
-                        .await
-                        .map(|records| Some(ResidentSource::Stored(records)))
-                        .map_err(JournalError::from)
-                }
-            },
-        };
-        let result = records.map(|records| {
-            ReadDelivery::Resident(ResidentPartition {
-                cursor,
-                _lease: buffer,
-                records,
-            })
-        });
+    fn delivered(self, records: Result<Option<ResidentSource>, JournalError>) -> CompletedDelivery {
+        let cursor = self.cursor;
         CompletedDelivery {
-            key,
+            key: self.key,
             cursor,
-            limits,
-            result,
+            limits: self.limits,
+            result: records.map(|records| {
+                ReadDelivery::Resident(ResidentPartition {
+                    cursor,
+                    _lease: self.buffer,
+                    records,
+                })
+            }),
         }
+    }
+
+    /// Resolve a selection held in memory. Returns this read when its records
+    /// must be loaded.
+    #[expect(
+        clippy::result_large_err,
+        reason = "return the read without an allocation per cold read"
+    )]
+    pub fn read_resident(mut self) -> Result<CompletedDelivery, Self> {
+        match in_memory(std::mem::replace(&mut self.source, Source::Empty)) {
+            Ok(records) => Ok(self.delivered(Ok(records))),
+            Err(records) => {
+                self.source = Source::Stored(records);
+                Err(self)
+            }
+        }
+    }
+
+    /// Resolve resident captures, or load cold ones through the shared
+    /// backend and deliver them the same way, compressed batches unchanged.
+    /// Neither path advances a reader until the owner checks the result and
+    /// transport encoding succeeds.
+    pub async fn read_delivery(mut self) -> CompletedDelivery {
+        let records = match in_memory(std::mem::replace(&mut self.source, Source::Empty)) {
+            Ok(records) => Ok(records),
+            Err(records) => {
+                crate::profiling::event(crate::profiling::Event::HistoricalReadDelivery);
+                records
+                    .load()
+                    .await
+                    .map(|records| Some(ResidentSource::Stored(records)))
+                    .map_err(JournalError::from)
+            }
+        };
+        self.delivered(records)
     }
 }
 

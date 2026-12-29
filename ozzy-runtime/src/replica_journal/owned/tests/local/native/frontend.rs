@@ -235,10 +235,13 @@ impl Frontend {
                 .poll_progress(
                     &mut Context::from_waker(Waker::noop()),
                     Duration::ZERO,
-                    |_, message| {
+                    |cx, message| {
                         self.service.try_reply(Class::Control, message).map_err(
                             |(error, message)| match error {
-                                ReplyError::Full => TrySendError::Full(message),
+                                ReplyError::Full => {
+                                    cx.waker().wake_by_ref();
+                                    TrySendError::Full(message)
+                                }
                                 error => panic!("frontend rejected native reply: {error:?}"),
                             },
                         )

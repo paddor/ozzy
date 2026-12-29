@@ -494,8 +494,7 @@ impl OwnedJournal {
         self.committed_base = None;
         self.applied = ticket.through();
         self.pending.clear();
-        self.restore_dedup().await?;
-        self.restore_held().await?;
+        super::identities::restore_windows(self).await?;
         self.faulted = false;
         Ok(ticket)
     }

@@ -80,7 +80,7 @@ async fn multiple() {
     harness.quiesce().await;
     let blocked = writer.send_to_partition(record(51), 0).await.unwrap();
     assert_eq!(blocked.partition(), 0);
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(false);
         let jobs = harness.controller.jobs();
         if !jobs.is_empty() {
@@ -300,7 +300,7 @@ async fn pending_bytes() {
     harness.quiesce().await;
     // Hold partition 0's storage, so its record stays unconfirmed.
     let blocked = writer.send_to_partition(record(60), 0).await.unwrap();
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(false);
         let jobs = harness.controller.jobs();
         if !jobs.is_empty() {

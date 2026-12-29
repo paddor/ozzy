@@ -197,19 +197,12 @@ impl Execution<'_> {
                 offset,
                 length,
             } => self.read(&handle, offset, length),
-            Operation::Write {
-                handle,
-                offset,
-                data,
-            } => self.write(&handle, offset, &data),
+            change @ (Operation::Write { .. }
+            | Operation::WriteSynced { .. }
+            | Operation::SetLength { .. }
+            | Operation::Allocate { .. }
+            | Operation::Extend { .. }) => self.change(change),
             Operation::Metadata { handle } => self.metadata(&handle),
-            Operation::SetLength { handle, length } => self.set_length(&handle, length),
-            Operation::Allocate {
-                handle,
-                offset,
-                length,
-            } => self.allocate(&handle, offset, length),
-            Operation::Extend { handle, length } => self.extend(&handle, length),
             Operation::Sync { handle, .. } => self.sync(&handle),
             // Writeback pacing changes no bytes and makes none durable.
             Operation::WriteBehind { handle, .. } => {
@@ -230,6 +223,34 @@ impl Execution<'_> {
             | Operation::HardLink { .. }
             | Operation::RemoveFile { .. }
             | Operation::RemoveDirectory { .. }) => self.namespace(namespace),
+        }
+    }
+
+    /// Operations that change a file's bytes, length, or allocation.
+    fn change(&mut self, operation: Operation) -> io::Result<Outcome> {
+        match operation {
+            Operation::Write {
+                handle,
+                offset,
+                data,
+            } => self.write(&handle, offset, &data),
+            Operation::WriteSynced {
+                handle,
+                offset,
+                copy,
+                data,
+            } => {
+                let data = WriteBuffer::from_vec(data.into_vec());
+                self.write_synced(&handle, (offset, copy), &data)
+            }
+            Operation::SetLength { handle, length } => self.set_length(&handle, length),
+            Operation::Allocate {
+                handle,
+                offset,
+                length,
+            } => self.allocate(&handle, offset, length),
+            Operation::Extend { handle, length } => self.extend(&handle, length),
+            _ => unreachable!("not a change"),
         }
     }
 
@@ -406,7 +427,7 @@ impl Execution<'_> {
                 inode,
                 origin,
                 token,
-                writable: options.mode != OpenMode::Read,
+                writable: matches!(options.mode, OpenMode::ReadWrite | OpenMode::CreateNew),
                 direct: options.direct,
                 data_sync: options.data_sync,
             },
@@ -432,6 +453,41 @@ impl Execution<'_> {
         let mut bytes = vec![0; length].into_boxed_slice();
         bytes[..count].copy_from_slice(&file[start..start + count]);
         Ok(Outcome::Read(ReadBuffer::new(bytes, count)?))
+    }
+
+    /// Both writes and the barrier. A prefix effect counts over both copies.
+    fn write_synced(
+        &mut self,
+        handle: &Handle,
+        (offset, copy): (u64, Option<u64>),
+        data: &WriteBuffer,
+    ) -> io::Result<Outcome> {
+        if self.files.get(handle)?.direct {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let mut written = 0;
+        for offset in [Some(offset), copy].into_iter().flatten() {
+            let effect = self.effect;
+            if let Effect::Short(n) | Effect::WriteThenError { bytes: n, .. } = &mut self.effect {
+                *n = n.saturating_sub(written);
+            }
+            let result = self.write(handle, offset, data);
+            self.effect = effect;
+            let Outcome::Written(count) = result? else {
+                unreachable!()
+            };
+            written += count;
+            if count != data.len() {
+                return Ok(Outcome::Written(written));
+            }
+        }
+        if !matches!(
+            self.effect,
+            Effect::WriteThenError { .. } | Effect::SkipBarrier
+        ) {
+            self.sync(handle)?;
+        }
+        Ok(Outcome::Written(written))
     }
 
     fn write(&mut self, handle: &Handle, offset: u64, data: &WriteBuffer) -> io::Result<Outcome> {

@@ -194,6 +194,8 @@ impl Journal {
             limits,
             run: super::RunState::default(),
         };
+        let sources = journal.sealed_sources()?;
+        journal.run.indexes.opened(sources);
         // OPTIMIZE: a reopened replicated copy publishes its manifest up to
         // three times in a row: here when the log ends past the manifest,
         // at the installation of its view, and at activation when the
@@ -381,7 +383,7 @@ async fn validate_sealed(
         let handle = access
             .open(
                 root.join(segment_reference_name(reference)),
-                OpenMode::Read,
+                OpenMode::Scan,
                 false,
                 false,
             )

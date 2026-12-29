@@ -13,7 +13,7 @@ fn finish_jobs(controller: &mut Controller, hold_sync: bool) {
         if hold_sync
             && matches!(
                 controller.operation(id).unwrap().unprotected(),
-                Operation::Sync { .. }
+                Operation::Sync { .. } | Operation::WriteSynced { .. }
             )
         {
             continue;
@@ -50,7 +50,7 @@ fn donor_during_sync() {
         held_sync = controller.jobs().iter().any(|(id, _)| {
             matches!(
                 controller.operation(*id).unwrap().unprotected(),
-                Operation::Sync { .. }
+                Operation::Sync { .. } | Operation::WriteSynced { .. }
             )
         });
         if held_sync {

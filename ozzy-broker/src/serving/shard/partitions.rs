@@ -128,10 +128,6 @@ impl Partitions {
         self.entries.get(index)
     }
 
-    pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut Partition> {
-        self.entries.get_mut(index)
-    }
-
     /// The partition of `group`.
     pub(super) fn of(&self, group: GroupId) -> Option<&Partition> {
         self.entries.get(*self.indices.get(&group)?)

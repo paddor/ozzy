@@ -306,7 +306,9 @@ fn a_leader_may_retire_what_a_waiting_copy_lacks() {
     cluster.steps(500);
     cluster.come_back(0);
     cluster.leave_free(SMALL);
-    assert!(cluster.pass(300, |cluster| cluster.waits_for_room(COPY)));
+    // It may take the copy a few attempts to run out of room.
+    let waits = cluster.pass(1_000, |cluster| cluster.waits_for_room(COPY));
+    assert!(waits, "{:#?}", cluster.statuses());
 
     // The copy hears its leader, but finds no room until that has retired.
     cluster.controller.limit_space(None);

@@ -86,7 +86,8 @@ impl PartitionActors {
         if self.stopped || self.slots[slot].readers.is_some() {
             return Err(PartitionError::NativeConfiguration);
         }
-        let readers = SharedReaders::new(&mut self.slots[slot].actor, config, links, grants)
+        let (actor, buffers) = (&mut self.slots[slot].actor, self.reader_buffers.clone());
+        let readers = SharedReaders::new(actor, config, links, grants, buffers)
             .map_err(|source| PartitionError::Actor { group, source })?;
         self.slots[slot].readers = Some(readers);
         self.touch(slot);

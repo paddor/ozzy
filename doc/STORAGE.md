@@ -155,6 +155,15 @@ Exact layout: [segment codec](../ozzy-journal-segment/src/codec.rs).
 - Reads can pass whole producer blocks through; partial reads decode only the
   selected extent.
 
+### Reads from files
+
+- A read ends with the stored operation that fills the reply. It does not load
+  what the next reply would carry.
+- Small operations that lie next to each other load together. What a load read
+  too far serves the next one.
+- A reader that goes on in the same segment does not load the segment header
+  again. The digest of each operation proves its bytes.
+
 ## Canonical operations
 
 | Kind | Operation | Kind | Operation |
@@ -459,7 +468,8 @@ generation.
   shutdown. Under load it no longer competes with every write for the disk.
 - Each copy sits in one 512-byte sector. A publication rewrites both in place,
   older first, under one data barrier and without rename. Sector writes are
-  assumed atomic.
+  assumed atomic. The writes and the barrier are one job for a disk worker, so
+  many quiet partitions cost one round trip each.
 - Evidence binds group, store, store generation, configuration epoch, manifest
   generation, active segment, accepted position, broker, and volume.
 - Recovery takes the newest intact in-scope copy and repairs the other before
@@ -488,7 +498,8 @@ generation.
   the file, since a later group may mark a damaged one durable.
 - Opening checks every sealed segment against its manifest digest the same
   way, one transfer chunk at a time. Opening time still grows with the
-  retained log.
+  retained log. Such a scan opens its file for one pass, and the disk thread has
+  the kernel read 1 MiB ahead of it.
 - Writes in flight can complete out of order. A valid group after a damaged
   one that does not mark it durable followed an unfinished write; recovery
   discards both. Overwriting the later group's seal stops a byte-identical
@@ -619,7 +630,8 @@ results, and 64-byte scheduled records. The ID filters of the batches follow.
   at different moments. A gap, a writer restart, or replaced history drops the staged
   rows; that segment's index then builds from its file. A build from staged
   rows counts its segment as validated, since this broker wrote it.
-- A missing or corrupt index is rebuilt from validated segment bytes. A
+- A missing or corrupt index is rebuilt from validated segment bytes. An intact
+  one stays when a store opens, since opening validated its segment. A
   background job builds each sealed segment's index beside later writes; a
   build validates the segment once. A view change or other snapshot build waits
   for a running job instead of building that index again.
@@ -674,7 +686,8 @@ integrity and partition authority.
   state alone cannot authorize an empty index.
 - Restore replays the operations after the checkpoint, or all of them
   without one, in runs of up to 256 operations or 1 MiB from one segment.
-  Each run costs one length check and one read.
+  Each run costs one length check and one read. The payloads of appends stay
+  packed.
 - Received checkpoints stage privately; limits apply before allocation.
   Unselected input authorizes neither voting nor admission.
 

@@ -85,10 +85,7 @@ impl Directory {
         if !copies.mirrored() {
             let (record, copy) = copies.repair();
             self.begin()?;
-            let result = self
-                .files
-                .write_synced(evidence::NAME, &[copy * evidence::COPY_STRIDE], &record)
-                .await;
+            let result = self.files.write_evidence(copy, false, &record).await;
             self.finish(result)?;
             return evidence::Copies::new(&[record; 2], manifest);
         }
@@ -252,13 +249,13 @@ impl Directory {
     pub(crate) async fn overwrite_evidence(
         &mut self,
         first: usize,
-        bytes: &[u8],
+        record: &[u8; crate::directory::evidence::RECORD_BYTES],
     ) -> Result<(), DirectoryError> {
-        if first > 1 || bytes.len() != crate::directory::evidence::RECORD_BYTES {
+        if first > 1 {
             return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
         self.begin()?;
-        let result = publication::overwrite_evidence(&mut self.files, first, bytes).await;
+        let result = publication::overwrite_evidence(&mut self.files, first, record).await;
         self.finish(result)
     }
 }

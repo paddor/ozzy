@@ -37,12 +37,15 @@ impl<'a> Publishers<'a> {
         }
     }
 
-    /// Send at most one service publication to a socket that holds none.
+    /// Send what waits for the sockets that hold none. The budgets of the
+    /// shards' ports bound it.
     pub(super) fn publish(&mut self, service: &mut Service) -> Result<(), StartupError> {
-        match service.take_publication(|socket| self.get(socket).held.is_none()) {
-            Some((socket, message)) => self.get_mut(socket).send(message),
-            None => Ok(()),
+        while let Some((socket, message)) =
+            service.take_publication(|socket| self.get(socket).held.is_none())
+        {
+            self.get_mut(socket).send(message)?;
         }
+        Ok(())
     }
 
     /// Completes once a socket that holds a publication has space.

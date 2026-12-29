@@ -183,6 +183,19 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
         .await
         .unwrap();
     }
+    let scan = open(backend, &path, OpenMode::Scan).await;
+    for (offset, bytes) in [(0, &b"abcd"[..]), (4, b"ef\0\0"), (8, b"\0\0\0\0")] {
+        let read = Operation::Read {
+            handle: scan.clone(),
+            offset,
+            length: 4,
+        };
+        let read = run(backend, read).await.unwrap();
+        assert!(matches!(&*read, Outcome::Read(read) if read.as_slice() == bytes));
+    }
+    run(backend, Operation::Close { handle: scan })
+        .await
+        .unwrap();
     let stored = run(
         backend,
         Operation::ReadStored {
@@ -195,6 +208,29 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
     .unwrap();
     assert!(matches!(&*stored, Outcome::Read(bytes) if bytes.as_slice() == b"bcde"));
     drop(stored);
+    // The same bytes at two offsets, then back to what the file held.
+    for (offset, copy, data, expected) in [
+        (0, Some(4), "XY", "XYcdXY"),
+        (0, None, "ab", "abcdXY"),
+        (4, None, "ef", "abcdef"),
+    ] {
+        let write = Operation::WriteSynced {
+            handle: file.clone(),
+            offset,
+            copy,
+            data: data.as_bytes().into(),
+        };
+        let written = run(backend, write).await.unwrap();
+        let count = data.len() * (1 + usize::from(copy.is_some()));
+        assert!(matches!(*written, Outcome::Written(bytes) if bytes == count));
+        let read = Operation::Read {
+            handle: file.clone(),
+            offset: 0,
+            length: 6,
+        };
+        let read = run(backend, read).await.unwrap();
+        assert!(matches!(&*read, Outcome::Read(read) if read.as_slice() == expected.as_bytes()));
+    }
     run(
         backend,
         Operation::WriteBehind {

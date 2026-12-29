@@ -4,7 +4,7 @@
 use super::failure;
 use crate::{PartitionJournal, StartupError, actors::prepare_partition};
 use ozzy_runtime::{
-    replica_actor::{PendingProposal, ProposalOutcome, ProposalSubmitter},
+    replica_actor::{PendingProposal, ProposalOutcome, ProposalReply, ProposalSubmitter},
     replica_journal::ProposalBuffer,
 };
 use std::{
@@ -66,47 +66,53 @@ impl Bootstrap {
     }
 
     /// Take the answer of the proposal under way, then make the one that is
-    /// left while this broker `leads`.
+    /// left while this broker `leads`. Call it after each visit of the
+    /// partition: that is when either changes.
     pub(super) fn poll(&mut self, cx: &mut Context<'_>, leads: bool) -> Result<(), StartupError> {
-        if let Some(pending) = &mut self.pending {
-            let Poll::Ready(result) = pending.as_mut().poll(cx) else {
+        loop {
+            if let Some(pending) = &mut self.pending {
+                let Poll::Ready(result) = pending.as_mut().poll(cx) else {
+                    return Ok(());
+                };
+                self.pending = None;
+                self.answered(result.map_err(failure)?)?;
+            }
+            if self.done || !leads {
+                return Ok(());
+            }
+            let Some(mut buffer) = self.buffer.take() else {
                 return Ok(());
             };
-            let mut reply = result.map_err(failure)?;
-            self.pending = None;
-            match reply.outcome {
-                ProposalOutcome::Committed { .. } => {
-                    self.created = true;
-                    self.done = self.changed.is_none();
-                    if self.lasting {
-                        reply.buffer.clear();
-                        reply.buffer.shrink();
-                        self.buffer = Some(reply.buffer);
-                    }
+            if let Some(plan) = self.changed.take() {
+                buffer.clear();
+                prepare_partition(&mut buffer, plan.cluster, &plan.placement, plan.incarnation)?;
+            }
+            match self.submitter.try_submit(buffer) {
+                // The next round asks for the answer, which registers `cx`.
+                Ok(pending) => self.pending = Some(Box::pin(pending)),
+                Err(unsubmitted) => {
+                    self.buffer = Some(unsubmitted.buffer);
+                    return Ok(());
                 }
-                ProposalOutcome::Invalid(error) => return Err(failure(error)),
-                ProposalOutcome::NotAdmitted | ProposalOutcome::Unknown => {
+            }
+        }
+    }
+
+    fn answered(&mut self, mut reply: ProposalReply) -> Result<(), StartupError> {
+        match reply.outcome {
+            ProposalOutcome::Committed { .. } => {
+                self.created = true;
+                self.done = self.changed.is_none();
+                if self.lasting {
+                    reply.buffer.clear();
+                    reply.buffer.shrink();
                     self.buffer = Some(reply.buffer);
                 }
             }
-            cx.waker().wake_by_ref();
-        }
-        if self.done || !leads {
-            return Ok(());
-        }
-        let Some(mut buffer) = self.buffer.take() else {
-            return Ok(());
-        };
-        if let Some(plan) = self.changed.take() {
-            buffer.clear();
-            prepare_partition(&mut buffer, plan.cluster, &plan.placement, plan.incarnation)?;
-        }
-        match self.submitter.try_submit(buffer) {
-            Ok(pending) => {
-                self.pending = Some(Box::pin(pending));
-                cx.waker().wake_by_ref();
+            ProposalOutcome::Invalid(error) => return Err(failure(error)),
+            ProposalOutcome::NotAdmitted | ProposalOutcome::Unknown => {
+                self.buffer = Some(reply.buffer);
             }
-            Err(unsubmitted) => self.buffer = Some(unsubmitted.buffer),
         }
         Ok(())
     }

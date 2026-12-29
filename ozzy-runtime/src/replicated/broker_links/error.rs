@@ -26,6 +26,16 @@ pub enum BrokerLinkError {
     /// Invalid identity, profile, address set, or aggregate bounds.
     #[error("invalid SDK broker link configuration")]
     Configuration,
+    /// A topic has more partitions than the client has room for.
+    #[error(
+        "the topic has {partitions} partitions; this client may use {maximum} in all its topics"
+    )]
+    Partitions {
+        /// Partitions of the refused topic.
+        partitions: usize,
+        /// Most partitions the client was configured for.
+        maximum: usize,
+    },
     /// Brokers and client do not both have a key, or the client's node ID
     /// does not belong to its key.
     #[error(

@@ -30,6 +30,11 @@ impl ResidentRecordRead {
         }
     }
 
+    /// How many batches the selection takes records from.
+    pub fn batches(&self) -> usize {
+        self.entries.len()
+    }
+
     /// Visit contiguous batch ranges. Return the consumed prefix length; a
     /// partial consumption stops delivery without widening the captured range.
     pub fn visit_spans(

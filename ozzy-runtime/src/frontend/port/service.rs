@@ -22,6 +22,10 @@ use std::{
 
 type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// Shard commands one turn processes before the dispatcher looks at its
+/// other work.
+const TURN_COMMANDS: usize = 16;
+
 struct Parked {
     message: Message,
     wait: Wait,
@@ -237,7 +241,9 @@ impl Service {
             return Ok(false);
         };
         crate::profiling::event(crate::profiling::Event::DispatcherCommand);
-        let status = self.apply_command(shard, incoming.action);
+        let Some(status) = self.apply_command(shard, incoming.action) else {
+            return Ok(true);
+        };
         let completion =
             Message::with_prefix(incoming.identity, wire::completion(incoming.key, status));
         // Ports are never removed, so a missing one means the shard closed.
@@ -249,13 +255,16 @@ impl Service {
         Ok(true)
     }
 
-    fn apply_command(&mut self, shard: u32, action: wire::Action) -> wire::Status {
-        match action {
+    /// The outcome its shard waits for, if it waits for one.
+    fn apply_command(&mut self, shard: u32, action: wire::Action) -> Option<wire::Status> {
+        Some(match action {
             wire::Action::Reply(class, message, sequence) => {
                 wire::Status::Reply(self.reply_in_order(shard, class, sequence, message))
             }
             wire::Action::Publication(message) => {
-                wire::Status::Publication(self.publish(shard, message).map_err(|(error, _)| error))
+                // A leader change makes a queued one stale. PEER repairs it.
+                let _ = self.publish(shard, message);
+                return None;
             }
             wire::Action::Route(route) => {
                 let result = if self
@@ -284,7 +293,7 @@ impl Service {
                 let routes = &mut self.dispatcher.routes;
                 wire::Status::Install(self.directory.withdraw(routes, shard, group, partition))
             }
-        }
+        })
     }
 
     /// Admit one shard's replies to a destination class in sequence order. A
@@ -368,17 +377,27 @@ impl Service {
         // finds its destination queue full is refused and retried, so
         // admitting commands first starves the queues they wait on.
         self.watch_blocked(&mut wait);
-        let woke = std::future::poll_fn(|cx| Poll::Ready(self.poll_blocked(cx, &mut send))).await?;
-        let flushed = (self.has_pending() && self.flush_turn(&mut send).await?) || woke;
-        for index in 0..self.ports.by_shard.len() {
-            if self.poll_command()? {
-                return Ok(());
+        let mut moved =
+            std::future::poll_fn(|cx| Poll::Ready(self.poll_blocked(cx, &mut send))).await?;
+        for _ in 0..TURN_COMMANDS {
+            moved |= self.has_pending() && self.flush_turn(&mut send).await?;
+            let mut admitted = false;
+            for index in 0..self.ports.by_shard.len() {
+                if self.poll_command()? {
+                    admitted = true;
+                    break;
+                }
+                if index % 64 == 63 {
+                    tokio::task::yield_now().await;
+                }
             }
-            if index % 64 == 63 {
-                tokio::task::yield_now().await;
+            moved |= admitted;
+            // Replies must not overtake a publication: the caller sends it next.
+            if !admitted || self.publications.waiting() {
+                break;
             }
         }
-        if flushed || self.poll_watch()? {
+        if moved || self.poll_watch()? {
             return Ok(());
         }
         self.watch_blocked(&mut wait);

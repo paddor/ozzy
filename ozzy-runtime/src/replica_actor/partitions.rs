@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::catch_up::Turns;
-use super::shared_readers::SharedReaders;
+use super::shared_readers::{Buffers, SharedReaders};
 use super::{
     ActorError, GroupCoordinator, HandoverError, NativeIntake, NativeIntakeError, ScheduleError,
 };
@@ -47,10 +47,13 @@ pub struct PartitionActors {
     now: Duration,
     stopped: bool,
     wakeups: Box<Wakeups>,
-    turns: u64,
+    /// Partitions the last poll visited.
+    visited: Vec<GroupId>,
     beats: Option<resting::ShardBeats>,
     /// Shared by the copies that need a checkpoint.
     checkpoint_turns: Turns,
+    /// Shared by the readers of all partitions.
+    reader_buffers: Buffers,
 }
 
 /// One partition's actor and the services attached to it.
@@ -124,15 +127,18 @@ impl PartitionActors {
             turn_actors,
             now: Duration::ZERO,
             stopped: false,
-            turns: 0,
+            visited: Vec::new(),
             beats: None,
             checkpoint_turns,
+            reader_buffers: Buffers::default(),
         })
     }
 
-    /// Partition visits since creation. A scheduling diagnostic.
-    pub fn turns(&self) -> u64 {
-        self.turns
+    /// The partitions the last [`Self::poll_progress`] visited. What a
+    /// partition shows to others, such as its leader, changed at most for
+    /// these: input and calls that change it also have it visited.
+    pub fn visited(&self) -> &[GroupId] {
+        &self.visited
     }
 
     /// Number of configured partition actors.
@@ -221,14 +227,15 @@ impl PartitionActors {
                 .is_some_and(|&slot| self.slots[slot].actor.observe_route(route))
     }
 
-    /// Visit partitions with input, a wakeup, a refused send, or a due timer,
-    /// at most `turn_actors` of them. Pending file work never blocks another
-    /// actor. As a safety net for a wakeup nobody registered, also visit the
-    /// next `turn_actors` partitions every 100 ms, so a shard with
-    /// more partitions takes that many intervals to see each once.
+    /// Visit partitions with input, a wakeup, or a due timer, at most
+    /// `turn_actors` of them. Pending file work never blocks another actor. As a
+    /// safety net for a wakeup nobody registered, also visit the next
+    /// `turn_actors` partitions every 100 ms, so a shard with more partitions
+    /// takes that many intervals to see each once.
     ///
-    /// `try_send` must return the owning message on `Full` and arrange a wakeup
-    /// when capacity returns. Timer observations come from the broker/simulator.
+    /// `try_send` must return the owning message on `Full` and wake the context
+    /// it got, the partition's own, when capacity returns: nothing else has the
+    /// partition send again. Timer observations come from the broker/simulator.
     /// Cancellation retains every admitted storage operation.
     pub fn poll_progress(
         &mut self,
@@ -239,6 +246,7 @@ impl PartitionActors {
         if let Err(error) = self.observe(now) {
             return Poll::Ready(Err(error));
         }
+        self.visited.clear();
         self.beat_round(now);
         match self.poll_woken(cx, now, &mut try_send) {
             Ok(()) => Poll::Pending,
@@ -269,7 +277,6 @@ impl PartitionActors {
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
-        self.turns = self.turns.wrapping_add(1);
         let recovering = matches!(self.slots[slot].actor, PartitionActor::Recovering(_));
         let result =
             poll_actor(&mut self.slots[slot].actor, cx, now, &mut *try_send).and_then(|changed| {
@@ -318,19 +325,16 @@ impl PartitionActors {
         if let Some(log) = &mut held.log {
             changed |= log.poll(&mut held.actor, cx, now);
         }
-        let Some(native) = &mut held.native else {
+        let Some(NativeService { intake, links }) = &mut held.native else {
             return Ok(changed);
         };
-        native
-            .intake
-            .poll_progress(
-                cx,
-                held.actor.authority_hint(),
-                |peer| native.links.get(peer),
-                &mut *try_send,
-            )
-            .map(|advanced| changed || advanced)
-            .map_err(|source| PartitionError::Native { group, source })
+        let generation = links.generation();
+        let hint = held.actor.authority_hint();
+        let advanced = intake
+            .poll_progress(cx, hint, |peer| links.get(peer), &mut *try_send)
+            .map_err(|source| PartitionError::Native { group, source })?;
+        intake.release_closed(generation, |peer| links.get(peer));
+        Ok(changed || advanced)
     }
 
     /// Drain every partition concurrently, including after one partition errors.

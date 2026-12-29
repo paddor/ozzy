@@ -1,4 +1,4 @@
-//! One preallocated read arena, returned even when a queued completion is canceled.
+//! One read arena per reader, returned even when a queued completion is canceled.
 
 use std::ops::{Deref, DerefMut};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -7,6 +7,10 @@ use super::{PartitionReadLimits, ReadRecord};
 use crate::replica_journal::{AppendBuffer, JournalError};
 use crate::returning::{Lent, LentSlot, Returning};
 use futures::task::AtomicWaker;
+
+/// Descriptors an arena keeps between reads. Each reader of each partition has an
+/// arena, and most of them copy little or nothing.
+const KEPT: usize = 64;
 
 #[derive(Debug)]
 struct Arena {
@@ -28,37 +32,43 @@ impl Arena {
 
     fn clear(&mut self) {
         self.buffer.clear();
-        self.records.clear();
-        self.parts.clear();
+        empty(&mut self.records);
+        empty(&mut self.parts);
     }
 
-    fn reserve(&mut self, limits: PartitionReadLimits) -> Result<(), JournalError> {
+    fn check(&self, limits: PartitionReadLimits) -> Result<(), JournalError> {
         if self.bounds.is_some_and(|(records, parts)| {
             limits.max_records > records || limits.max_parts > parts
         }) {
             return Err(super::PartitionReadError::Limits.into());
         }
-        self.records
-            .try_reserve_exact(limits.max_records.saturating_sub(self.records.len()))
-            .map_err(|_| JournalError::AppendCapacity)?;
-        self.parts
-            .try_reserve_exact(limits.max_parts.saturating_sub(self.parts.len()))
-            .map_err(|_| JournalError::AppendCapacity)?;
         Ok(())
     }
+}
+
+fn empty<T>(descriptors: &mut Vec<T>) {
+    descriptors.clear();
+    descriptors.shrink_to(KEPT);
+}
+
+/// What the records of one stored group take in an arena.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::replica_journal) struct Room {
+    pub(in crate::replica_journal) records: usize,
+    pub(in crate::replica_journal) parts: usize,
+    pub(in crate::replica_journal) bytes: usize,
 }
 
 /// The pool a leased arena returns to. A standalone arena has none. Boxed: the
 /// return lane has places for many.
 type Pooled = Option<LentSlot<Box<Arena>, AtomicWaker>>;
 
-/// Shared handle to exactly one startup-reserved read arena. Cloning the handle
+/// Shared handle to exactly one read arena. Cloning the handle
 /// does not create another arena or permit concurrent use of its mutable bytes.
 #[derive(Debug, Clone)]
 pub(crate) struct PartitionReadBuffer(Rc<RefCell<Lent<Box<Arena>, AtomicWaker>>>);
 
 impl PartitionReadBuffer {
-    /// The first read reserves the descriptors.
     pub(crate) fn new(
         buffer: AppendBuffer,
         limits: PartitionReadLimits,
@@ -72,20 +82,23 @@ impl PartitionReadBuffer {
     /// Take the existing arena when no disk command or delivery still owns it.
     /// The lease reserves its return slot now, so dropping it cannot fail.
     pub(crate) fn try_lease(&self) -> Option<PartitionReadLease> {
-        let (mut arena, slot) = self.0.borrow_mut().try_lend()?;
-        arena.clear();
+        let (arena, slot) = self.0.borrow_mut().try_lend()?;
         Some(PartitionReadLease(Returning::new(arena, Some(slot))))
     }
 }
 
 /// Exclusive arena ownership through command, completion and delivery. Dropping
-/// a pooled lease returns the same allocation and wakes its owner, who clears it
-/// before lending it again.
-/// Native subscriptions reserve payload and flat descriptors at startup. A
-/// standalone lease converted from an `AppendBuffer` reserves descriptors on its
-/// first read and retains them across subsequent `ReadPartition::into_buffer` calls.
+/// a pooled lease empties the arena, returns it, and wakes its owner. Its payload
+/// memory is free again then, not when the reader reads next, which may be never.
+/// Payload and descriptors are reserved for the records a read copies.
 #[derive(Debug)]
 pub struct PartitionReadLease(Returning<Box<Arena>, Pooled>);
+
+impl Drop for PartitionReadLease {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
 
 impl From<AppendBuffer> for PartitionReadLease {
     fn from(buffer: AppendBuffer) -> Self {
@@ -107,7 +120,7 @@ impl DerefMut for PartitionReadLease {
 }
 
 impl PartitionReadLease {
-    /// Clear payload and descriptors, retaining their existing allocations.
+    /// Clear payload and descriptors for another read.
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -120,19 +133,23 @@ impl PartitionReadLease {
         &self.0.parts
     }
 
-    pub(in crate::replica_journal) fn prepare(
-        &mut self,
+    /// Whether the arena may take a read within `limits`.
+    pub(in crate::replica_journal) fn check(
+        &self,
         limits: PartitionReadLimits,
     ) -> Result<(), JournalError> {
-        self.0.reserve(limits)
+        self.0.check(limits)
     }
 
-    /// Reserve payload for the records about to be copied from one stored group.
-    pub(in crate::replica_journal) fn reserve_payload(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), JournalError> {
-        self.0.buffer.reserve_read_parts(bytes)
+    /// Reserve room for the records about to be copied from one stored group.
+    pub(in crate::replica_journal) fn reserve(&mut self, room: Room) -> Result<(), JournalError> {
+        let arena = &mut *self.0;
+        arena
+            .records
+            .try_reserve(room.records)
+            .and_then(|()| arena.parts.try_reserve(room.parts))
+            .map_err(|_| JournalError::AppendCapacity)?;
+        arena.buffer.reserve_read_parts(room.bytes)
     }
 
     pub(in crate::replica_journal) fn push_view(
@@ -161,7 +178,7 @@ mod tests {
     use ozzy_replication::{JournalGeneration, PipelineLimits};
 
     #[tokio::test]
-    async fn canceled_completion_returns_original_payload_and_descriptor_allocations() {
+    async fn a_canceled_completion_returns_the_arena_without_its_contents() {
         let permit = Arc::new(tokio::sync::Semaphore::new(1))
             .acquire_owned()
             .await
@@ -175,33 +192,37 @@ mod tests {
             permit,
         );
         let limits = PartitionReadLimits {
-            max_records: 4,
-            max_parts: 8,
+            max_records: 1000,
+            max_parts: 2000,
             max_payload_bytes: 4096,
         };
         let pool = PartitionReadBuffer::new(buffer, limits, Arc::new(AtomicWaker::new()));
         let mut lease = pool.try_lease().unwrap();
-        lease.prepare(limits).unwrap();
+        lease.check(limits).unwrap();
+        // Only the records of a read take room, not its limits.
+        assert_eq!(lease.0.records.capacity(), 0);
+        lease
+            .reserve(Room {
+                records: 500,
+                parts: 900,
+                bytes: 13,
+            })
+            .unwrap();
         lease.push_read_part(b"pending bytes").unwrap();
-        let payload = lease.read_bytes().as_ptr();
-        let records = lease.0.records.as_ptr();
-        let parts = lease.0.parts.as_ptr();
         assert!(pool.try_lease().is_none());
         let (done, completion) = crate::completion::channel();
         drop(completion);
         drop(done.send(lease));
-        let mut returned = pool.try_lease().unwrap();
-        assert_eq!(returned.body_bytes(), 0);
-        assert_eq!(returned.read_bytes().as_ptr(), payload);
-        assert_eq!(returned.0.records.as_ptr(), records);
-        assert_eq!(returned.0.parts.as_ptr(), parts);
-        returned.prepare(limits).unwrap();
-        assert_eq!(returned.0.records.as_ptr(), records);
-        assert_eq!(returned.0.parts.as_ptr(), parts);
+        // Seen before another lease clears it.
+        let (arena, slot) = pool.0.borrow_mut().try_lend().unwrap();
+        assert_eq!(arena.buffer.body_bytes(), 0);
+        assert!(arena.records.capacity() <= KEPT && arena.parts.capacity() <= KEPT);
+        drop(Returning::new(arena, Some(slot)));
+        let returned = pool.try_lease().unwrap();
         assert!(
             returned
-                .prepare(PartitionReadLimits {
-                    max_records: 5,
+                .check(PartitionReadLimits {
+                    max_records: 1001,
                     ..limits
                 })
                 .is_err()

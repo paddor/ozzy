@@ -136,7 +136,7 @@ async fn unanswered() -> (
             .unwrap();
         {
             let mut next = pin!(reader.next());
-            for _ in 0..10000 {
+            for () in rounds() {
                 harness.pump(true);
                 assert!(futures::poll!(next.as_mut()).is_pending());
                 if harness.readers.requests.len() == wanted {
@@ -160,7 +160,7 @@ async fn changed_sources() {
         route.view += 1;
         harness.service.publish_route(&route).unwrap();
     }
-    for _ in 0..10000 {
+    for () in rounds() {
         harness.pump(true);
         for reader in &mut readers {
             let mut next = pin!(reader.next());
@@ -265,16 +265,16 @@ async fn reader_subscribes_when_a_route_names_the_new_leader() {
                 .count()
         };
         let observe = async |harness: &mut Harness, reader: &mut TopicReader, wanted| {
-            for _ in 0..10000 {
+            for () in rounds() {
                 harness.pump(true);
                 assert!(futures::poll!(pin!(reader.next())).is_pending());
-                if wanted == Some(subscribes(harness)) {
+                if wanted == subscribes(harness) {
                     return;
                 }
                 tokio::task::yield_now().await;
             }
         };
-        observe(&mut harness, &mut reader, Some(1)).await;
+        observe(&mut harness, &mut reader, 1).await;
         assert_eq!(subscribes(&harness), 1);
         // The group changes its leader. No broker leads the next view yet.
         let leader = initial.leader;
@@ -283,12 +283,16 @@ async fn reader_subscribes_when_a_route_names_the_new_leader() {
         route.view += 1;
         route.leader = None;
         harness.service.publish_route(&route).unwrap();
-        observe(&mut harness, &mut reader, None).await;
+        for _ in 0..1000 {
+            harness.pump(true);
+            assert!(futures::poll!(pin!(reader.next())).is_pending());
+            tokio::task::yield_now().await;
+        }
         assert_eq!(subscribes(&harness), 1);
         // The new leader is ready. The reader must not wait for its refresh.
         route.leader = leader;
         harness.service.publish_route(&route).unwrap();
-        observe(&mut harness, &mut reader, Some(2)).await;
+        observe(&mut harness, &mut reader, 2).await;
         assert_eq!(clock.now(), Duration::ZERO);
         assert_eq!(
             subscribes(&harness),
@@ -327,7 +331,7 @@ async fn refused_subscription_is_sent_again_at_the_request_retry_interval() {
         let retry = Duration::from_millis(100);
         // Socket workers run independently of virtual time. Observe receipt
         // before advancing time, then keep time fixed during each delivery.
-        for _ in 0..10000 {
+        for () in rounds() {
             harness.pump(true);
             assert!(futures::poll!(pin!(reader.next())).is_pending());
             if reader.deadline() == Some(retry) {
@@ -350,7 +354,7 @@ async fn refused_subscription_is_sent_again_at_the_request_retry_interval() {
             "subscription retried early"
         );
         clock.advance(retry).unwrap();
-        for _ in 0..10000 {
+        for () in rounds() {
             harness.pump(true);
             assert!(futures::poll!(pin!(reader.next())).is_pending());
             if harness.readers.requests.len() == 2 {

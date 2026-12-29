@@ -186,8 +186,9 @@ pub(crate) struct Network {
     /// A broker whose frames take `SLOW_LINK` longer: those it sends when
     /// true, those it receives when false.
     slow: Option<(usize, bool)>,
-    /// Shards whose send was refused, woken when one of their paths drains.
-    refused: [Option<Waker>; BROKERS],
+    /// Partitions of each shard whose send was refused, woken when one of the
+    /// shard's paths drains.
+    refused: [Vec<Waker>; BROKERS],
     pub stats: Stats,
 }
 
@@ -206,7 +207,7 @@ impl Network {
             healed: false,
             calm: false,
             slow: None,
-            refused: std::array::from_fn(|_| None),
+            refused: std::array::from_fn(|_| Vec::new()),
             stats: Stats::default(),
         }
     }
@@ -231,7 +232,7 @@ impl Network {
             && self.path(from, to, class).queue.len() >= capacity
         {
             self.stats.refused += 1;
-            self.refused[from] = Some(cx.waker().clone());
+            self.refused[from].push(cx.waker().clone());
             return Err(TrySendError::Full(message));
         }
         message.pop_front();
@@ -432,8 +433,8 @@ impl Network {
                 cleared = true;
             }
             // Senders refused on a cleared path may send again.
-            if cleared && let Some(waker) = self.refused[from].take() {
-                waker.wake();
+            if cleared {
+                self.refused[from].drain(..).for_each(Waker::wake);
             }
         }
     }
@@ -519,8 +520,8 @@ impl Network {
                     }
                 }
             }
-            if drained && let Some(waker) = self.refused[from].take() {
-                waker.wake();
+            if drained {
+                self.refused[from].drain(..).for_each(Waker::wake);
             }
         }
     }

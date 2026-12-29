@@ -256,7 +256,9 @@ const LIMITS: &[Case] = &[
     ("more partitions in all", Serves, |c| {
         c.limits.max_partitions *= 2;
     }),
-    ("more clients", Serves, |c| c.limits.max_clients *= 2),
+    ("as many clients as can be", Serves, |c| {
+        c.limits.max_clients = ozzy_config::MAX_CLIENTS;
+    }),
     ("fewer clients", Serves, |c| c.limits.max_clients = 16),
     ("another clock offset", Serves, |c| {
         c.cluster.max_clock_offset_millis *= 2;

@@ -378,7 +378,7 @@ fn failed_progress_publication_fences_until_recovery_without_claiming_success() 
             &mut controller,
             journal.publish_durable_progress(),
             |operation| {
-                if matches!(operation, Operation::Sync { .. }) {
+                if matches!(operation, Operation::WriteSynced { .. }) {
                     if after {
                         Effect::FailAfter(io::ErrorKind::Other)
                     } else {

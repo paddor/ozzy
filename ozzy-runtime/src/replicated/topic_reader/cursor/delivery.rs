@@ -92,24 +92,26 @@ impl Cursor {
             }
             Err(_) => return Err(BrokerLinkError::Response.into()),
         };
-        if decision == Replayed::Ignore {
-            return Ok(());
-        }
+        self.wait_from(now);
+        let skip = match decision {
+            Replayed::Ignore => return Ok(()),
+            Replayed::Deliver { skip } => skip,
+            Replayed::DeliverThenHeld { skip, held } => {
+                if let Some(frame) = self.staged.held.take() {
+                    self.staged.ready = held.map(|skip| frame.into_batch(skip));
+                }
+                skip
+            }
+        };
         self.staged.pending = Some(
             FrameRecords::new(
                 delivery.records,
                 delivery.payload_encoding,
                 frames[0].clone(),
             )
-            .into_batch(0),
+            .into_batch(skip),
         );
         self.staged.pending_live = false;
-        if let Replayed::DeliverThenHeld { skip } = decision
-            && let Some(held) = self.staged.held.take()
-        {
-            self.staged.ready = skip.map(|skip| held.into_batch(skip));
-        }
-        self.due = now.saturating_add(self.refresh);
         cx.waker().wake_by_ref();
         Ok(())
     }
@@ -171,15 +173,16 @@ impl Cursor {
             return Ok(());
         };
         let live = self.live.replay().is_none();
-        match self
+        let decision = self
             .live
             .publication(
                 delivery.header.first_offset,
                 delivery.records.len() as u64,
                 now,
             )
-            .map_err(|_| BrokerLinkError::Response)?
-        {
+            .map_err(|_| BrokerLinkError::Response)?;
+        self.wait_from(now);
+        match decision {
             Publication::Drop => {}
             Publication::Hold => {
                 self.staged.live_gaps += u64::from(live);

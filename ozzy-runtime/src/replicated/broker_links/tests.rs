@@ -64,6 +64,64 @@ async fn links_survive_an_owner_stall_during_reconnects() {
     .expect("links stalled after an owner stall");
 }
 
+fn open_request() -> producer::Open {
+    producer::Open {
+        authority: ozzy_proto::append::Authority {
+            group_id: ozzy_proto::GroupId::from_bytes([1; 16]),
+            config_epoch: 1,
+            view: 0,
+        },
+        partition: ozzy_proto::PartitionIncarnation::from_bytes([2; 16]),
+        producer: ozzy_proto::ProducerId::from_bytes([3; 16]),
+        mode: producer::Mode::Resume,
+        expected_epoch: None,
+        operation: ozzy_proto::OperationId::from_bytes([4; 16]),
+    }
+}
+
+/// A reader waits with a request per partition, and nobody may read it for a
+/// while. Its requests then still pass on the slots they get.
+#[tokio::test]
+async fn a_caller_that_stops_polling_keeps_no_slot() {
+    const REQUESTS: usize = 4;
+    let runtime = WriterRuntime::new().unwrap();
+    let mut config = unanswered();
+    config.requests = 3 * REQUESTS;
+    config.control_bytes = config.control_reservation_bytes().unwrap();
+    config.clock = SdkClock::manual();
+    let (clock, broker) = (config.clock.clone(), config.brokers[0].node);
+    let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+    let mut deadline = clock.now();
+    let mut started = Vec::new();
+    // The first few take every slot. The others wait, longer than those.
+    for _ in 0..4 {
+        deadline += Duration::from_secs(1);
+        for _ in 0..REQUESTS {
+            let body = driver::Body::Open(open_request());
+            let mut request = Box::pin(links.request_until(broker, body, deadline));
+            assert!(futures::poll!(request.as_mut()).is_pending());
+            started.push(request);
+        }
+    }
+    // One that is gone never takes a slot.
+    drop(started.split_off(3 * REQUESTS));
+    let slots = &links.0.peers[&broker].slots;
+    assert_eq!(slots.available_permits(), 0);
+    clock.advance(Duration::from_secs(3)).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while slots.available_permits() < REQUESTS {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a request that nobody polls keeps its slot");
+    for request in started {
+        let result = request.await.map(|_| ());
+        assert!(matches!(result, Err(BrokerLinkError::Timeout)));
+    }
+    links.shutdown().await.unwrap();
+}
+
 /// Requests that expire in the driver's queue time out like sent ones. A
 /// caller takes any other error for the end of its links.
 #[tokio::test]
@@ -78,18 +136,7 @@ async fn requests_that_expire_unsent_time_out() {
     let (clock, broker) = (config.clock.clone(), config.brokers[0].node);
     let deadline = clock.now() + config.request_timeout;
     let links = BrokerLinks::connect(&runtime, config).await.unwrap();
-    let open = producer::Open {
-        authority: ozzy_proto::append::Authority {
-            group_id: ozzy_proto::GroupId::from_bytes([1; 16]),
-            config_epoch: 1,
-            view: 0,
-        },
-        partition: ozzy_proto::PartitionIncarnation::from_bytes([2; 16]),
-        producer: ozzy_proto::ProducerId::from_bytes([3; 16]),
-        mode: producer::Mode::Resume,
-        expected_epoch: None,
-        operation: ozzy_proto::OperationId::from_bytes([4; 16]),
-    };
+    let open = open_request();
     let mut requests: Vec<_> = (0..REQUESTS)
         .map(|_| Box::pin(links.request(broker, driver::Body::Open(open))))
         .collect();
@@ -236,13 +283,13 @@ async fn a_forgotten_topic_gives_back_its_route_room_on_every_lane() {
         for owner in [&links, &lane] {
             owner.routes(first.clone()).await.unwrap();
             let second = owner.routes(topic_on(&config, 2)).await;
-            assert!(matches!(second, Err(BrokerLinkError::Configuration)));
+            assert!(matches!(second, Err(BrokerLinkError::Partitions { .. })));
         }
         // An unknown topic changes nothing.
         let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
         links.forget_topic(unknown).await.unwrap();
         let second = lane.routes(topic_on(&config, 2)).await;
-        assert!(matches!(second, Err(BrokerLinkError::Configuration)));
+        assert!(matches!(second, Err(BrokerLinkError::Partitions { .. })));
         links.forget_topic(first.id()).await.unwrap();
         for owner in [&links, &lane] {
             owner.routes(topic_on(&config, 2)).await.unwrap();

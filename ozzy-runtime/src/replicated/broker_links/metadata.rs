@@ -75,11 +75,15 @@ impl BrokerLinks {
                 self.0.config.parameters.receive.envelope,
                 directory::Limits::default(),
             )?;
-            if page.name != name
-                || page.first != first
-                || page.total as usize > self.0.config.maximum_partitions
-            {
+            if page.name != name || page.first != first {
                 return Err(BrokerLinkError::Response);
+            }
+            let (partitions, maximum) = (page.total as usize, self.0.config.maximum_partitions);
+            if partitions > maximum {
+                return Err(BrokerLinkError::Partitions {
+                    partitions,
+                    maximum,
+                });
             }
             first = first
                 .checked_add(page.partitions.len() as u32)

@@ -43,6 +43,8 @@ pub use native::{
 };
 pub use reserved::ProposalArenas;
 mod reader_cursor;
+#[cfg(test)]
+pub(crate) use reader_cursor::Cursor as ReaderCursor;
 mod release_turns;
 mod response;
 mod rest;

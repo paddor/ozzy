@@ -61,6 +61,7 @@ pub enum Effect {
     /// Only for reads and writes, including zero-byte results.
     Short(usize),
     /// Write a prefix, then report failure. It has no implicit durability.
+    /// For `WriteSynced` the prefix counts over both copies.
     WriteThenError {
         /// Physical prefix length written before reporting failure.
         bytes: usize,
@@ -574,10 +575,19 @@ impl Effect {
         match (self, operation.unprotected()) {
             (
                 Self::Short(_),
-                Operation::Read { .. } | Operation::ReadStored { .. } | Operation::Write { .. },
+                Operation::Read { .. }
+                | Operation::ReadStored { .. }
+                | Operation::Write { .. }
+                | Operation::WriteSynced { .. },
             )
-            | (Self::WriteThenError { .. }, Operation::Write { .. })
-            | (Self::SkipBarrier, Operation::Sync { .. } | Operation::Write { .. })
+            | (
+                Self::WriteThenError { .. },
+                Operation::Write { .. } | Operation::WriteSynced { .. },
+            )
+            | (
+                Self::SkipBarrier,
+                Operation::Sync { .. } | Operation::Write { .. } | Operation::WriteSynced { .. },
+            )
             | (Self::Normal | Self::FailBefore(_) | Self::FailAfter(_), _) => Ok(()),
             _ => Err(io::ErrorKind::InvalidInput.into()),
         }

@@ -15,12 +15,18 @@ fn wire_limits(bytes: usize) -> DataLimits {
     }
 }
 
-fn encode(
-    delivery: OwnedPartitionDelivery,
-    credit: usize,
-) -> Result<(bytes::Bytes, ozzy_proto::append::PayloadEncoding), JournalError> {
+/// What one message carries: its payload, how that is encoded, and the size
+/// of each record.
+type Carried = (
+    bytes::Bytes,
+    ozzy_proto::append::PayloadEncoding,
+    Vec<usize>,
+);
+
+fn encode(delivery: OwnedPartitionDelivery, credit: DataLimits) -> Result<Carried, JournalError> {
+    const WINDOW: usize = 8192;
     let mut metadata = Vec::with_capacity(4096);
-    let mut payload = Vec::with_capacity(8192);
+    let mut payload = Vec::with_capacity(WINDOW);
     let mut encoder = RecordsEncoder::new(
         ozzy_proto::Envelope {
             opcode: ozzy_proto::Opcode::Records,
@@ -47,37 +53,43 @@ fn encode(
         },
         &mut metadata,
         &mut payload,
-        wire_limits(credit),
+        credit,
     )
     .unwrap();
     encoder.allow_shared_payload();
-    let cursor = delivery.encode(&mut encoder, wire_limits(8192))?;
-    assert_eq!(cursor.next_offset(), Offset::new(2));
+    let cursor = delivery.encode(&mut encoder, wire_limits(WINDOW))?;
     let (header, shared) = encoder.finish_with_payload().unwrap();
-    let shared = shared.expect("resident block shares original payload");
+    let copied = payload.len();
+    let payload = shared.unwrap_or_else(|| payload.into());
+    let metadata = bytes::Bytes::from(metadata);
+    let limits = wire_limits(WINDOW);
+    let packet =
+        ozzy_proto::decode_packet(&[&header, &metadata, &payload], limits.envelope).unwrap();
+    let read = ozzy_proto::reader::decode_records(packet, &metadata, &payload, limits).unwrap();
+    let mut sizes = Vec::new();
+    for record in read.records.as_records().iter() {
+        let [part] = record.parts.collect::<Vec<_>>()[..] else {
+            panic!("each record has one part");
+        };
+        assert!(part.iter().all(|&byte| byte == 7));
+        sizes.push(part.len());
+    }
+    assert_eq!(cursor.next_offset(), Offset::new(sizes.len() as u64));
+    let encoding = read.payload_encoding;
     assert!(
-        payload.is_empty(),
+        copied == 0 || encoding == ozzy_proto::append::PayloadEncoding::Raw,
         "never copy resident payload before sharing"
     );
-    let metadata = bytes::Bytes::from(metadata);
-    let packet =
-        ozzy_proto::decode_packet(&[&header, &metadata, &shared], wire_limits(8192).envelope)
-            .unwrap();
-    let read =
-        ozzy_proto::reader::decode_records(packet, &metadata, &shared, wire_limits(8192)).unwrap();
-    assert_eq!(read.records.len(), 2);
-    for record in read.records.as_records().iter() {
-        assert_eq!(record.parts.collect::<Vec<_>>(), [&[7; 2048][..]]);
-    }
-    let encoding = read.payload_encoding;
-    Ok((shared, encoding))
+    Ok((payload, encoding, sizes))
 }
 
-/// Admit two LZ4-packed records at offsets `first` and `first + 1`.
+/// Admit two LZ4-packed records of `size` bytes at offsets `first` and
+/// `first + 1`.
 fn compressed(
     controller: &mut Controller,
     replica: &mut Replica,
     first: u8,
+    size: usize,
 ) -> (JournalCompletion<WriteTicket>, Vec<u8>) {
     use ozzy_journal::operation::{
         AppendPackResult, AppendPackScratch, decode_append_view, pack_append_payload,
@@ -95,7 +107,7 @@ fn compressed(
                 .map(|index| AppendRecord {
                     encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([first + index + 14; 16]),
-                    parts: vec![&[7; 2048][..]].into(),
+                    parts: vec![&[7; 2048][..size]].into(),
                 })
                 .collect::<Vec<_>>()
                 .into(),
@@ -133,8 +145,8 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
     let mut backup = replica(&mut controller, io, 1, 8192);
     let initial1 = initialize_writer(&mut controller, &mut primary);
     let initial2 = initialize_writer(&mut controller, &mut backup);
-    let (receipt1, expected) = compressed(&mut controller, &mut primary, 0);
-    let (receipt2, _) = compressed(&mut controller, &mut backup, 0);
+    let (receipt1, expected) = compressed(&mut controller, &mut primary, 0, 2048);
+    let (receipt2, _) = compressed(&mut controller, &mut backup, 0, 2048);
     for voter in [&mut primary, &mut backup] {
         let work = prepare(voter);
         finish(&mut controller, voter, work);
@@ -152,7 +164,7 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
     let done = drive(&mut controller, work.read_delivery());
     let delivery = primary.journal.complete_delivery(done).unwrap();
     assert!(matches!(
-        encode(delivery, 8192),
+        encode(delivery, wire_limits(8192)),
         Err(JournalError::Read(PartitionReadError::Limits))
     ));
     for credit in [2048, 8192] {
@@ -164,7 +176,7 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
         });
         assert_eq!(jobs, 0);
         let delivery = primary.journal.complete_delivery(done).unwrap();
-        let result = encode(delivery, credit);
+        let result = encode(delivery, wire_limits(credit));
         if credit == 2048 {
             assert!(matches!(
                 result,
@@ -173,7 +185,8 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
                 ))
             ));
         } else {
-            let (payload, encoding) = result.unwrap();
+            let (payload, encoding, sizes) = result.unwrap();
+            assert_eq!(sizes, [2048; 2]);
             assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Lz4);
             assert_eq!(payload.as_ref(), expected);
         }
@@ -186,8 +199,9 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
     drive(&mut controller, backup.journal.shutdown()).unwrap();
 }
 
-#[test]
-fn owned_cold_delivery_shares_sdk_lz4_from_segment_files() {
+/// Deliver at most `records` from the start of two batches, the first of which
+/// no longer is in memory. Returns the first batch's block too.
+fn deliver_cold(records: usize) -> (Carried, Vec<u8>) {
     let (mut controller, io) = setup();
     let [mut primary, mut backup] = [0, 1].map(|index| {
         let mut config = replica_config(index, 8192, 16);
@@ -195,21 +209,23 @@ fn owned_cold_delivery_shares_sdk_lz4_from_segment_files() {
         config.reads.max_resident_operations = 1;
         open_replica(&mut controller, io.clone(), index, config)
     });
-    let mut expected = Vec::new();
+    let mut block = Vec::new();
     for voter in [&mut primary, &mut backup] {
         let initial = initialize_writer(&mut controller, voter);
-        let (first, block) = compressed(&mut controller, voter, 0);
-        let (second, _) = compressed(&mut controller, voter, 2);
+        let first = compressed(&mut controller, voter, 0, 1024);
+        let (second, _) = compressed(&mut controller, voter, 2, 1024);
         let work = prepare(voter);
         finish(&mut controller, voter, work);
-        for receipt in [initial, first, second] {
+        for receipt in [initial, first.0, second] {
             settle(voter, receipt);
         }
         synchronize(&mut controller, voter);
-        expected = block;
+        block = first.1;
     }
     confirm(&mut primary, &backup);
-    let work = capture(&primary, 0, bounds());
+    let mut limits = bounds();
+    limits.max_records = records;
+    let work = capture(&primary, 0, limits);
     let mut jobs = 0;
     let done = drive_except(&mut controller, work.read_delivery(), None, |_| {
         jobs += 1;
@@ -220,9 +236,31 @@ fn owned_cold_delivery_shares_sdk_lz4_from_segment_files() {
         "the evicted operation comes from its segment file"
     );
     let delivery = primary.journal.complete_delivery(done).unwrap();
-    let (payload, encoding) = encode(delivery, 8192).unwrap();
-    assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Lz4);
-    assert_eq!(payload.as_ref(), expected);
+    let carried = encode(
+        delivery,
+        DataLimits {
+            max_records: records,
+            ..wire_limits(8192)
+        },
+    )
+    .unwrap();
     drive(&mut controller, primary.journal.shutdown()).unwrap();
     drive(&mut controller, backup.journal.shutdown()).unwrap();
+    (carried, block)
+}
+
+#[test]
+fn owned_cold_delivery_shares_sdk_lz4_from_segment_files() {
+    let ((payload, encoding, sizes), block) = deliver_cold(2);
+    assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Lz4);
+    assert_eq!(sizes, [1024; 2]);
+    assert_eq!(payload.as_ref(), block);
+}
+
+#[test]
+fn small_compressed_batches_that_wait_share_a_message() {
+    let ((payload, encoding, sizes), _) = deliver_cold(8);
+    assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Raw);
+    assert_eq!(sizes, [1024; 4]);
+    assert_eq!(payload.len(), 4 * 1024);
 }

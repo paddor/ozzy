@@ -94,6 +94,40 @@ struct Harness {
     now: Duration,
 }
 
+/// Rounds of a wait for what SDK and socket threads do. They end late enough for
+/// a thread that has to wait for a core.
+fn rounds() -> impl Iterator<Item = ()> {
+    let deadline = std::time::Instant::now() + SETTLE;
+    std::iter::repeat_with(|| ()).take_while(move |()| std::time::Instant::now() < deadline)
+}
+
+/// Passes manual time while SDK and socket threads work in real time. A round
+/// of a test takes microseconds, so a millisecond in each would let requests
+/// time out before a thread that has to wait for a core sees them.
+struct Ticks<'a> {
+    clock: &'a SdkClock,
+    next: std::time::Instant,
+}
+
+impl<'a> Ticks<'a> {
+    fn new(clock: &'a SdkClock) -> Self {
+        Self {
+            clock,
+            next: std::time::Instant::now(),
+        }
+    }
+
+    /// Pass one millisecond, unless the last one was only just passed.
+    fn pass(&mut self) {
+        let now = std::time::Instant::now();
+        if now >= self.next {
+            self.next = now + Duration::from_micros(20);
+            let later = self.clock.now() + Duration::from_millis(1);
+            self.clock.advance(later).unwrap();
+        }
+    }
+}
+
 impl Harness {
     fn dispatch_ready(&mut self) {
         while let Some(received) = self
@@ -169,7 +203,7 @@ impl Harness {
         let _ = self.actors.poll_progress(
             &mut Context::from_waker(Waker::noop()),
             self.now,
-            |_, message| {
+            |cx, message| {
                 if message
                     .part_slice(0)
                     .is_some_and(|prefix| prefix.len() == 32)
@@ -197,6 +231,7 @@ impl Harness {
                             .failures
                             .insert(decoded.envelope.request_id.unwrap());
                         if self.readers.block_failures {
+                            cx.waker().wake_by_ref();
                             return Err(TrySendError::Full(message));
                         }
                     }
@@ -217,7 +252,10 @@ impl Harness {
                         message,
                     )
                     .map_err(|(error, message)| match error {
-                        ReplyError::Full => TrySendError::Full(message),
+                        ReplyError::Full => {
+                            cx.waker().wake_by_ref();
+                            TrySendError::Full(message)
+                        }
                         error => panic!("native reply: {error:?}"),
                     })
             },
@@ -587,17 +625,20 @@ impl Harness {
         settle: bool,
     ) -> F::Output {
         let mut future = pin!(future);
-        for _ in 0..10000 {
+        let deadline = std::time::Instant::now() + SETTLE;
+        let mut ticks = Ticks::new(clock);
+        loop {
             self.pump(settle);
             if let Poll::Ready(value) = futures::poll!(future.as_mut()) {
                 return value;
             }
-            clock
-                .advance(clock.now().saturating_add(Duration::from_millis(1)))
-                .unwrap();
+            ticks.pass();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shared broker control did not settle"
+            );
             tokio::task::yield_now().await;
         }
-        panic!("shared broker control did not settle");
     }
 }
 

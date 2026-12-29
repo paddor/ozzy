@@ -23,15 +23,17 @@ const KEY: u8 = 5;
 const TOPICS: [&str; 3] = ["orders", "later", "kept"];
 /// Records of 100 bytes, in turn to partitions 1 to 3 of `orders`.
 const SMALL: std::ops::Range<u64> = 0..40;
-/// Records of 1,000 bytes in partition 0. They fill two segments, and the first
-/// retires.
-const LARGE: std::ops::Range<u64> = 40..1240;
+/// Records of 1,000 bytes in partition 0. However they are batched, they fill
+/// three segments of 1 MiB, and the leader retires two. A copy may end its first
+/// one a few records later than the leader does, so it could not retire that one
+/// if the leader retired no more.
+const LARGE: std::ops::Range<u64> = 40..3340;
 /// A record in partition 0 of `orders` that no sample has.
-const NEW: u64 = 1240;
+const NEW: u64 = 3340;
 /// A record of `later` that was due when it came.
-const RELEASED: u64 = 1241;
+const RELEASED: u64 = 3341;
 /// A record of `later` that a sample still holds.
-const HELD: u64 = 1242;
+const HELD: u64 = 3342;
 
 /// Broker time at manual clock zero, and when `HELD` is due, in Unix
 /// milliseconds. A sample is opened ten seconds before.
@@ -75,7 +77,7 @@ fn configure(config: &mut ozzy_config::Deployment) {
     };
     orders.deduplication = Some(ozzy_config::TopicDeduplication {
         window_millis: 3_600_000,
-        max_entries: 2048,
+        max_entries: 4096,
         max_bytes: 16 * 1024 * 1024,
     });
     let later = ozzy_config::Topic {

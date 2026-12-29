@@ -386,9 +386,16 @@ impl NativeIntake {
         if changed || self.remaining > 0 {
             cx.waker().wake_by_ref();
         }
-        self.writers
-            .reclaim(&self.slots, self.stride(), &mut current);
         Ok(changed)
+    }
+
+    /// Free what clients held whose link is gone, after each
+    /// [`Self::poll_progress`]. `generation` is that of the links, read before
+    /// `current` looks at them.
+    pub fn release_closed(&mut self, generation: u64, current: impl FnMut(NodeId) -> Option<Link>) {
+        let stride = self.stride();
+        self.writers
+            .reclaim(&self.slots, stride, generation, current);
     }
 
     /// Record whether `index` owns a proposal or a reply after it changed.

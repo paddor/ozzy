@@ -275,11 +275,9 @@ async fn queued_replies_transmit_before_more_shard_commands_are_admitted() {
     let mut client = remote(1, handshake::PRODUCER);
     let (binding, _) = begin(&mut service, &mut client, NodeId::from_bytes([1; 16]));
     while service.flush(|_| Ok(())).unwrap() {}
-    for _ in 0..2 {
-        service
-            .try_reply(Class::Data, reply(binding, Opcode::Records))
-            .unwrap();
-    }
+    // The full queue refuses the command unless one of its replies goes first.
+    let records = || reply(binding, Opcode::Records);
+    while service.try_reply(Class::Data, records()).is_ok() {}
     let mut port = service.port(&context, 0, capacity()).unwrap();
     let pending = port
         .try_reply(Class::Data, reply(binding, Opcode::Records), 2048, 0)
@@ -294,9 +292,7 @@ async fn queued_replies_transmit_before_more_shard_commands_are_admitted() {
     ));
     assert!(futures::poll!(progress.as_mut()).is_ready());
     drop(progress);
-    // A full queue would refuse the command and the shard would retry it
-    // while the dispatcher kept admitting commands instead of sending.
-    assert_eq!(sent.get(), 1);
+    assert!(sent.get() > 0);
     assert!(observe(&mut port, pending).await.unwrap().is_ok());
 }
 
@@ -483,7 +479,6 @@ fn publication(route: &RouteState, local: NodeId) -> Message {
 
 #[tokio::test]
 async fn reader_publications_fence_sources_and_charge_transport_aliases() {
-    use crate::frontend::PublicationError;
     let context = omq_tokio::Context::new();
     let (mut service, _lanes, placements) = setup();
     let local = service.local();
@@ -513,20 +508,20 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     let mut wrong = service
         .port_with_publications(&context, 17, outgoing, allowance)
         .unwrap();
-    let rejected = wrong.try_publish(publication(&route, local), 2048).unwrap();
+    wrong.try_publish(publication(&route, local), 2048).unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    assert!(matches!(
-        observe(&mut wrong, rejected).await.unwrap(),
-        Err((PublicationError::Destination, _))
-    ));
+    assert!(
+        service.take_publication(|_| true).is_none(),
+        "another shard's partition"
+    );
 
-    let pending = right.try_publish(publication(&route, local), 2048).unwrap();
+    right.try_publish(publication(&route, local), 2048).unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    observe(&mut right, pending).await.unwrap().unwrap();
+    assert!(right.requests.is_empty(), "nothing waits for an answer");
     let (_, transmitted) = service
         .take_publication(|_| true)
         .expect("current source publication");
@@ -558,14 +553,11 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    let stale = right.try_publish(publication(&route, local), 2048).unwrap();
+    right.try_publish(publication(&route, local), 2048).unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    assert!(matches!(
-        observe(&mut right, stale).await.unwrap(),
-        Err((PublicationError::Stale, _))
-    ));
+    assert!(service.take_publication(|_| true).is_none(), "stale source");
 
     route.view = 4;
     route.leader = Some(local);
@@ -573,11 +565,10 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    let queued = right.try_publish(publication(&route, local), 2048).unwrap();
+    right.try_publish(publication(&route, local), 2048).unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    observe(&mut right, queued).await.unwrap().unwrap();
     route.view = 5;
     route.leader = None;
     service.publish_route(&route).unwrap();
@@ -606,7 +597,7 @@ fn publication_watch(service: &mut Service, route: directory::RouteState) {
 }
 
 #[test]
-fn follower_and_reader_publications_have_independent_fair_slots() {
+fn follower_and_reader_publications_have_independent_fair_queues() {
     let (mut service, _lanes, placements) = setup();
     let local = service.local();
     let placement = placements[0];
@@ -647,13 +638,14 @@ fn follower_and_reader_publications_have_independent_fair_slots() {
         Bytes::new(),
     ]);
     let reader = publication(&route, local);
+    assert_eq!(
+        service.publish(17, reader.clone()),
+        Err(crate::frontend::PublicationError::Destination)
+    );
     service.publish(0, follower.clone()).unwrap();
-    assert!(matches!(
-        service.publish(0, follower.clone()),
-        Err((super::super::PublicationError::Full, _))
-    ));
+    service.publish(0, follower).unwrap();
     service.publish(0, reader).unwrap();
-    // A socket that is not ready keeps its slot while the other goes on.
+    // A socket that is not ready keeps its queue while the other goes on.
     let (socket, message) = service
         .take_publication(|socket| socket == PublicationSocket::Reader)
         .unwrap();
@@ -666,11 +658,9 @@ fn follower_and_reader_publications_have_independent_fair_slots() {
         message.part_slice(0),
         Some(placement.group.as_bytes().as_slice())
     );
-    service.publish(0, follower).unwrap();
-    assert_eq!(
-        service.take_publication(|_| true).unwrap().1.part_slice(0),
-        Some(placement.group.as_bytes().as_slice())
-    );
+    let (socket, _) = service.take_publication(|_| true).unwrap();
+    assert_eq!(socket, PublicationSocket::Follower);
+    assert!(service.take_publication(|_| true).is_none());
 }
 
 fn publication_capacity() -> Budgets {

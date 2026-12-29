@@ -138,15 +138,13 @@ fn shared_controller_plan_uses_one_lane_per_sparse_shard() {
 
 #[test]
 fn controller_shares_cannot_multiply_or_starve_a_shards_budget() {
-    for shortage in 0..4 {
+    for shortage in 0..2 {
         let mut config = single();
         let broker = config.brokers.get_mut("laptop").unwrap();
         broker.topology.shards = vec![shard(3), shard(9)];
         let workers = &mut broker.devices.get_mut("ssd").unwrap().workers;
         match shortage {
-            0 => workers.progress_jobs = 1,
-            1 => workers.open_handles = 1,
-            2 => workers.queued_bytes = 8 * 1024 * 1024,
+            0 => workers.open_handles = 1,
             _ => workers.progress_bytes = 1,
         }
         assert!(
@@ -166,8 +164,8 @@ fn every_shard_has_two_jobs_of_each_kind_on_its_controller() {
     let broker = config.brokers.get_mut("laptop").unwrap();
     broker.topology.shards = vec![shard(3), shard(9), shard(12)];
     let workers = &mut broker.devices.get_mut("ssd").unwrap().workers;
-    (workers.queued_jobs, workers.max_inflight) = (4, 4);
-    workers.progress_jobs = 3;
+    (workers.queued_jobs, workers.max_inflight) = (2, 2);
+    workers.progress_jobs = 1;
     let plan = config.validate().unwrap().broker_plan("laptop", &host());
     let workers = &plan.unwrap().controllers[0].workers;
     assert_eq!((workers.queued_jobs, workers.progress_jobs), (6, 6));

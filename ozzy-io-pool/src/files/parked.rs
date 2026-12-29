@@ -8,9 +8,11 @@
 //! not count against the budget.
 
 use super::handles::{OwnedFile, Reservation};
+use super::reading::ReadAhead;
 use super::{Files, Target, open_file};
 use crate::Shared;
-use ozzy_io::{HandleToken, Outcome, lock_unpoisoned};
+use ozzy_io::{HandleToken, OpenMode, Outcome, lock_unpoisoned};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,6 +66,8 @@ struct State {
 pub(super) struct Opened {
     pub(super) token: HandleToken,
     pub(super) direct: bool,
+    /// Set for a scan, which reads ahead.
+    pub(super) ahead: Option<ReadAhead>,
     shard: usize,
     /// The pool's number of the last use.
     used: AtomicU64,
@@ -80,6 +84,7 @@ impl Opened {
         Self {
             token,
             direct: origin.target.direct,
+            ahead: (origin.target.mode == Some(OpenMode::Scan)).then(ReadAhead::default),
             shard,
             used: AtomicU64::new(now),
             state: Mutex::new(State {
@@ -100,11 +105,18 @@ impl Opened {
         state.origin.as_ref().map(|origin| origin.path.clone())
     }
 
-    /// When it was last used, if nothing uses it now and it can be opened
-    /// again. A busy handle is not idle.
-    fn idle(&self) -> Option<u64> {
-        let state = self.state.try_lock().ok()?;
-        state.parkable().then(|| self.used.load(Ordering::Relaxed))
+    /// Whether it can give up its descriptor now.
+    fn use_now(&self) -> Use {
+        let Ok(state) = self.state.try_lock() else {
+            return Use::Busy;
+        };
+        if state.parkable() {
+            Use::Idle(self.used.load(Ordering::Relaxed))
+        } else if state.keeps() {
+            Use::Never
+        } else {
+            Use::Busy
+        }
     }
 
     /// Give up the descriptor until the next use.
@@ -141,7 +153,52 @@ impl Opened {
     }
 }
 
+/// Whether a handle can give up its descriptor.
+enum Use {
+    /// Yes. The number is that of its last use.
+    Idle(u64),
+    /// Not while a job uses it.
+    Busy,
+    /// It has none, or holds it until it closes.
+    Never,
+}
+
+/// The handles of each shard that may hold a descriptor to give up. Most handles
+/// of a shard with thousands of partitions are parked, and looking for idle ones
+/// among all would cost more than to open a file. A handle is here at the latest
+/// once the job that opened it goes on.
+#[derive(Debug)]
+pub(super) struct Descriptors(Vec<HashSet<u64>>);
+
+impl Descriptors {
+    pub(super) fn new(shards: usize) -> Self {
+        Self(vec![HashSet::new(); shards])
+    }
+
+    pub(super) fn insert(&mut self, key: u64, opened: &Opened) {
+        if let Some(keys) = self.0.get_mut(opened.shard) {
+            keys.insert(key);
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: u64, opened: &Opened) {
+        if let Some(keys) = self.0.get_mut(opened.shard) {
+            keys.remove(&key);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.iter_mut().for_each(HashSet::clear);
+    }
+}
+
 impl State {
+    /// Whether it has no descriptor to give up: it is parked, or it is locked or
+    /// its file has no name any more, and it holds on to it.
+    fn keeps(&self) -> bool {
+        self.origin.is_none() || self.file.as_ref().is_none_or(|file| file.locked())
+    }
+
     fn parkable(&self) -> bool {
         // Jobs clone the descriptor under this lock, so one reference
         // means no job uses it.
@@ -167,8 +224,8 @@ impl State {
     }
 }
 
-/// The handle's descriptor, opened again if it was parked.
-pub(super) fn file(shared: &Shared, opened: &Opened) -> io::Result<Arc<OwnedFile>> {
+/// The descriptor of the handle `key`, opened again if it was parked.
+pub(super) fn file(shared: &Shared, key: u64, opened: &Opened) -> io::Result<Arc<OwnedFile>> {
     opened.used.store(shared.table.now(), Ordering::Relaxed);
     if let Some(file) = &lock_unpoisoned(&opened.state).file {
         return Ok(file.clone());
@@ -181,11 +238,14 @@ pub(super) fn file(shared: &Shared, opened: &Opened) -> io::Result<Arc<OwnedFile
         .read()
         .unwrap_or_else(PoisonError::into_inner);
     let mut state = lock_unpoisoned(&opened.state);
-    match &state.file {
+    if let Some(file) = &state.file {
         // Another job opened it meanwhile.
-        Some(file) => Ok(file.clone()),
-        None => state.reopen(reservation),
+        return Ok(file.clone());
     }
+    let file = state.reopen(reservation)?;
+    drop(state);
+    shared.table.files().holds(key, opened);
+    Ok(file)
 }
 
 /// Room for one more descriptor on the shard `lane`. Handles nobody holds
@@ -256,26 +316,54 @@ impl Files {
     /// budget at once, and return their descriptors for the caller to close.
     fn park(&mut self, shard: usize) -> Vec<Arc<OwnedFile>> {
         let batch = (self.budget.share(shard) / 8).max(1);
-        let mut idle: Vec<_> = self
-            .entries
-            .values()
-            .filter_map(|slot| slot.open.as_ref())
-            .filter(|opened| opened.shard == shard)
-            .filter_map(|opened| Some((opened.idle()?, opened)))
-            .collect();
+        let Self {
+            entries,
+            descriptors,
+            ..
+        } = self;
+        let Some(keys) = descriptors.0.get_mut(shard) else {
+            return Vec::new();
+        };
+        let opened = |key: &u64| entries.get(key).and_then(|slot| slot.open.as_ref());
+        let mut idle = Vec::with_capacity(keys.len());
+        keys.retain(|&key| match opened(&key).map(|opened| opened.use_now()) {
+            Some(Use::Idle(used)) => {
+                idle.push((used, key));
+                true
+            }
+            Some(Use::Busy) => true,
+            Some(Use::Never) | None => false,
+        });
         if idle.len() > batch {
-            idle.select_nth_unstable_by_key(batch - 1, |&(used, _)| used);
+            idle.select_nth_unstable(batch - 1);
             idle.truncate(batch);
         }
         idle.into_iter()
-            .filter_map(|(_, opened)| opened.park())
+            .filter_map(|(_, key)| {
+                let parked = opened(&key)?.park()?;
+                keys.remove(&key);
+                Some(parked)
+            })
             .collect()
+    }
+
+    /// The handle `key`, unless it closed meanwhile, holds a descriptor again.
+    fn holds(&mut self, key: u64, opened: &Opened) {
+        if self.entries.contains_key(&key) {
+            self.descriptors.insert(key, opened);
+        }
     }
 
     /// Descriptors `shard` holds now.
     #[cfg(test)]
     pub(crate) fn held(&self, shard: usize) -> usize {
         self.budget.used(shard)
+    }
+
+    /// Handles of `shard` that parking looks at.
+    #[cfg(test)]
+    pub(crate) fn watched(&self, shard: usize) -> usize {
+        self.descriptors.0[shard].len()
     }
 
     /// Handles in the table.

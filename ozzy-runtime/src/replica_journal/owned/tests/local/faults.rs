@@ -21,7 +21,7 @@ fn local_sync_failure_or_cancellation_never_confirms_and_fences_the_owner() {
             _ => {
                 let mut injected = false;
                 let done = drive_except(&mut controller, work.publish(), None, |operation| {
-                    if !injected && matches!(operation, Operation::Write { .. }) {
+                    if !injected && matches!(operation, Operation::WriteSynced { .. }) {
                         injected = true;
                         Effect::FailAfter(std::io::ErrorKind::Other)
                     } else {

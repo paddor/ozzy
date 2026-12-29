@@ -206,7 +206,7 @@ impl GroupScope {
             configuration_epoch,
             promised_view,
         } = self;
-        let handle = access.open(path, OpenMode::Read, false, false).await?;
+        let handle = access.open(path, OpenMode::Scan, false, false).await?;
         let length = access.length(&handle).await?;
         let bytes = access
             .read_range(&handle, 0, SEGMENT_HEADER_BYTES, limits.io.chunk_bytes)

@@ -36,12 +36,17 @@ async fn scenario() {
                 .unwrap(),
         );
     }
-    for _ in 0..1000 {
+    // Once the first refusal is blocked, the second has to wait for it.
+    let deadline = std::time::Instant::now() + SETTLE;
+    let mut blocked = 0;
+    while blocked < 100 {
         harness.pump(true);
         for reader in &mut readers {
             let mut next = pin!(reader.next());
             assert!(futures::poll!(next.as_mut()).is_pending());
         }
+        blocked += harness.readers.failures.len();
+        assert!(std::time::Instant::now() < deadline, "no refusal");
         tokio::task::yield_now().await;
     }
     assert_eq!(harness.readers.failures.len(), 1);
