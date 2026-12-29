@@ -118,7 +118,7 @@ pub struct Journal {
     current: CurrentReference,
     configuration: Option<Vec<u8>>,
     writer: SegmentWriter,
-    evidence: Option<evidence::Copies>,
+    evidence: evidence::Copies,
     checkpoint: Option<Checkpoint>,
     limits: Limits,
     run: RunState,

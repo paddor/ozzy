@@ -183,7 +183,7 @@ fn local_commit_mode_needs_one_data_sync_and_recovers_complete_groups() {
     let second = drive(&mut controller, journal.append(&[op])).unwrap();
     drive(&mut controller, journal.sync_through(second)).unwrap();
     assert_eq!(journal.current().generation, 2);
-    drive(&mut controller, journal.publish_progress()).unwrap();
+    drive(&mut controller, steps::publish_manifest(&mut journal)).unwrap();
     assert_eq!(journal.current().generation, 3);
     assert_eq!(journal.manifest.committed.op_number, 2);
 }
@@ -246,12 +246,6 @@ fn generic_metadata_cannot_change_configuration_or_commit_mode() {
     epoch.configuration_epoch = 2;
     assert!(matches!(
         drive(&mut controller, journal.install_metadata(epoch)),
-        Err(DirectoryError::ConfigurationChangeRequiresInstall)
-    ));
-    let mut evidence = journal.next_manifest().unwrap();
-    evidence.durable_evidence = !evidence.durable_evidence;
-    assert!(matches!(
-        drive(&mut controller, journal.install_metadata(evidence)),
         Err(DirectoryError::ConfigurationChangeRequiresInstall)
     ));
     let mut mode = journal.next_manifest().unwrap();

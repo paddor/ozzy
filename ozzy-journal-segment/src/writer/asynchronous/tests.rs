@@ -124,8 +124,8 @@ fn requirements(protected: ChainPosition) -> CanonicalRecoveryRequirements {
     CanonicalRecoveryRequirements {
         operation_limits: OperationLimits::default(),
         protected: [Some(protected), None],
-        configuration_epoch: Some(1),
-        promised_view: Some(1),
+        configuration_epoch: 1,
+        promised_view: 1,
         discard_damaged_tail: true,
     }
 }
@@ -171,14 +171,14 @@ async fn real_backends_exchange_segments() {
         assert_eq!(writer.sync_through(first).await.unwrap(), first);
         writer.zero_ahead(u64::MAX).await.unwrap();
         writer.close().await.unwrap();
-        // The next configuration continues the same file in strict recovery.
+        // The next configuration continues the same file.
         let (other, other_io, exchanged) = real(index + 1);
         let mut continued = Writer::recover(
             file(path.clone(), other_io),
             start(2),
             exchanged,
             DecodeLimits::default(),
-            None,
+            requirements(first.next_chain()),
         )
         .await
         .unwrap();
@@ -198,7 +198,7 @@ async fn real_backends_exchange_segments() {
             start(3),
             selected,
             DecodeLimits::default(),
-            Some(requirements(second.next_chain())),
+            requirements(second.next_chain()),
         )
         .await
         .unwrap();
@@ -314,7 +314,7 @@ fn power_loss_hole_is_discarded_only_beyond_every_protected_position() {
                 start(2),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(protected)),
+                requirements(protected),
             ),
         );
         if protected == third.next_chain() {
@@ -358,7 +358,7 @@ fn interrupted_tail_repair_and_failed_barrier_never_report_recovery_success() {
                 start(2),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(first.next_chain())),
+                requirements(first.next_chain()),
             ),
             |operation| {
                 let selected = if fail_write {
@@ -384,7 +384,7 @@ fn interrupted_tail_repair_and_failed_barrier_never_report_recovery_success() {
                 start(3),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(first.next_chain())),
+                requirements(first.next_chain()),
             ),
         )
         .unwrap();
@@ -477,7 +477,7 @@ fn completed_writes_reuse_encoding_memory_and_recovery_handles_short_reads() {
             start(2),
             options(),
             DecodeLimits::default(),
-            Some(requirements(written.next_chain())),
+            requirements(written.next_chain()),
         ),
         |operation| {
             if matches!(operation, Operation::Read { .. }) {
@@ -519,7 +519,7 @@ fn truncated_tail_is_repaired_only_after_canonical_protection_checks() {
                 start(2),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(protected)),
+                requirements(protected),
             ),
         );
         let length = controller
@@ -721,7 +721,7 @@ fn extension_grows_the_length_ahead_and_recovery_reads_past_its_zeros() {
             start(2),
             options(),
             DecodeLimits::default(),
-            Some(requirements(second.next_chain())),
+            requirements(second.next_chain()),
         ),
     )
     .unwrap();

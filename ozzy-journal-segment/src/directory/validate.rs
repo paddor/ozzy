@@ -154,29 +154,31 @@ pub(crate) fn validate_operation(
     promised_view: u64,
 ) -> Result<(), DirectoryError> {
     validate_operation_body(operation.kind, operation.body, limits)?;
-    validate_operation_metadata(operation, expected_configuration_epoch, promised_view)
+    Ok(validate_operation_metadata(
+        operation,
+        expected_configuration_epoch,
+        promised_view,
+    )?)
 }
 
 pub(crate) fn validate_operation_metadata(
     operation: OperationEnvelope<'_>,
     expected_configuration_epoch: u64,
     promised_view: u64,
-) -> Result<(), DirectoryError> {
+) -> Result<(), WriterError> {
     if operation.configuration_epoch != expected_configuration_epoch {
         return Err(WriterError::ConfigurationMismatch {
             op_number: operation.op_number,
             actual: operation.configuration_epoch,
             expected: expected_configuration_epoch,
-        }
-        .into());
+        });
     }
     if operation.original_view > promised_view {
         return Err(WriterError::ViewBeyondPromise {
             op_number: operation.op_number,
             actual: operation.original_view,
             promised: promised_view,
-        }
-        .into());
+        });
     }
     Ok(())
 }
@@ -186,9 +188,6 @@ pub(crate) fn validate_metadata_successor_fields(
     next: &Manifest,
 ) -> Result<(), DirectoryError> {
     if next.configuration_epoch != current.configuration_epoch {
-        return Err(DirectoryError::ConfigurationChangeRequiresInstall);
-    }
-    if next.durable_evidence != current.durable_evidence {
         return Err(DirectoryError::ConfigurationChangeRequiresInstall);
     }
     if next.commit_mode != current.commit_mode {

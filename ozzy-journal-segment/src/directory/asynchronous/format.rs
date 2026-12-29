@@ -63,7 +63,7 @@ impl Journal {
         access.sync_directory(root.join("segments")).await?;
         let current = select_initial(&mut directory, &manifest, &bytes, limits).await?;
         access.sync_directory(parent).await?;
-        let evidence = Some(directory.load_evidence(&manifest).await?);
+        let evidence = directory.load_evidence(&manifest).await?;
         Ok(Self {
             directory,
             access,
@@ -160,7 +160,6 @@ fn initial_manifest(spec: &Format) -> Manifest {
         identity: spec.identity,
         configuration_epoch: spec.configuration_epoch,
         commit_mode: spec.commit_mode,
-        durable_evidence: true,
         promised_view: 0,
         last_normal_view: 0,
         accepted: LogPosition::GENESIS,

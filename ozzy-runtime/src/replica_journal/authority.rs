@@ -71,8 +71,7 @@ pub(super) fn validate_storage_profile(
     configuration_epoch: u64,
     segment_bytes: u64,
 ) -> Result<(), JournalError> {
-    if !current.durable_evidence
-        || current.commit_mode != mode
+    if current.commit_mode != mode
         || current.configuration_epoch != configuration_epoch
         || current
             .segments

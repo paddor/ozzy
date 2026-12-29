@@ -39,7 +39,6 @@ fn manifest() -> Manifest {
         identity: identity(),
         configuration_epoch: 3,
         commit_mode: CommitMode::External,
-        durable_evidence: false,
         promised_view: 5,
         last_normal_view: 4,
         accepted: LogPosition {
@@ -140,8 +139,8 @@ fn manifest_has_frozen_checksum_and_round_trips() {
     assert_eq!(
         actual_digest,
         Digest::from_bytes([
-            178, 159, 164, 88, 211, 229, 170, 165, 107, 9, 170, 98, 120, 206, 108, 28, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            70, 140, 23, 190, 228, 134, 87, 76, 253, 73, 108, 80, 7, 156, 154, 222, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ])
     );
     assert_eq!(
@@ -171,7 +170,7 @@ fn manifest_persists_local_commit_recovery_mode() {
     let mut manifest = manifest();
     manifest.commit_mode = CommitMode::LocalDurable;
     let encoded = encode_manifest(&manifest).unwrap();
-    assert_eq!(u32::from_be_bytes(encoded[12..16].try_into().unwrap()), 3);
+    assert_eq!(u32::from_be_bytes(encoded[12..16].try_into().unwrap()), 7);
     assert_eq!(
         decode_manifest(&encoded, MetadataLimits::default())
             .unwrap()

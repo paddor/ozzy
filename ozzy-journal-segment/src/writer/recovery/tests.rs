@@ -14,7 +14,7 @@ fn prepare(
     first_group_number: u64,
     initial_chain: ChainPosition,
     limits: DecodeLimits,
-    validation: RecoveryValidation,
+    validation: CanonicalRecoveryRequirements,
 ) -> Result<Recovery, WriterError> {
     let scan = crate::codec::scan(
         image,
@@ -170,12 +170,12 @@ fn marked_groups(marks: [u64; 3]) -> (Vec<u8>, Vec<u64>) {
     (image, ends)
 }
 
-fn validation(protected: [Option<ChainPosition>; 2]) -> RecoveryValidation {
-    RecoveryValidation {
+fn validation(protected: [Option<ChainPosition>; 2]) -> CanonicalRecoveryRequirements {
+    CanonicalRecoveryRequirements {
         protected,
-        operation_limits: Some(OperationLimits::default()),
-        configuration_epoch: Some(1),
-        promised_view: Some(1),
+        operation_limits: OperationLimits::default(),
+        configuration_epoch: 1,
+        promised_view: 1,
         discard_damaged_tail: true,
     }
 }
@@ -195,7 +195,7 @@ fn run<T>(future: impl Future<Output = T>) -> (T, usize) {
 fn asynchronous(
     image: &[u8],
     initial: ChainPosition,
-    validation: RecoveryValidation,
+    validation: CanonicalRecoveryRequirements,
 ) -> (Result<Recovery, WriterError>, usize) {
     limited(image, initial, validation, DecodeLimits::default())
 }
@@ -203,7 +203,7 @@ fn asynchronous(
 fn limited(
     image: &[u8],
     initial: ChainPosition,
-    validation: RecoveryValidation,
+    validation: CanonicalRecoveryRequirements,
     limits: DecodeLimits,
 ) -> (Result<Recovery, WriterError>, usize) {
     run(prepare_async(

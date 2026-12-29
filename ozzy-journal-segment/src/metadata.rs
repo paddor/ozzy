@@ -213,8 +213,6 @@ pub struct Manifest {
     pub configuration_epoch: u64,
     /// Explicit journal durability and metadata-acceptance mode.
     pub commit_mode: CommitMode,
-    /// A fixed durable accepted-history record is mandatory for recovery.
-    pub durable_evidence: bool,
     /// Promised election view constraining retained history and authority.
     pub promised_view: u64,
     /// Last installed normal election view.

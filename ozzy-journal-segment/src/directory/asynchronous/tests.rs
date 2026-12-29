@@ -606,7 +606,7 @@ async fn selected_checkpoint_is_read_and_validated_before_active_tail_repair() {
     .await
     .unwrap();
     append_confirmed(&mut journal).await;
-    journal.publish_progress().await.unwrap();
+    steps::publish_manifest(&mut journal).await.unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x55; 16]);
     let state = b"selected checkpoint state";
     let schema = Digest::from_bytes([0x56; 32]);

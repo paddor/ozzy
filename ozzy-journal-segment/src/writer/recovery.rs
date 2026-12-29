@@ -1,11 +1,12 @@
-//! Pure recovery decisions, shared by blocking and asynchronous execution.
+//! Recovery decisions about one segment image, without file access.
 
 use super::asynchronous::Start;
 use super::{
-    ChainPosition, DecodeLimits, JournalGeneration, RecoveryValidation, SegmentDigestBuilder,
-    SegmentState, TailState, WriterError, WriterPosition,
+    CanonicalRecoveryRequirements, ChainPosition, DecodeLimits, JournalGeneration,
+    SegmentDigestBuilder, SegmentState, TailState, WriterError, WriterPosition,
 };
 use crate::codec::{Mark, durable_mark_ending_at};
+use crate::directory::{OperationEnvelope, validate_operation_metadata};
 use crate::segment_image::{Image, scan_groups, scanner};
 use crate::{DecodedOperation, SegmentScan, cooperative::Budget};
 use ozzy_journal::operation::validate_operation_body;
@@ -27,7 +28,7 @@ pub(super) async fn prepare_async(
     mut image: impl Image,
     start: Start,
     limits: DecodeLimits,
-    validation: RecoveryValidation,
+    validation: CanonicalRecoveryRequirements,
 ) -> Result<Recovery, WriterError> {
     let Start {
         generation,
@@ -118,16 +119,16 @@ async fn unmarked_later_groups(
     Ok(later)
 }
 
-/// Both execution paths consume the same canonical and protected-history checks.
+/// Canonical and protected-history checks of a recovery scan.
 /// A partial scan or canceled validation never produces a writer or repair plan.
 struct Checks {
     initial: ChainPosition,
-    validation: RecoveryValidation,
+    validation: CanonicalRecoveryRequirements,
     matched: [bool; 2],
 }
 
 impl Checks {
-    fn new(initial: ChainPosition, validation: RecoveryValidation) -> Self {
+    fn new(initial: ChainPosition, validation: CanonicalRecoveryRequirements) -> Self {
         Self {
             initial,
             matched: validation.protected.map(|prefix| prefix == Some(initial)),
@@ -136,27 +137,16 @@ impl Checks {
     }
 
     fn operation(&mut self, operation: &DecodedOperation<'_>) -> Result<(), WriterError> {
-        if let Some(limits) = self.validation.operation_limits {
-            validate_operation_body(operation.kind, operation.body.as_ref(), limits)?;
-            if let Some(expected) = self.validation.configuration_epoch
-                && operation.configuration_epoch != expected
-            {
-                return Err(WriterError::ConfigurationMismatch {
-                    op_number: operation.op_number,
-                    actual: operation.configuration_epoch,
-                    expected,
-                });
-            }
-            if let Some(promised) = self.validation.promised_view
-                && operation.original_view > promised
-            {
-                return Err(WriterError::ViewBeyondPromise {
-                    op_number: operation.op_number,
-                    actual: operation.original_view,
-                    promised,
-                });
-            }
-        }
+        validate_operation_body(
+            operation.kind,
+            operation.body.as_ref(),
+            self.validation.operation_limits,
+        )?;
+        validate_operation_metadata(
+            OperationEnvelope::of(operation),
+            self.validation.configuration_epoch,
+            self.validation.promised_view,
+        )?;
         for (protected, matched) in self.validation.protected.iter().zip(&mut self.matched) {
             if let Some(protected) = protected
                 && operation.op_number.checked_add(1) == Some(protected.next_op_number())

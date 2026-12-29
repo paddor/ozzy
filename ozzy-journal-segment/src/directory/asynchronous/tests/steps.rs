@@ -165,3 +165,11 @@ pub(super) async fn read_range(
     let read = snapshot.read_offsets_with_positions(partition, &offsets, limits);
     Ok(read.await?.into_iter().map(|(record, _)| record).collect())
 }
+
+/// Record the synchronized log end and commit in a new manifest.
+pub(super) async fn publish_manifest(journal: &mut Journal) -> Result<(), DirectoryError> {
+    let mut next = journal.next_manifest()?;
+    next.accepted = journal.accepted_position()?;
+    next.committed = journal.committed_position()?;
+    journal.install_selected(next).await
+}

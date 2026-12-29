@@ -80,8 +80,6 @@ fn async_pipeline_detached_sync_protects_only_its_installed_prefix() {
             pipeline
                 .journal()
                 .evidence
-                .as_ref()
-                .unwrap()
                 .protected(pipeline.journal().manifest())
                 .unwrap()
                 .op_number,
@@ -101,8 +99,6 @@ fn async_pipeline_detached_sync_protects_only_its_installed_prefix() {
         assert_eq!(
             journal
                 .evidence
-                .as_ref()
-                .unwrap()
                 .protected(journal.manifest())
                 .unwrap()
                 .op_number,

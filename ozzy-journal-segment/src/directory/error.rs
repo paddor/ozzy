@@ -75,9 +75,6 @@ pub enum DirectoryError {
     /// Repair ranges or a received chunk do not match the pending sealed
     /// repair, or it is incomplete. Recovery retries with a full transfer.
     RepairMismatch,
-    #[error("journal has no durable evidence")]
-    /// The journal keeps no durable accepted evidence, or has not loaded it.
-    NoDurableEvidence,
     #[error("durable evidence does not match the selected manifest")]
     /// Durable accepted evidence does not match the selected manifest.
     EvidenceMismatch,

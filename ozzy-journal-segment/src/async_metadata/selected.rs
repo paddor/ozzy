@@ -41,12 +41,8 @@ impl Directory {
             return Err(DirectoryError::ConfigurationLength);
         }
         let (current, manifest) = self.read_current(expected, limits).await?;
-        let protected = if manifest.durable_evidence {
-            evidence::Copies::new(&self.files.evidence_records().await?, &manifest)?
-                .protected(&manifest)?
-        } else {
-            manifest.accepted
-        };
+        let protected = evidence::Copies::new(&self.files.evidence_records().await?, &manifest)?
+            .protected(&manifest)?;
         let configuration = self.read_configuration(expected_configuration).await?;
         Ok(Selected {
             current,

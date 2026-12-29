@@ -97,7 +97,7 @@ pub async fn expand_store(
             journal.limits.metadata,
         )
         .await?;
-        journal.evidence = Some(journal.directory.restore_evidence(&manifest).await?);
+        journal.evidence = journal.directory.restore_evidence(&manifest).await?;
         journal.manifest = manifest;
         journal.current = current;
         replace_configuration(&mut journal, replicated).await?;

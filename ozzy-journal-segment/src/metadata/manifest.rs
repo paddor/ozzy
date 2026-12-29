@@ -18,6 +18,7 @@ const MANIFEST_HASH_CONTEXT: &str = "ozzy journal manifest v1";
 const MANIFEST_DIGEST_RANGE: Range<usize> = 312..344;
 const MANIFEST_CHECKPOINT: u32 = 1 << 0;
 const MANIFEST_LOCAL_COMMIT: u32 = 1 << 1;
+/// The store keeps durable evidence records. Every store does.
 const MANIFEST_DURABLE_EVIDENCE: u32 = 1 << 2;
 const SEGMENT_ACTIVE: u32 = 1 << 0;
 
@@ -57,7 +58,7 @@ pub fn encode_manifest_with_limits(
     header.put_u16::<10>(MANIFEST_HEADER_BYTES as u16);
     let flags = (u32::from(manifest.checkpoint.is_some()) * MANIFEST_CHECKPOINT)
         | (u32::from(manifest.commit_mode == CommitMode::LocalDurable) * MANIFEST_LOCAL_COMMIT)
-        | (u32::from(manifest.durable_evidence) * MANIFEST_DURABLE_EVIDENCE);
+        | MANIFEST_DURABLE_EVIDENCE;
     header.put_u32::<12>(flags);
     header.put_u64::<16>(total_bytes as u64);
     header.put_u64::<24>(manifest.generation);
@@ -121,7 +122,6 @@ pub fn decode_manifest(input: &[u8], limits: MetadataLimits) -> Result<Manifest,
         identity,
         configuration_epoch: header.u64_at::<104>(),
         commit_mode,
-        durable_evidence: flags & MANIFEST_DURABLE_EVIDENCE != 0,
         promised_view: header.u64_at::<112>(),
         last_normal_view: header.u64_at::<120>(),
         accepted: LogPosition::from_bytes(header.array::<128, 40>()),
@@ -144,10 +144,9 @@ fn check_manifest_framing(
         return Err(MetadataError::WrongMagic("manifest"));
     }
     require_version(header.u16_at::<8>())?;
-    let unknown_flags = header.u32_at::<12>()
-        & !(MANIFEST_CHECKPOINT | MANIFEST_LOCAL_COMMIT | MANIFEST_DURABLE_EVIDENCE);
+    let fixed_flags = header.u32_at::<12>() & !(MANIFEST_CHECKPOINT | MANIFEST_LOCAL_COMMIT);
     if header.u16_at::<10>() != MANIFEST_HEADER_BYTES as u16
-        || unknown_flags != 0
+        || fixed_flags != MANIFEST_DURABLE_EVIDENCE
         || header.u32_at::<300>() != 0
         || !all_zero(header.slice::<352, { MANIFEST_HEADER_BYTES - 352 }>())
     {

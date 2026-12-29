@@ -32,7 +32,7 @@ fn native_recovery_cancellation_between_validation_turns_never_starts_repair() {
             start(2),
             options(),
             DecodeLimits::default(),
-            Some(requirements(chain)),
+            requirements(chain),
         ));
         let mut turns = 0;
         for _ in 0..100 {
@@ -72,7 +72,7 @@ fn native_recovery_cancellation_between_validation_turns_never_starts_repair() {
                 start(3),
                 options(),
                 DecodeLimits::default(),
-                Some(requirements(chain)),
+                requirements(chain),
             ),
         )
         .unwrap();

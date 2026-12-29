@@ -138,52 +138,26 @@ impl Journal {
         Ok(selected.map_err(|full| full.error)?)
     }
 
-    /// Freeze synchronized progress in a manifest for maintenance or backup.
-    pub async fn publish_progress(&mut self) -> Result<(), DirectoryError> {
-        self.healthy()?;
-        let accepted = self.accepted_position()?;
-        let committed = self.committed_position()?;
-        let durable = position_before(self.writer.durable_position().next_chain())?;
-        if accepted.op_number > durable.op_number {
-            return Err(DirectoryError::PositionNotDurable(accepted.op_number));
-        }
-        if self.manifest.accepted == accepted && self.manifest.committed == committed {
-            return Ok(());
-        }
-        let mut next = self.next_manifest()?;
-        next.accepted = accepted;
-        next.committed = committed;
-        validate_metadata_successor_fields(&self.manifest, &next)?;
-        self.install_selected(next).await
-    }
-
     /// Publish only the exact synchronized prefix to fixed durability evidence.
     /// Physical write completion alone never completes this journal operation.
     pub async fn publish_durable_progress(&mut self) -> Result<(), DirectoryError> {
         self.healthy()?;
-        if !self.manifest.durable_evidence {
-            return self.publish_progress().await;
-        }
         let accepted = self.accepted_position()?;
         let durable = position_before(self.writer.durable_position().next_chain())?;
         if accepted.op_number > durable.op_number {
             return Err(DirectoryError::PositionNotDurable(accepted.op_number));
         }
-        let evidence = self
-            .evidence
-            .as_ref()
-            .ok_or(DirectoryError::NoDurableEvidence)?;
-        let protected = evidence.protected(&self.manifest)?;
+        let protected = self.evidence.protected(&self.manifest)?;
         if position_regresses(protected, accepted) {
             return Err(DirectoryError::HardStateRegression);
         }
         if protected == accepted {
             return Ok(());
         }
-        let (record, first) = evidence.next(&self.manifest, accepted)?;
+        let (record, first) = self.evidence.next(&self.manifest, accepted)?;
         self.run.interrupted = true;
         self.directory.overwrite_evidence(first, &record).await?;
-        self.evidence = Some(evidence::Copies::new(&[record; 2], &self.manifest)?);
+        self.evidence = evidence::Copies::new(&[record; 2], &self.manifest)?;
         self.run.interrupted = false;
         Ok(())
     }

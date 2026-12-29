@@ -89,7 +89,7 @@ fn replacement() -> Image {
     )
     .unwrap();
     drive(&mut controller, append_confirmed(&mut journal));
-    drive(&mut controller, journal.publish_progress()).unwrap();
+    drive(&mut controller, steps::publish_manifest(&mut journal)).unwrap();
     drop(journal);
     controller.crash(true).unwrap().0
 }
