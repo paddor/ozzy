@@ -1,6 +1,6 @@
 //! Shard-local catalog. No cache borrow survives an asynchronous file job.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, ops::ControlFlow, path::PathBuf, rc::Rc};
 
 use super::{
     HOT_INDEX_CAPACITY, IndexCache, IndexCatalogError as Error, IndexedOffsetLocation,
@@ -15,6 +15,38 @@ use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 
 /// Release key of each partition's last scheduled record in one source.
 type LastSchedules = Box<[(PartitionIncarnation, ReleaseKey)]>;
+
+/// The scheduled records with the smallest keys seen so far.
+struct Smallest<K> {
+    rows: BTreeMap<K, ScheduleIndexEntry>,
+    limit: usize,
+}
+
+impl<K: Ord> Smallest<K> {
+    const fn new(limit: usize) -> Self {
+        Self {
+            rows: BTreeMap::new(),
+            limit,
+        }
+    }
+
+    /// Keep `entry` unless there are `limit` smaller ones already.
+    fn keep(&mut self, key: K, entry: ScheduleIndexEntry) -> bool {
+        if self.rows.len() == self.limit {
+            if (self.rows.last_key_value()).is_none_or(|(last, _)| *last < key) {
+                return false;
+            }
+            self.rows.pop_last();
+        }
+        self.rows.insert(key, entry);
+        true
+    }
+
+    /// The kept records in key order.
+    fn into_vec(self) -> Vec<ScheduleIndexEntry> {
+        self.rows.into_values().collect()
+    }
+}
 
 /// File lifetime protection belongs to the containing journal snapshot.
 #[derive(Debug, Clone)]
@@ -154,43 +186,22 @@ impl Catalog {
         from: HeldPosition,
         limit: usize,
     ) -> Result<Vec<ScheduleIndexEntry>, Error> {
-        let mut rows = std::collections::BTreeMap::new();
-        let mut budget = crate::cooperative::Budget::default();
-        let sources: Vec<_> = self
-            .last_schedules(partition)
-            .filter(|(source, last)| {
-                source.last_op_number >= from.operation && after.is_none_or(|after| *last > after)
-            })
-            .map(|(source, _)| source)
-            .collect();
-        for source in sources {
-            let mut visited = 0;
-            self.with_source(source, |index| {
-                for entry in index.view().schedules_after(partition, after) {
-                    visited += 1;
-                    if entry.record.position() < from {
-                        continue;
-                    }
-                    if rows.len() == limit {
-                        // Later rows of this source sort after every kept one.
-                        if rows
-                            .last_key_value()
-                            .is_none_or(|(last, _)| *last < entry.key)
-                        {
-                            break;
-                        }
-                        rows.pop_last();
-                    }
-                    rows.insert(entry.key, entry);
+        let mut rows = Smallest::new(limit);
+        self.visit_schedules(
+            partition,
+            after,
+            |source| source.last_op_number >= from.operation,
+            |entry| {
+                if entry.record.position() < from || rows.keep(entry.key, entry) {
+                    ControlFlow::Continue(())
+                } else {
+                    // Later rows of this source sort after every kept one.
+                    ControlFlow::Break(())
                 }
-                Ok(Some(()))
-            })
-            .await?;
-            budget
-                .charge(visited * crate::SCHEDULE_INDEX_ENTRY_BYTES + 4096)
-                .await;
-        }
-        Ok(rows.into_values().collect())
+            },
+        )
+        .await?;
+        Ok(rows.into_vec())
     }
 
     /// The partition's first `limit` scheduled records after `after` at
@@ -204,16 +215,43 @@ impl Catalog {
         (from, through): (HeldPosition, HeldPosition),
         limit: usize,
     ) -> Result<(Vec<ScheduleIndexEntry>, u64), Error> {
-        let mut rows = std::collections::BTreeMap::new();
+        let mut rows = Smallest::new(limit);
         let mut bytes = 0_u64;
+        self.visit_schedules(
+            partition,
+            after,
+            |source| {
+                source.last_op_number >= from.operation
+                    && source.first_op_number <= through.operation
+            },
+            |entry| {
+                let position = entry.record.position();
+                if position >= from && position < through {
+                    bytes += u64::from(entry.record.bytes);
+                    rows.keep(position, entry);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .await?;
+        Ok((rows.into_vec(), bytes))
+    }
+
+    /// Hand `visit` the partition's scheduled records after `after`, or from
+    /// its first one, in release order per source, until it breaks off that
+    /// source. Reads only sources that `wanted` takes and that hold such a
+    /// record.
+    async fn visit_schedules(
+        &self,
+        partition: PartitionIncarnation,
+        after: Option<ReleaseKey>,
+        wanted: impl Fn(&IndexSource) -> bool,
+        mut visit: impl FnMut(ScheduleIndexEntry) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
         let mut budget = crate::cooperative::Budget::default();
         let sources: Vec<_> = self
             .last_schedules(partition)
-            .filter(|(source, last)| {
-                source.last_op_number >= from.operation
-                    && source.first_op_number <= through.operation
-                    && after.is_none_or(|after| *last > after)
-            })
+            .filter(|(source, last)| wanted(source) && after.is_none_or(|after| *last > after))
             .map(|(source, _)| source)
             .collect();
         for source in sources {
@@ -221,21 +259,9 @@ impl Catalog {
             self.with_source(source, |index| {
                 for entry in index.view().schedules_after(partition, after) {
                     visited += 1;
-                    let position = entry.record.position();
-                    if position < from || position >= through {
-                        continue;
+                    if visit(entry).is_break() {
+                        break;
                     }
-                    bytes += u64::from(entry.record.bytes);
-                    if rows.len() == limit {
-                        if rows
-                            .last_key_value()
-                            .is_none_or(|(last, _)| *last < position)
-                        {
-                            continue;
-                        }
-                        rows.pop_last();
-                    }
-                    rows.insert(position, entry);
                 }
                 Ok(Some(()))
             })
@@ -244,7 +270,7 @@ impl Catalog {
                 .charge(visited * crate::SCHEDULE_INDEX_ENTRY_BYTES + 4096)
                 .await;
         }
-        Ok((rows.into_values().collect(), bytes))
+        Ok(())
     }
 
     pub(crate) async fn find_offset(
