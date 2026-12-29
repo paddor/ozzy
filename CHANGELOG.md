@@ -267,6 +267,9 @@
   default `workers` settings. It said `APPEND framing and backend staging exceed the
   device or segment budget`, or that the controller must reserve jobs for every
   shard. `queued_jobs`, `queued_bytes`, and `progress_jobs` grow with the shards.
+- A client can use as many partitions as its limits say. The SDK and the Kafka
+  gateway stopped at about 2,040 with `invalid SDK broker link configuration`. A
+  topic beyond the limit is refused with both numbers.
 - The warning `index staging stopped` names the reason when records arrive faster
   than their index rows are written. It said one operation was too large.
 - A Kafka client cannot create the topic `kafka-groups`, in which the gateways

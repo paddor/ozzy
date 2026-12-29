@@ -161,16 +161,16 @@ impl Registry {
         // per-partition registrations and coalesced routes, and tree overhead.
         let charge = TopicRoutes::reservation_bytes(topic.partition_count())
             .ok_or(BrokerLinkError::Configuration)?;
-        let partitions = self
-            .partitions
-            .checked_add(topic.partition_count())
+        let full = || BrokerLinkError::Partitions {
+            partitions: topic.partition_count(),
+            maximum: self.maximum,
+        };
+        let partitions = (self.partitions.checked_add(topic.partition_count()))
             .filter(|n| *n <= self.maximum)
-            .ok_or(BrokerLinkError::Configuration)?;
-        let used = self
-            .used
-            .checked_add(charge)
+            .ok_or_else(full)?;
+        let used = (self.used.checked_add(charge))
             .filter(|n| *n <= self.bytes)
-            .ok_or(BrokerLinkError::Configuration)?;
+            .ok_or_else(full)?;
         // Each group belongs to one topic, so one watch serves it.
         if topic.groups().any(|group| self.groups.contains_key(&group)) {
             return Err(BrokerLinkError::Response);

@@ -236,13 +236,13 @@ async fn a_forgotten_topic_gives_back_its_route_room_on_every_lane() {
         for owner in [&links, &lane] {
             owner.routes(first.clone()).await.unwrap();
             let second = owner.routes(topic_on(&config, 2)).await;
-            assert!(matches!(second, Err(BrokerLinkError::Configuration)));
+            assert!(matches!(second, Err(BrokerLinkError::Partitions { .. })));
         }
         // An unknown topic changes nothing.
         let unknown = ozzy_proto::TopicId::from_bytes([9; 16]);
         links.forget_topic(unknown).await.unwrap();
         let second = lane.routes(topic_on(&config, 2)).await;
-        assert!(matches!(second, Err(BrokerLinkError::Configuration)));
+        assert!(matches!(second, Err(BrokerLinkError::Partitions { .. })));
         links.forget_topic(first.id()).await.unwrap();
         for owner in [&links, &lane] {
             owner.routes(topic_on(&config, 2)).await.unwrap();

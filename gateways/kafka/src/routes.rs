@@ -57,7 +57,7 @@ impl Routes {
             _ => {}
         }
         let routes = match self.links.routes(metadata.clone()).await {
-            Err(BrokerLinkError::Configuration) if self.sweep().await => {
+            Err(BrokerLinkError::Partitions { .. }) if self.sweep().await => {
                 self.links.routes(metadata).await
             }
             routed => routed,
@@ -131,7 +131,9 @@ impl Routes {
 /// The Kafka code of a failed lookup.
 pub fn code(failure: &BrokerLinkError) -> i16 {
     match failure {
-        BrokerLinkError::Configuration => error::INVALID_TOPIC_EXCEPTION,
+        BrokerLinkError::Configuration | BrokerLinkError::Partitions { .. } => {
+            error::INVALID_TOPIC_EXCEPTION
+        }
         BrokerLinkError::Rejected {
             code: nack::code::UNKNOWN_TOPIC,
             ..

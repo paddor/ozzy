@@ -53,7 +53,7 @@ fn cached_idle_topics_share_identity_and_preserve_aggregate_partition_capacity()
     registry.topic(topic(2, 2, 7)).unwrap();
     assert!(matches!(
         registry.topic(topic(3, 1, 7)),
-        Err(BrokerLinkError::Configuration)
+        Err(BrokerLinkError::Partitions { .. })
     ));
     assert_eq!(registry.partitions, 4);
     assert_eq!(registry.used, 40960);
@@ -71,7 +71,7 @@ fn routing_byte_refusal_does_not_consume_another_topics_capacity() {
     let mut registry = Registry::new(4, 20479);
     assert!(matches!(
         registry.topic(topic(1, 2, 7)),
-        Err(BrokerLinkError::Configuration)
+        Err(BrokerLinkError::Partitions { .. })
     ));
     assert_eq!((registry.used, registry.partitions), (0, 0));
     registry.topic(topic(2, 1, 7)).unwrap();
@@ -102,7 +102,7 @@ fn a_forgotten_topic_gives_back_its_room_and_its_groups() {
     let first = registry.topic(topic(1, 3, 7)).unwrap();
     assert!(matches!(
         registry.topic(topic(2, 2, 7)),
-        Err(BrokerLinkError::Configuration)
+        Err(BrokerLinkError::Partitions { .. })
     ));
     let forgotten = registry.forget(TopicId::from_bytes([1; 16])).unwrap();
     assert!(Arc::ptr_eq(&forgotten, &first));
