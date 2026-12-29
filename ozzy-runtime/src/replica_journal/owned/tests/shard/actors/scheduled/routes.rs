@@ -2,15 +2,22 @@ use super::*;
 use crate::{
     dispatch::{self, Budget, Budgets},
     frontend::{
-        Access, Dispatcher, DispatcherLimits, Kind, LinkIds, LinkSessions, Placement, ReplyLimits,
-        RoutingTable, Service, WatchLimits, WatchRegistry,
+        Access, Dispatcher, DispatcherLimits, Kind, LinkIds, LinkSessions, Placement, Port,
+        ReplyLimits, RoutingTable, Service, WatchLimits, WatchRegistry,
     },
     replica_actor::{PartitionActor, PartitionActors, PartitionStatus, RoutePublisher},
 };
 use ozzy_proto::{
     Envelope, EnvelopeLimits, GroupId, Opcode, RequestId, data::DataLimits, directory, handshake,
 };
-use std::num::NonZeroU64;
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::Wake,
+};
 
 mod recovered;
 
@@ -255,6 +262,27 @@ fn updates(output: &[Message]) -> Vec<directory::RouteState> {
         .collect()
 }
 
+/// Counts the turns that a poll asks for.
+#[derive(Default)]
+struct Turns(AtomicUsize);
+
+impl Wake for Turns {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Announce what changed in the partitions that `actors` visited.
+fn publish(
+    publisher: &mut RoutePublisher,
+    cx: &mut Context<'_>,
+    actors: &PartitionActors,
+    port: &mut Port,
+) {
+    publisher.observe(actors, actors.visited()).unwrap();
+    assert!(publisher.poll_progress(cx, port).is_pending());
+}
+
 fn scenario() {
     let (mut controller, io) = setup();
     let (mut shards, identities) = actor_sets(&mut controller, &io);
@@ -276,11 +304,7 @@ fn scenario() {
     // A second partition then waits for capacity without blocking elections.
     for _ in 0..4 {
         port.poll_progress(&mut cx, true).unwrap();
-        assert!(
-            publisher
-                .poll_progress(&mut cx, &shards[1], &mut port)
-                .is_pending()
-        );
+        publish(&mut publisher, &mut cx, &shards[1], &mut port);
     }
     // The leader dies with its broker: its actors and the jobs they had
     // waiting are gone.
@@ -294,11 +318,7 @@ fn scenario() {
         step(&mut shards, now, Some(0));
         settle(&mut controller, &[]);
         port.poll_progress(&mut cx, true).unwrap();
-        assert!(
-            publisher
-                .poll_progress(&mut cx, &shards[1], &mut port)
-                .is_pending()
-        );
+        publish(&mut publisher, &mut cx, &shards[1], &mut port);
         let route = shards[1]
             .route_state(identities[0].0, identities[0].1)
             .unwrap();
@@ -321,11 +341,7 @@ fn scenario() {
     );
     for _ in 0..100 {
         port.poll_progress(&mut cx, true).unwrap();
-        assert!(
-            publisher
-                .poll_progress(&mut cx, &shards[1], &mut port)
-                .is_pending()
-        );
+        publish(&mut publisher, &mut cx, &shards[1], &mut port);
         service.poll_command().unwrap();
         service.poll_watch().unwrap();
         service
@@ -360,14 +376,21 @@ fn scenario() {
             publisher.insert(&shards[1], route(1)).unwrap();
         }
         port.poll_progress(&mut cx, true).unwrap();
-        assert!(
-            publisher
-                .poll_progress(&mut cx, &shards[1], &mut port)
-                .is_pending()
-        );
+        publish(&mut publisher, &mut cx, &shards[1], &mut port);
         service.poll_command().unwrap();
     }
     assert!(publisher.insert(&shards[1], route(1)).is_err());
+    // With nothing left to announce, a poll asks for no further turn, however
+    // many partitions there are.
+    let turns = Arc::new(Turns::default());
+    let waker = Waker::from(turns.clone());
+    publish(
+        &mut publisher,
+        &mut Context::from_waker(&waker),
+        &shards[1],
+        &mut port,
+    );
+    assert_eq!(turns.0.load(Ordering::Relaxed), 0);
     for shard in shards {
         close(&mut controller, shard);
     }

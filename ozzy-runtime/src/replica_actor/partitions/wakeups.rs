@@ -11,6 +11,7 @@ use super::woken::{Ready, Visiting, Woken};
 use super::{PartitionActors, PartitionError};
 use crate::replica_actor::deadline::Earliest;
 use omq_tokio::{Message, TrySendError};
+use ozzy_proto::GroupId;
 use std::{
     collections::BTreeSet,
     sync::Arc,
@@ -254,6 +255,13 @@ impl PartitionActors {
         }
     }
 
+    /// Visit the partition of `group` at the next poll, if there is one.
+    pub fn wake(&self, group: GroupId) {
+        if let Some(&slot) = self.index.get(&group) {
+            self.touch(slot);
+        }
+    }
+
     /// Mark a partition that received work outside its own visit, and wake
     /// the shard to visit it unless a poll is already due.
     pub(super) fn touch(&self, slot: usize) {
@@ -386,6 +394,7 @@ impl PartitionActors {
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<Visit, PartitionError> {
+        self.visited.push(self.slots[slot].actor.group());
         let mut refused = false;
         let Mark { woken, waker, .. } = &self.wakeups.marks[slot];
         let (woken, waker) = (woken.clone(), waker.clone());

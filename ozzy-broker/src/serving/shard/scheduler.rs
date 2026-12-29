@@ -52,7 +52,6 @@ impl State {
         if let Some(leads) = &mut self.leads {
             leads.poll(cx, now, &self.actors, &mut binding.port)?;
         }
-        self.group_cursor = (self.group_cursor + 16) % self.partitions.len().max(1);
         Ok(())
     }
 
@@ -89,12 +88,6 @@ impl State {
             cx.waker().wake_by_ref();
         }
         Ok(())
-    }
-
-    fn group_indices(&self) -> impl Iterator<Item = usize> + use<> {
-        let count = self.partitions.len();
-        let first = self.group_cursor;
-        (0..count.min(16)).map(move |offset| (first + offset) % count)
     }
 
     pub(super) fn sync_group(
@@ -139,12 +132,14 @@ impl State {
         Ok(())
     }
 
+    /// Go on with the proposals that create the visited partitions or give
+    /// them another policy. The proposal's answer comes in a visit too.
     fn poll_bootstrap(&mut self, cx: &mut Context<'_>) -> Result<(), StartupError> {
-        for index in self.group_indices() {
-            let Some(partition) = self.partitions.get_mut(index) else {
+        for &group in self.actors.visited() {
+            let Some(partition) = self.partitions.of_mut(group) else {
                 continue;
             };
-            let (group, incarnation) = (partition.group, partition.incarnation);
+            let incarnation = partition.incarnation;
             let Some(bootstrap) = partition.bootstrap.as_mut().filter(|held| held.wanted()) else {
                 continue;
             };

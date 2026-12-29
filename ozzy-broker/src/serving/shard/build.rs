@@ -63,7 +63,6 @@ pub(super) async fn build(
         routes,
         leads: None,
         outbound: outbound(&config),
-        group_cursor: 0,
         admin: admin_lane(&config, shard.plan.id)?,
         grants: config.reader_grants.shard(shard.plan.id),
         shard: shard.plan.id,

@@ -48,6 +48,8 @@ pub struct PartitionActors {
     stopped: bool,
     wakeups: Box<Wakeups>,
     turns: u64,
+    /// Partitions the last poll visited.
+    visited: Vec<GroupId>,
     beats: Option<resting::ShardBeats>,
     /// Shared by the copies that need a checkpoint.
     checkpoint_turns: Turns,
@@ -125,6 +127,7 @@ impl PartitionActors {
             now: Duration::ZERO,
             stopped: false,
             turns: 0,
+            visited: Vec::new(),
             beats: None,
             checkpoint_turns,
         })
@@ -133,6 +136,13 @@ impl PartitionActors {
     /// Partition visits since creation. A scheduling diagnostic.
     pub fn turns(&self) -> u64 {
         self.turns
+    }
+
+    /// The partitions the last [`Self::poll_progress`] visited. What a
+    /// partition shows to others, such as its leader, changed at most for
+    /// these: input and calls that change it also have it visited.
+    pub fn visited(&self) -> &[GroupId] {
+        &self.visited
     }
 
     /// Number of configured partition actors.
@@ -239,6 +249,7 @@ impl PartitionActors {
         if let Err(error) = self.observe(now) {
             return Poll::Ready(Err(error));
         }
+        self.visited.clear();
         self.beat_round(now);
         match self.poll_woken(cx, now, &mut try_send) {
             Ok(()) => Poll::Pending,

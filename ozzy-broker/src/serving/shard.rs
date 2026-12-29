@@ -83,7 +83,6 @@ struct State {
     /// Installed with the services, once the frontend binding exists.
     leads: Option<Leads>,
     outbound: Outbound,
-    group_cursor: usize,
     config: Arc<Config>,
     /// Partition status queries from the admin owner, when one runs.
     admin: Option<crate::admin::ShardLane>,

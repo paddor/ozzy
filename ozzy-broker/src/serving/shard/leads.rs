@@ -13,7 +13,7 @@ use std::{task::Context, time::Duration};
 
 /// How long leaders may move before the log says so.
 const SETTLE: Duration = Duration::from_secs(2);
-/// Partitions one turn looks at.
+/// Routes one turn publishes.
 const TURN: usize = 16;
 
 pub(super) struct Leads {
@@ -50,7 +50,8 @@ impl Leads {
         self.routes.remove(group);
     }
 
-    /// Publish and log what changed.
+    /// Publish and log what changed in the partitions that `actors` just
+    /// visited.
     pub(super) fn poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -58,9 +59,12 @@ impl Leads {
         actors: &PartitionActors,
         port: &mut Port,
     ) -> Result<(), StartupError> {
+        self.routes
+            .observe(actors, actors.visited())
+            .map_err(super::failure)?;
         let _ = self
             .routes
-            .poll_progress(cx, actors, port)
+            .poll_progress(cx, port)
             .map_err(super::failure)?;
         if self.routes.leaders_moved() && now >= *self.due.get_or_insert(now.saturating_add(SETTLE))
         {
