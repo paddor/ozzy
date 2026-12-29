@@ -316,10 +316,7 @@ impl Client {
             let mut state = (u64::from(wave) << 32) | (u64::from(record) + 1);
             let mut body = [0; 1024];
             for block in body.as_chunks_mut::<8>().0 {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                block.copy_from_slice(&state.to_be_bytes());
+                block.copy_from_slice(&crate::random::next(&mut state).to_be_bytes());
             }
             let body = Bytes::copy_from_slice(&body);
             pending.push(self.admit(0, id, vec![body]).await);

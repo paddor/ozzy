@@ -426,16 +426,8 @@ async fn a_topic_whose_records_wait_for_room_can_be_deleted() {
             let writer = SharedTopicWriter::open(&links, "full", config, retry).await;
             let mut writer = writer.unwrap();
             // Bytes that do not compress.
-            let mut state = 1_u64;
-            let mut body = || {
-                let word = || {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    state.to_le_bytes()
-                };
-                Bytes::from_iter(std::iter::repeat_with(word).take(100).flatten())
-            };
+            let mut random = ozzy_sim::random::words(1);
+            let mut body = || random.by_ref().take(800).collect::<Bytes>();
             let mut sent = 0_u64;
             let filling = async {
                 loop {

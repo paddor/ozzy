@@ -561,19 +561,11 @@ async fn write_sizes(links: &BrokerLinks, sizes: impl Iterator<Item = usize>) {
     let config = SharedTopicWriterConfig::new(LARGE);
     let writer = SharedTopicWriter::open(links, "orders", config, RetryPolicy::default());
     let mut writer = writer.await.unwrap();
-    let mut state = 1_u64;
+    let mut random = ozzy_sim::random::words(1);
     let mut pending = Vec::new();
     for size in sizes {
         // Bytes that do not compress.
-        let body: Vec<u8> = std::iter::repeat_with(|| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state.to_le_bytes()
-        })
-        .take(size / 8)
-        .flatten()
-        .collect();
+        let body: Vec<u8> = random.by_ref().take(size / 8 * 8).collect();
         let id = MessageId::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let sent = writer.send(RecordInput::single(id, body.into()), Some(b"one"));
         pending.push(sent.await.unwrap());

@@ -82,6 +82,29 @@ pub struct Cluster {
     pub faults: usize,
 }
 
+/// The recovery `intent` chooses for the partitions of `checked`'s broker, by
+/// their directories.
+fn selections(
+    checked: &CheckedConfig,
+    intent: impl Fn(&std::path::Path) -> Option<RecoveryIntent>,
+) -> Vec<RecoverySelection> {
+    (checked.plan.partitions.iter())
+        .filter_map(|partition| {
+            Some(RecoverySelection {
+                topic: partition.topic.clone(),
+                partition: partition.partition,
+                intent: intent(&partition.directory)?,
+            })
+        })
+        .collect()
+}
+
+/// Whether a stop interrupted the recovery of the partition in `directory`.
+fn interrupted(image: &Image, directory: &std::path::Path) -> bool {
+    let configuration = image.bytes(&directory.join("CONFIGURATION"), false);
+    configuration.is_ok_and(|bytes| bytes.starts_with(b"OZYRECOV"))
+}
+
 impl Cluster {
     /// Start a bounded four-partition cluster with rolling retention.
     pub async fn new(mode: DeploymentMode) -> Self {
@@ -301,9 +324,7 @@ impl Cluster {
         &mut self,
         index: usize,
     ) -> Result<(), ozzy_broker::StartupError> {
-        self.controls[index].crash(true);
-        let _ = self.brokers.remove(index).shutdown().await;
-        let image = self.retire(index).await;
+        let image = self.kill(index, Some(true)).await;
         self.start_on_full_device(index, image, (0, true), &[])
             .await
     }
@@ -332,29 +353,16 @@ impl Cluster {
     /// What recovers every configured partition of broker `index` that
     /// `image` holds.
     fn recovering(&self, index: usize, image: &Image) -> Vec<RecoverySelection> {
-        let (checked, _) = &self.configs[index];
         if self.mode == DeploymentMode::Single {
-            vec![]
-        } else {
-            checked
-                .plan
-                .partitions
-                .iter()
-                .map(|partition| RecoverySelection {
-                    topic: partition.topic.clone(),
-                    partition: partition.partition,
-                    intent: if image
-                        .bytes(&partition.directory.join("CONFIGURATION"), false)
-                        .unwrap()
-                        .starts_with(b"OZYRECOV")
-                    {
-                        RecoveryIntent::ResumeFull
-                    } else {
-                        RecoveryIntent::Quarantine
-                    },
-                })
-                .collect()
+            return vec![];
         }
+        selections(&self.configs[index].0, |directory| {
+            Some(if interrupted(image, directory) {
+                RecoveryIntent::ResumeFull
+            } else {
+                RecoveryIntent::Quarantine
+            })
+        })
     }
 
     /// Restore an orderly stopped image through ordinary production startup.
@@ -441,12 +449,20 @@ impl Cluster {
     /// Cut one live memory device, discard unobserved physical work, and restore
     /// its explicit crash image through the production recovery selection.
     pub async fn crash(&mut self, index: usize, power_loss: bool) {
-        self.controls[index].crash(power_loss);
+        let image = self.kill(index, Some(power_loss)).await;
+        self.restore(index, image).await;
+    }
+
+    /// Stop broker `index` whatever it says, after cutting its device with
+    /// `Some`: with `true` as a power loss does.
+    async fn kill(&mut self, index: usize, power_loss: Option<bool>) -> Image {
+        if let Some(power_loss) = power_loss {
+            self.controls[index].crash(power_loss);
+        }
         // Device loss can first be observed during journal shutdown. It must
         // not prevent socket and worker cleanup or reactivate an old source.
         let _ = self.brokers.remove(index).shutdown().await;
-        let image = self.retire(index).await;
-        self.restore(index, image).await;
+        self.retire(index).await
     }
 
     /// Take the device control and image of a broker that shut down, and
@@ -511,14 +527,8 @@ impl Cluster {
     /// nonvoting copy.
     pub async fn replace(&mut self, index: usize) {
         let image = self.stop_fresh(index).await;
-        let checked = &self.configs[index].0;
-        let selections: Vec<_> = (checked.plan.partitions.iter())
-            .map(|partition| RecoverySelection {
-                topic: partition.topic.clone(),
-                partition: partition.partition,
-                intent: RecoveryIntent::Quarantine,
-            })
-            .collect();
+        let quarantined = |_: &std::path::Path| Some(RecoveryIntent::Quarantine);
+        let selections = selections(&self.configs[index].0, quarantined);
         let context = self.contexts[index].clone().replacing();
         self.install_on(index, self.memory(image), &selections, context)
             .await;

@@ -1,7 +1,7 @@
 //! Growing a single broker into the first of three.
 
-use super::super::{Memory, expand_image, expansion, provision_sized, start_image_selected};
-use super::{Cluster, fresh_context};
+use super::super::{expand_image, expansion, provision_sized};
+use super::{Cluster, fresh_context, interrupted, selections};
 use ozzy_broker::{CheckedConfig, RecoveryIntent, RecoverySelection};
 use ozzy_config::{BrokerIdentity, DeploymentMode};
 use ozzy_io::simulation::Image;
@@ -34,9 +34,7 @@ impl Cluster {
     /// Cut broker `index`'s device as `crash` does, then start it as `serve`
     /// does, selecting no recovery: the source restarts so.
     pub async fn crash_serve(&mut self, index: usize, power_loss: bool) {
-        self.controls[index].crash(power_loss);
-        let _ = self.brokers.remove(index).shutdown().await;
-        let image = self.retire(index).await;
+        let image = self.kill(index, Some(power_loss)).await;
         self.restore_clean(index, image).await;
     }
 
@@ -44,11 +42,7 @@ impl Cluster {
     /// start it again as `serve` would: a partition whose recovery a stop
     /// interrupted resumes it, one that finished opens as usual.
     pub async fn restart_newcomer(&mut self, index: usize, power_loss: bool) {
-        if power_loss {
-            self.controls[index].crash(true);
-        }
-        let _ = self.brokers.remove(index).shutdown().await;
-        let image = self.retire(index).await;
+        let image = self.kill(index, power_loss.then_some(true)).await;
         let selections = unfinished(&self.configs[index].0, &image);
         self.install(index, image, &selections).await;
     }
@@ -58,11 +52,7 @@ impl Cluster {
     pub async fn restart_newcomers(&mut self, power_loss: bool) {
         let mut images = Vec::new();
         for index in [2, 1] {
-            if power_loss {
-                self.controls[index].crash(true);
-            }
-            let _ = self.brokers.remove(index).shutdown().await;
-            images.push((index, self.retire(index).await));
+            images.push((index, self.kill(index, power_loss.then_some(true)).await));
         }
         for (index, image) in images.into_iter().rev() {
             let selections = unfinished(&self.configs[index].0, &image);
@@ -119,58 +109,20 @@ impl Cluster {
             self.isolate(0, true);
         }
         self.stopped.clear();
-        let memory = |image| Memory {
-            image,
-            limits: self.memory_limits,
-            reverse: true,
-            free_space: None,
-            alone: false,
-            hold_removals: false,
-        };
-        let (checked, local) = self.configs[0].clone();
-        let source =
-            start_image_selected(self.contexts[0].clone(), checked, local, &[], memory(image));
-        let (broker, control, task) = source.await;
-        self.brokers.push(broker);
-        self.controls.push(control);
-        self.images.push(task);
+        self.install(0, image, &[]).await;
         for index in 1..self.configs.len() {
-            let (checked, local) = self.configs[index].clone();
-            let image = Box::pin(provision_sized(&checked, &local, true, self.memory_limits)).await;
-            let selections = quarantined(&checked);
-            let context = self.contexts[index].clone();
-            let (broker, control, task) =
-                start_image_selected(context, checked, local, &selections, memory(image)).await;
-            self.brokers.push(broker);
-            self.controls.push(control);
-            self.images.push(task);
+            let (checked, local) = &self.configs[index];
+            let image = Box::pin(provision_sized(checked, local, true, self.memory_limits)).await;
+            // Each fresh store is quarantined.
+            let selections = selections(checked, |_| Some(RecoveryIntent::Quarantine));
+            self.install(index, image, &selections).await;
         }
     }
 }
 
 /// The partitions of `checked`'s broker whose recovery a stop interrupted.
 fn unfinished(checked: &CheckedConfig, image: &Image) -> Vec<RecoverySelection> {
-    (checked.plan.partitions.iter())
-        .filter(|partition| {
-            image
-                .bytes(&partition.directory.join("CONFIGURATION"), false)
-                .is_ok_and(|bytes| bytes.starts_with(b"OZYRECOV"))
-        })
-        .map(|partition| RecoverySelection {
-            topic: partition.topic.clone(),
-            partition: partition.partition,
-            intent: RecoveryIntent::Resume,
-        })
-        .collect()
-}
-
-/// Every partition of `checked`'s broker, its fresh store quarantined.
-fn quarantined(checked: &CheckedConfig) -> Vec<RecoverySelection> {
-    (checked.plan.partitions.iter())
-        .map(|partition| RecoverySelection {
-            topic: partition.topic.clone(),
-            partition: partition.partition,
-            intent: RecoveryIntent::Quarantine,
-        })
-        .collect()
+    selections(checked, |directory| {
+        interrupted(image, directory).then_some(RecoveryIntent::Resume)
+    })
 }
