@@ -4,6 +4,7 @@ use super::retention::{QueueSlot, Retention};
 use super::{InstallError, PortError, ReplyError, RouteError, RouteState, ServiceError};
 use crate::dispatch::Class;
 use crate::frontend::PublicationError;
+use crate::memory::hold;
 use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
 use ozzy_proto::layout::Fixed;
@@ -62,16 +63,6 @@ pub(super) struct Incoming {
     pub(super) action: Action,
 }
 
-struct Header {
-    bytes: [u8; HEADER_BYTES],
-    _slot: QueueSlot,
-}
-impl AsRef<[u8]> for Header {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
 /// Command content. Borrowed parts stay with the caller until queueing succeeds.
 #[derive(Debug)]
 pub(super) enum Body<'a> {
@@ -123,13 +114,7 @@ pub(super) fn command(
         }
         Body::Route(message) | Body::Install(message) | Body::Withdraw(message) => message,
     };
-    let header = Payload::from_bytes_with_retained_size(
-        Bytes::from_owner(Header {
-            bytes: header,
-            _slot: slot,
-        }),
-        super::COMMAND_BYTES,
-    );
+    let header = Payload::from_bytes_with_retained_size(hold(header, slot), super::COMMAND_BYTES);
     Message::multipart_payloads(
         std::iter::once(header).chain(std::iter::from_fn(|| body.pop_front_payload())),
     )

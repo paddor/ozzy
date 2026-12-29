@@ -1,3 +1,4 @@
+use crate::memory::hold;
 use crate::transport::Frames;
 use std::{rc::Rc, sync::Arc, time::Duration};
 
@@ -478,24 +479,8 @@ pub(super) fn packet(
     Ok(packet)
 }
 
-struct Tracked {
-    bytes: Bytes,
-    _lease: Arc<Lease>,
-}
-
-impl AsRef<[u8]> for Tracked {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
 pub(super) fn track(message: &Message, lease: &Arc<Lease>, compact: bool) -> Message {
-    let tracked = |bytes| {
-        Bytes::from_owner(Tracked {
-            bytes,
-            _lease: lease.clone(),
-        })
-    };
+    let tracked = |bytes: Bytes| hold(bytes, lease.clone());
     // The routing, header and metadata frames; the payload frame is dropped.
     let payload = std::iter::once(Bytes::new());
     if compact {

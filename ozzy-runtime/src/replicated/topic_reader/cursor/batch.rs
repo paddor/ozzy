@@ -1,6 +1,7 @@
 //! Encoded and decoded record aliases retain the same bounded input reservation.
 
 use super::Decoder;
+use crate::memory::hold;
 use bytes::Bytes;
 use ozzy_proto::{
     append::PayloadEncoding,
@@ -25,7 +26,7 @@ impl FrameRecords {
         let records = if encoding == PayloadEncoding::Raw {
             records
         } else {
-            records.with_payload_owner(|bytes| retained(bytes, owner.clone()))
+            records.with_payload_owner(|bytes| hold(bytes, owner.clone()))
         };
         Self { records, owner }
     }
@@ -61,28 +62,10 @@ impl Batch {
         }
         let mut record = decoder.decode(record, limits)?;
         for bytes in &mut record.payload {
-            *bytes = retained(std::mem::take(bytes), self.owner.clone());
+            // The header frame holds the reservation of the whole message.
+            *bytes = hold(std::mem::take(bytes), self.owner.clone());
         }
         Ok(Some(record))
-    }
-}
-
-/// `bytes` that also keep the header frame, and with it the reservation.
-fn retained(bytes: Bytes, owner: Bytes) -> Bytes {
-    Bytes::from_owner(RecordFrame {
-        bytes,
-        _owner: owner,
-    })
-}
-
-struct RecordFrame {
-    bytes: Bytes,
-    _owner: Bytes,
-}
-
-impl AsRef<[u8]> for RecordFrame {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
     }
 }
 

@@ -5,6 +5,7 @@ use std::{cell::RefCell, sync::Arc};
 use bytes::Bytes;
 use futures::task::AtomicWaker;
 
+use crate::memory::hold;
 use crate::returning::{Lent, LentSlot};
 
 /// The connection never allocates a replacement while transport holds its body.
@@ -52,10 +53,7 @@ impl Lease {
     /// independently bounded immutable source allocation.
     pub(crate) fn freeze_shared(mut self, bytes: Bytes) -> Bytes {
         self.transmitted = true;
-        Bytes::from_owner(Shared {
-            bytes,
-            _lease: self,
-        })
+        hold(bytes, self)
     }
 
     pub(crate) fn freeze(mut self) -> Bytes {
@@ -63,17 +61,6 @@ impl Lease {
         // Bytes slice. No payload copy and no mutation while transport uses it.
         self.transmitted = true;
         Bytes::from_owner(self)
-    }
-}
-
-struct Shared {
-    bytes: Bytes,
-    _lease: Lease,
-}
-
-impl AsRef<[u8]> for Shared {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
     }
 }
 

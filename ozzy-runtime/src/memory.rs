@@ -4,10 +4,12 @@
 //! initialize there. Immutable references may cross threads; final release uses
 //! a bounded return queue. OMQ-owned receive buffers have separate allocation.
 
+mod held;
 mod owner;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use held::hold;
 pub(crate) use owner::{Allocator, Arena, Capacity, Charge, Kept};
 pub use owner::{Buffer, Owner};
 

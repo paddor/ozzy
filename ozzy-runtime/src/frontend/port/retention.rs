@@ -3,10 +3,10 @@
 use super::PortError;
 use crate::{
     dispatch::{self, Budget},
+    memory::hold,
     returning::{ReturnLane, ReturnSlot, Returning},
     signal::{CloseSignal, StateSignal},
 };
-use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
 use std::sync::Arc;
 
@@ -113,23 +113,11 @@ impl Retention {
     }
 }
 
-struct TrackedBytes {
-    bytes: Bytes,
-    _retention: Retention,
-}
-impl AsRef<[u8]> for TrackedBytes {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
 impl Retention {
     pub(super) fn message(&self, mut message: Message) -> Message {
         let parts = std::iter::from_fn(|| message.pop_front_payload()).map(|payload| {
             let retained = payload.retained_size().unwrap_or(self.bytes());
-            let bytes = Bytes::from_owner(TrackedBytes {
-                bytes: payload.as_bytes(),
-                _retention: self.clone(),
-            });
+            let bytes = hold(payload.as_bytes(), self.clone());
             Payload::from_bytes_with_retained_size(
                 bytes,
                 retained.max(payload.len()).saturating_add(256),
