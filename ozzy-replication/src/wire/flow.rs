@@ -5,7 +5,7 @@ use ozzy_proto::{LinkSessionId, NodeId, RequestId};
 
 use super::{
     COMMON_BYTES, ControlEncoding, Incoming, PrepareBatch, ReadFields, WireError, WireLimits,
-    WriteFields, Writer, validate_prefix, validate_scope,
+    WriteFields, open, validate_prefix, validate_scope,
 };
 use crate::OpNumber;
 use crate::flow::{Channel, ReceiveEpoch, Report};
@@ -90,19 +90,15 @@ pub fn encode_flow_probe(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     validate_probe(probe)?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::ReplicaOpen,
         response: false,
         request_id: Some(probe.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(PROBE_BYTES, 0, limits.envelope)?;
-    if output.len() < PROBE_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, PROBE_BYTES)?;
-    writer.scope(probe.scope, sender)?;
+    };
+    let frames = (PROBE_BYTES, 0);
+    let (header, mut writer) = open(envelope, frames, probe.scope, output, limits.envelope)?;
     writer.prefix(probe.tail)?;
     Ok(ControlEncoding {
         header,
@@ -120,20 +116,16 @@ pub fn encode_flow_state(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     state.validate()?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::ReplicaState,
         response: state.request_id.is_some(),
         request_id: state.request_id,
         sender,
         session: Some(session),
-    }
-    .encode_header(STATE_BYTES, 0, limits.envelope)?;
-    if output.len() < STATE_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(output, STATE_BYTES)?;
+    };
     let report = state.report;
-    writer.scope(report.channel.scope, sender)?;
+    let (frames, scope) = ((STATE_BYTES, 0), report.channel.scope);
+    let (header, mut writer) = open(envelope, frames, scope, output, limits.envelope)?;
     writer.bytes(&report.channel.epoch.get().to_be_bytes())?;
     writer.u64(report.revision)?;
     writer.prefix(report.base)?;

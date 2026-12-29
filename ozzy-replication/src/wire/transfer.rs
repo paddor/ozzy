@@ -8,8 +8,8 @@ use super::prepare::{
 };
 use super::{
     COMMON_BYTES, ControlEncoding, EncodeContext, Encoded, Incoming, Operation, Operations,
-    PeerBinding, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer, validate_prefix,
-    validate_scope,
+    PeerBinding, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer, open,
+    validate_prefix, validate_scope,
 };
 use crate::{JournalGeneration, LogSource, Prefix, Scope};
 
@@ -171,19 +171,18 @@ pub fn encode_ops(
     )?;
     let tail = operations.last().ok_or(WireError::Limit)?;
     validate_tail(request.source, tail.prefix())?;
-    let header = Envelope {
+    if payload.len() < payload_bytes {
+        return Err(WireError::Capacity);
+    }
+    let envelope = Envelope {
         opcode: Opcode::Ops,
         response: true,
         request_id: Some(request.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(metadata_bytes, payload_bytes, limits.envelope)?;
-    if metadata.len() < metadata_bytes || payload.len() < payload_bytes {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(metadata, metadata_bytes)?;
-    writer.scope(request.scope, sender)?;
+    };
+    let frames = (metadata_bytes, payload_bytes);
+    let (header, mut writer) = open(envelope, frames, request.scope, metadata, limits.envelope)?;
     write_source(&mut writer, request.source)?;
     writer.prefix(request.predecessor)?;
     write_batch(&mut writer, Some(payload), operations)?;
@@ -244,19 +243,15 @@ pub fn encode_fetch(
     limits: WireLimits,
 ) -> Result<ControlEncoding, WireError> {
     request.validate()?;
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: Opcode::FetchOps,
         response: false,
         request_id: Some(request.request_id),
         sender,
         session: Some(session),
-    }
-    .encode_header(FETCH_BYTES, 0, limits.envelope)?;
-    if metadata.len() < FETCH_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut writer = Writer::with_len(metadata, FETCH_BYTES)?;
-    writer.scope(request.scope, sender)?;
+    };
+    let frames = (FETCH_BYTES, 0);
+    let (header, mut writer) = open(envelope, frames, request.scope, metadata, limits.envelope)?;
     write_source(&mut writer, request.source)?;
     writer.prefix(request.predecessor)?;
     writer.bytes(&request.max_operations.to_be_bytes())?;

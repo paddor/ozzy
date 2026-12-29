@@ -290,6 +290,25 @@ pub struct ControlEncoding {
     pub metadata_bytes: usize,
 }
 
+/// Seal the envelope of a message with frames of `metadata_bytes` and
+/// `payload_bytes`, and write the scope its metadata starts with. A message
+/// that does not fit leaves `output` unchanged.
+fn open(
+    envelope: Envelope,
+    (metadata_bytes, payload_bytes): (usize, usize),
+    scope: Scope,
+    output: &mut [u8],
+    limits: EnvelopeLimits,
+) -> Result<([u8; ozzy_proto::ENVELOPE_BYTES], Writer<'_>), WireError> {
+    let header = envelope.encode_header(metadata_bytes, payload_bytes, limits)?;
+    if output.len() < metadata_bytes {
+        return Err(WireError::Capacity);
+    }
+    let mut writer = Writer::with_len(output, metadata_bytes)?;
+    writer.scope(scope, envelope.sender)?;
+    Ok((header, writer))
+}
+
 /// Encode control metadata into caller-owned storage without allocating.
 ///
 /// Invalid fields or insufficient capacity leave the output unchanged. Callers
@@ -303,19 +322,15 @@ pub fn encode_control(
     let scope = message.scope();
     validate_scope(scope)?;
     let metadata_bytes = control_bytes(message)?;
-    if output.len() < metadata_bytes {
-        return Err(WireError::Capacity);
-    }
-    let header = Envelope {
+    let envelope = Envelope {
         opcode: message.opcode(),
         response: false,
         request_id: None,
         sender,
         session: Some(session),
-    }
-    .encode_header(metadata_bytes, 0, EnvelopeLimits::default())?;
-    let mut writer = Writer::with_len(output, metadata_bytes)?;
-    writer.scope(scope, sender)?;
+    };
+    let limits = EnvelopeLimits::default();
+    let (header, mut writer) = open(envelope, (metadata_bytes, 0), scope, output, limits)?;
     match message {
         Control::PrepareOk { ack } | Control::RestOk { ack, .. } => writer.prefix(ack.durable)?,
         Control::Commit(commit) | Control::Rest { commit, .. } => {
