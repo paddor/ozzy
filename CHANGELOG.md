@@ -264,6 +264,9 @@
   was elected to lead hands over to the one whose history it needs, and then
   does the same. `ozzy-tui` shows a copy that catches up. One that has to
   wait is a problem, there and in `ozzy-admin status`.
+- A broker with long logs starts in less than half the time. It built the index of
+  each finished segment again, unpacked every batch to restore its state, and
+  read ahead less than a fast disk needs.
 
 ### Fixed
 

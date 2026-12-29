@@ -78,7 +78,7 @@ impl Journal {
     }
 
     /// Index sources of every sealed segment, oldest first.
-    fn sealed_sources(&self) -> Result<Vec<crate::IndexSource>, DirectoryError> {
+    pub(super) fn sealed_sources(&self) -> Result<Vec<crate::IndexSource>, DirectoryError> {
         self.manifest
             .segments
             .windows(2)
@@ -193,7 +193,11 @@ async fn index_missing(
             }
         }
         validated.forget(id);
-        journal.build_sealed_index(id, limits).await?;
+        // Opening just validated the segment, so an intact index can stay.
+        let opened = journal.run.indexes.take_opened(source);
+        if !opened || !journal.index_builder().holds(source, limits).await {
+            journal.build_sealed_index(id, limits).await?;
+        }
         validated.record(source);
     }
     Ok(())

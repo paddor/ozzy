@@ -1,6 +1,7 @@
 use super::*;
 mod cooperation;
 mod dense;
+mod reopened;
 use crate::{
     IndexBuildError, IndexBuildLimits, IndexLimits, IndexSource, IndexedReadError, SegmentIndex,
     reader::asynchronous::ExtentReader, scan_segment, segment_index_name,

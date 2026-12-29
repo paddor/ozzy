@@ -11,11 +11,27 @@ use std::task::{Poll, Waker};
 #[derive(Debug, Default)]
 pub(super) struct Cache {
     pub(super) validated: std::rc::Rc<ValidatedIndexes>,
+    /// The sealed segments that opening validated and whose index nobody asked
+    /// for since.
+    opened: BTreeMap<u64, IndexSource>,
     /// Validated active-segment prefix reused by the next built snapshot.
     active_prefix: Option<Box<crate::active_index::ActivePrefix>>,
 }
 
 impl Cache {
+    /// Opening validated the segments of `sources`, each up to its end.
+    pub(super) fn opened(&mut self, sources: Vec<IndexSource>) {
+        self.opened = (sources.into_iter())
+            .map(|source| (source.segment_id, source))
+            .collect();
+    }
+
+    /// Whether opening validated the segment of exactly `source`. It answers
+    /// once.
+    pub(super) fn take_opened(&mut self, source: IndexSource) -> bool {
+        self.opened.remove(&source.segment_id) == Some(source)
+    }
+
     /// Take the saved active-segment prefix for one snapshot build.
     pub(super) fn take_prefix(&mut self) -> Option<crate::active_index::ActivePrefix> {
         self.active_prefix.take().map(|prefix| *prefix)

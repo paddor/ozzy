@@ -192,6 +192,12 @@ impl Builder {
             .await?)
     }
 
+    /// Whether an intact index of `source` is there, whose segment the caller
+    /// validated. A build finds out again what is wrong with a file.
+    pub(crate) async fn holds(&self, source: IndexSource, limits: IndexBuildLimits) -> bool {
+        matches!(self.reuse_existing(source, limits).await, Ok(Some(_)))
+    }
+
     fn index_path(&self, source: IndexSource) -> PathBuf {
         self.root.join("indexes").join(segment_index_name(source))
     }
