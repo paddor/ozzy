@@ -172,7 +172,6 @@ pub(super) enum PendingIo {
     ),
     Retention(JournalCompletion<crate::replica_journal::RetentionTurn>),
     IdentityRetention(JournalCompletion<crate::replica_journal::IdentityRetention>),
-    StorageValidation(JournalCompletion<crate::replica_journal::ValidatedStorage>),
     RecoveryCheckpoint(
         JournalCompletion<crate::replica_journal::RecoveryCheckpointRead>,
         NodeId,
@@ -209,7 +208,6 @@ pub(super) enum Completed {
     ),
     Retention(crate::replica_journal::RetentionTurn),
     IdentityRetention(crate::replica_journal::IdentityRetention),
-    StorageValidation(crate::replica_journal::ValidatedStorage),
     /// No chunk when there was no memory for one.
     RecoveryCheckpoint(
         Option<crate::replica_journal::RecoveryCheckpointRead>,
@@ -254,7 +252,6 @@ impl PendingIo {
             }
             Self::Retention(future) => Completed::Retention(future.await?),
             Self::IdentityRetention(future) => Completed::IdentityRetention(future.await?),
-            Self::StorageValidation(future) => Completed::StorageValidation(future.await?),
             Self::RecoveryCheckpoint(future, to) => {
                 let chunk = match future.await {
                     Err(JournalError::AppendCapacity) => None,

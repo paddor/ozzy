@@ -295,6 +295,7 @@ impl Findings {
             if (cluster.member(*id)).is_some_and(|member| member.link != Link::Up) {
                 continue;
             }
+            self.damaged(name, *id, cluster.single(), rows);
             self.waiting(name, *id, rows);
             let late = |row: &&PartitionRow<'_>| lags(row, *id) && waits(row, *id).is_none();
             let late: Vec<_> = rows.iter().filter(late).collect();
@@ -312,6 +313,27 @@ impl Findings {
             let place = (Severity::Warning, Screen::Partitions);
             self.add(place, named(&full), what, hint);
         }
+    }
+
+    /// Copies of the broker `name` that are not what was written.
+    fn damaged(&mut self, name: &str, id: NodeId, single: bool, rows: &[PartitionRow<'_>]) {
+        let damaged = |row: &&PartitionRow<'_>| {
+            let mut replicas = row.replicas.iter();
+            replicas.any(|it| it.broker() == Some(id) && it.damaged_segments() > 0)
+        };
+        let damaged: Vec<_> = rows.iter().filter(damaged).collect();
+        if damaged.is_empty() {
+            return;
+        }
+        let (severity, hint) = if single {
+            let hint = "read their records out before this broker stops: it will not start again";
+            (Severity::Critical, hint)
+        } else {
+            let hint = "restart that broker with recover --quarantine; GETTING_STARTED.md says how";
+            (Severity::Warning, hint)
+        };
+        let what = format!("{name} has damaged segments");
+        self.add((severity, Screen::Logs), named(&damaged), what, hint);
     }
 
     /// Copies of the broker `name` that cannot catch up by themselves.

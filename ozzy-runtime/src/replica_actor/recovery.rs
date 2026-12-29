@@ -284,7 +284,6 @@ impl RecoveryActor {
 
     fn publish(&self, running: bool) {
         let next = ActorStatus {
-            maintenance: super::MaintenanceStatus::default(),
             scope: self.scope,
             normal: None,
             disk_pending: self.pending.is_some(),

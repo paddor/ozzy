@@ -394,6 +394,12 @@ impl Controller {
         self.image.persist_range(path, range, self.config.image)
     }
 
+    /// Change the byte at `offset` as a failing device would: no operation
+    /// wrote it, and none says so.
+    pub fn damage(&mut self, path: &Path, offset: usize) -> io::Result<()> {
+        self.image.damage(path, offset)
+    }
+
     /// Independently persist the current file length, including truncation.
     pub fn persist_length(&mut self, path: &Path) -> io::Result<()> {
         self.image.check_length(path, self.config.image)?;
@@ -566,7 +572,10 @@ impl Backend for Client {
 impl Effect {
     fn validate(self, operation: &Operation) -> io::Result<()> {
         match (self, operation.unprotected()) {
-            (Self::Short(_), Operation::Read { .. } | Operation::Write { .. })
+            (
+                Self::Short(_),
+                Operation::Read { .. } | Operation::ReadStored { .. } | Operation::Write { .. },
+            )
             | (Self::WriteThenError { .. }, Operation::Write { .. })
             | (Self::SkipBarrier, Operation::Sync { .. } | Operation::Write { .. })
             | (Self::Normal | Self::FailBefore(_) | Self::FailAfter(_), _) => Ok(()),

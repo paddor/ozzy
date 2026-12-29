@@ -196,6 +196,7 @@ curl http://127.0.0.1:9464/metrics
 | `ozzy_device_bytes`, `ozzy_device_free_bytes` | `broker`, `device` | Size of a storage device, and what is left for the broker |
 | `ozzy_partition_leader`, `ozzy_partition_behind_operations` | `broker`, `topic`, `partition` | 1 for the broker that leads, and how far each copy is behind |
 | `ozzy_partition_serves`, `ozzy_partition_first_offset`, `ozzy_partition_next_offset`, `ozzy_partition_bytes` | `topic`, `partition` | Whether clients are served, which records there are, and what one copy takes |
+| `ozzy_partition_damaged_segments` | `broker`, `topic`, `partition` | Segments of a copy that a storage check found damaged |
 | `ozzy_group_members` | `topic`, `group` | Members of a consumer group |
 | `ozzy_group_lag_records`, `ozzy_group_missed_records` | `topic`, `group`, `partition` | Records the group has not processed yet, and those that retention removed before |
 | `ozzy_events_total`, `ozzy_level` | `broker`, `event` | Every counter and level of the Counters screen |

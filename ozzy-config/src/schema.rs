@@ -481,6 +481,8 @@ pub struct Device {
     #[serde(default)]
     /// Controller-wide execution and retention bounds.
     pub workers: StorageWorkers,
+    /// Read what is stored here again from time to time. Unset: never.
+    pub check: Option<StorageCheck>,
 }
 
 impl Device {
@@ -490,6 +492,27 @@ impl Device {
             root: root.into(),
             controller: controller.into(),
             workers: StorageWorkers::default(),
+            check: None,
+        }
+    }
+}
+
+/// Read the sealed segments on a device again from time to time and compare
+/// them with their checksums, to find damage while other copies can repair it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageCheck {
+    /// Seconds from the start of one pass to the next.
+    pub interval_secs: u64,
+    /// Bytes read per second at most, over all partitions on the device.
+    pub bytes_per_second: u64,
+}
+
+impl Default for StorageCheck {
+    fn default() -> Self {
+        Self {
+            interval_secs: 7 * 24 * 60 * 60,
+            bytes_per_second: 16 * 1024 * 1024,
         }
     }
 }

@@ -25,6 +25,7 @@ mod endpoints;
 mod expansion;
 mod network_limits;
 mod read_window;
+mod storage_check;
 
 fn single() -> Deployment {
     Deployment::parse(SINGLE).unwrap()

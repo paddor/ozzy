@@ -43,7 +43,7 @@ impl Observed {
         self.operation = match operation.unprotected() {
             Operation::Open { .. } | Operation::OpenDirectory { .. } => "open",
             Operation::Metadata { .. } => "metadata",
-            Operation::Read { .. } => "read",
+            Operation::Read { .. } | Operation::ReadStored { .. } => "read",
             Operation::Write { .. } => "write",
             Operation::Sync { .. } => "sync",
             Operation::WriteBehind { .. } => "write_behind",

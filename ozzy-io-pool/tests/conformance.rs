@@ -183,6 +183,18 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
         .await
         .unwrap();
     }
+    let stored = run(
+        backend,
+        Operation::ReadStored {
+            handle: file.clone(),
+            offset: 1,
+            length: 4,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(&*stored, Outcome::Read(bytes) if bytes.as_slice() == b"bcde"));
+    drop(stored);
     run(
         backend,
         Operation::WriteBehind {

@@ -453,6 +453,8 @@ broker entries. Clients stay on the controller, using one monotonic clock.
 
 ## Python SDK
 
+Build a release wheel and install it into a Python 3.12+ environment first.
+
 For concurrent throughput, run separate producer, broker, and consumer processes:
 
 ```sh
@@ -496,41 +498,6 @@ Use a 4 GiB image budget to leave room for concurrent retention cleanup:
   --api asyncio --codec raw --size 1024 --reader-queue-messages 64 \
   --memory-mib 4096 --warmup 2 --duration 1200 --repetitions 1 --no-ledger
 ```
-
-Build a release wheel, install it into a Python 3.12+ environment, and build
-the Rust runner. Keep `PYO3_PYTHON` set to that interpreter while building.
-The older combined-client runner measures sequential send/confirm/read windows:
-
-```sh
-scripts/ozzy_cargo build --release -p ozzy-python --example ozzy_python_bench
-"$CARGO_TARGET_DIR/release/examples/ozzy_python_bench" --python /path/to/venv/bin/python \
-  --api blocking --codec raw --size 1024 --broker-cpus 0,1 --client-cpu 2 \
-  --warmup 2 --duration 8 --repetitions 2 --label baseline
-```
-
-Repeat with `--api asyncio`, `--codec lz4`, sizes `128, 1024, 8192` as separate
-runs, and `--mode quorum`. Use `--memory-mib 1024` for 8 KiB cases, including
-their baselines. The default image budget is 256 MiB per broker, counting dirty
-and durable bytes. `--transport lz4+tcp` measures OMQ compression.
-Profile separately with `--profile "$OZZY_ARTIFACT_ROOT/python.prof"` and
-`--repetitions 1`; cProfile data and a text report stay outside the timing ledger.
-
-This boundary uses TCP and the shared real-broker memory-storage harness.
-One Python client sends 256 individual records, confirms them, reads all 256,
-and independently verifies IDs, partitions, offsets, and every payload byte.
-Four partitions use rolling retention. Warmup and measurement finish complete
-windows; measured time includes submission, confirmation, reading, and checking.
-This measures client overhead, not physical-disk throughput. CPU sets must be
-disjoint. Run alone under the same isolation rules as other benchmarks.
-
-Successful unprofiled rows append to `~/.cache/ozzy/python-sdk.jsonl`, including
-interpreter version, extension/Python source hashes, source diff, and controls.
-Compare matching cached baseline/candidate cells; do not combine these rows with
-the eight-producer published chart workloads. Python stderr, broker warnings,
-broker errors, or source changes invalidate a run. The runner polls broker
-diagnostics and stops the child when a warning or error appears.
-`--reader-queue-messages` defaults to 32. Compare it with one while keeping
-other controls fixed to measure the effect of the Python SDK's burst window.
 
 ## Java SDK
 

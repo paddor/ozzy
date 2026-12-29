@@ -2,9 +2,11 @@
 //! asynchronous backend; codecs and publication/recovery decisions stay here.
 
 mod canonical;
+mod check;
 mod checkpoint;
 mod unselected;
 pub use canonical::Candidate;
+pub use check::{CheckedBytes, SegmentCheck};
 pub use checkpoint::{
     CheckpointBuildPlan, CheckpointCursor, CheckpointFiles, CheckpointInbox, CheckpointInboxStream,
     CheckpointSource, CheckpointStream, CheckpointWriter,

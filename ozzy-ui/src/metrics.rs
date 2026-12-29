@@ -176,13 +176,17 @@ impl Page {
     }
 
     /// What there is of each partition once, whoever has it.
-    fn partitions(&mut self, rows: &[PartitionRow<'_>]) {
+    fn partitions(&mut self, cluster: &Cluster, rows: &[PartitionRow<'_>]) {
         let mut first = Metric::gauge("ozzy_partition_first_offset", "The earliest record.");
         let mut next = Metric::gauge(
             "ozzy_partition_next_offset",
             "The offset the next record gets. Its rate is that of the records.",
         );
         let mut bytes = Metric::gauge("ozzy_partition_bytes", "What one copy takes.");
+        let mut damaged = Metric::gauge(
+            "ozzy_partition_damaged_segments",
+            "Segments of a copy that a storage check found damaged.",
+        );
         for row in rows {
             let Some(name) = row.name else {
                 continue;
@@ -194,8 +198,14 @@ impl Page {
                 next.add(&labels, log.next_offset);
                 bytes.add(&labels, log.segment_bytes);
             }
+            for copy in row.replicas.iter().filter(|copy| copy.status.log.is_some()) {
+                let broker = copy.broker().and_then(|id| cluster.broker_name(id));
+                let [topic, partition] = labels;
+                let labels = [("broker", broker.unwrap_or("?")), topic, partition];
+                damaged.add(&labels, copy.damaged_segments());
+            }
         }
-        self.put([first, next, bytes]);
+        self.put([first, next, bytes, damaged]);
     }
 
     fn groups(&mut self, groups: &[GroupRow<'_>]) {
@@ -260,7 +270,7 @@ pub(crate) fn page(cluster: &Cluster) -> String {
     page.serves(cluster, &rows);
     if answering(cluster).next().is_some() {
         page.copies(cluster, &rows);
-        page.partitions(&rows);
+        page.partitions(cluster, &rows);
         page.groups(&Cluster::groups(&rows));
     }
     page.events(cluster);

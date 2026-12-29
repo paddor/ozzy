@@ -1,13 +1,5 @@
 use super::*;
-use crate::{ChainPosition, HistoryError, StorageValidationBudget, logical_operation_digest};
-use std::time::Duration;
-
-fn budget(bytes: usize) -> StorageValidationBudget {
-    StorageValidationBudget {
-        max_read_bytes: bytes,
-        max_work: Duration::MAX,
-    }
-}
+use crate::{ChainPosition, HistoryError, logical_operation_digest};
 
 async fn group(journal: &mut Journal, bodies: &[[u8; 16]]) -> Vec<LogPosition> {
     let mut chain = journal.writer.written_position().next_chain();
@@ -33,87 +25,6 @@ async fn group(journal: &mut Journal, bodies: &[[u8; 16]]) -> Vec<LogPosition> {
     let position = journal.append(&operations).await.unwrap();
     journal.sync_through(position).await.unwrap();
     positions
-}
-
-#[test]
-fn async_validation_bounds_reads_and_preserves_frozen_tail_with_tiny_time_budget() {
-    for max_read_bytes in [257, 1024, 8192] {
-        let (mut controller, mut journal) = empty_journal();
-        drive(&mut controller, group(&mut journal, &[[1; 16]]));
-        drive(&mut controller, group(&mut journal, &[[2; 16]]));
-        drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-        let positions = drive(&mut controller, group(&mut journal, &[[3; 16], [4; 16]]));
-        let mut validation =
-            drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-        drive(&mut controller, group(&mut journal, &[[5; 16]]));
-        let bounds = StorageValidationBudget {
-            max_read_bytes,
-            max_work: Duration::from_nanos(1),
-        };
-        let mut total = 0;
-        let mut complete = 0;
-        for _ in 0..200 {
-            let Some(step) = drive(
-                &mut controller,
-                validation.validate_next_with_budget(bounds),
-            )
-            .unwrap() else {
-                break;
-            };
-            assert!(step.checked_bytes <= max_read_bytes as u64);
-            assert_eq!(step.through, positions[1]);
-            total += step.checked_bytes;
-            complete += usize::from(step.segment_complete);
-        }
-        assert!(
-            drive(&mut controller, validation.validate_next())
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(total, 20 * 1024);
-        assert_eq!(complete, 2);
-    }
-}
-
-#[test]
-fn async_validation_detects_body_damage_after_reading_its_header() {
-    let (mut controller, mut journal) = empty_journal();
-    drive(&mut controller, group(&mut journal, &[[1; 16], [2; 16]]));
-    let mut validation = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-    let first = drive(
-        &mut controller,
-        validation.validate_next_with_budget(budget(4096)),
-    )
-    .unwrap()
-    .unwrap();
-    assert!(!first.segment_complete);
-    assert_eq!(first.remaining_segments, 1);
-    let file = drive(
-        &mut controller,
-        journal.access.open(
-            journal.root().join("segments/1.log"),
-            ozzy_io::OpenMode::ReadWrite,
-            false,
-            false,
-        ),
-    )
-    .unwrap();
-    drive(
-        &mut controller,
-        journal.access.write_all(
-            &file,
-            crate::SEGMENT_HEADER_BYTES as u64 + crate::ENTRY_HEADER_BYTES as u64,
-            &[99],
-        ),
-    )
-    .unwrap();
-    assert!(
-        drive(
-            &mut controller,
-            validation.validate_next_with_budget(budget(4096))
-        )
-        .is_err()
-    );
 }
 
 #[test]
@@ -439,107 +350,6 @@ fn async_history_cancellation_discards_partial_cache_without_losing_file_protect
     );
 }
 
-#[test]
-fn async_storage_validation_obeys_byte_budgets_and_rechecks_cached_bytes() {
-    let (mut controller, mut journal) = empty_journal();
-    drive(&mut controller, group(&mut journal, &[[1; 16], [2; 16]]));
-    drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-    drive(&mut controller, group(&mut journal, &[[3; 16]]));
-    let mut history = journal.freeze_history(32768).unwrap();
-    drive(&mut controller, history.position(1)).unwrap();
-    let mut validation = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-    let mut total = 0;
-    let mut completed = Vec::new();
-    while let Some(step) = drive(
-        &mut controller,
-        validation.validate_next_with_budget(budget(1500)),
-    )
-    .unwrap()
-    {
-        assert!(step.checked_bytes <= 1500);
-        assert_eq!(step.current, journal.current());
-        assert_eq!(step.generation, JournalGeneration(1));
-        assert_eq!(step.through, history.through());
-        total += step.checked_bytes;
-        if step.segment_complete {
-            completed.push(step.segment_id);
-        }
-    }
-    assert_eq!(total, 16384);
-    assert_eq!(completed, [1, 2]);
-    let file = drive(
-        &mut controller,
-        journal.access.open(
-            journal.root().join("segments/1.log"),
-            ozzy_io::OpenMode::ReadWrite,
-            false,
-            false,
-        ),
-    )
-    .unwrap();
-    drive(
-        &mut controller,
-        journal.access.write_all(
-            &file,
-            crate::SEGMENT_HEADER_BYTES as u64 + crate::ENTRY_HEADER_BYTES as u64,
-            &[99],
-        ),
-    )
-    .unwrap();
-    // Existing cached history remains immutable. A new scrub must read the disk.
-    assert!(
-        drive(&mut controller, history.position(1))
-            .unwrap()
-            .is_some()
-    );
-    let mut validation = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-    assert!(drive(&mut controller, validation.validate_next()).is_err());
-    assert!(matches!(
-        drive(&mut controller, validation.validate_next()),
-        Err(HistoryError::Source)
-    ));
-}
-
-#[test]
-fn canceled_and_failed_async_validation_steps_cannot_resume() {
-    let (mut controller, mut journal) = empty_journal();
-    drive(&mut controller, group(&mut journal, &[[1; 16]]));
-    for cancel in [false, true] {
-        let mut validation =
-            drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-        if cancel {
-            let mut step = Box::pin(validation.validate_next());
-            assert!(poll(step.as_mut()).is_pending());
-            let (id, _) = controller.jobs()[0];
-            controller.execute(id, Effect::Normal).unwrap();
-            drop(step);
-            controller.deliver(id).unwrap();
-        } else {
-            assert!(
-                drive_with(&mut controller, validation.validate_next(), |op| {
-                    if matches!(op, Operation::Read { .. }) {
-                        Effect::FailBefore(io::ErrorKind::Other)
-                    } else {
-                        Effect::Normal
-                    }
-                })
-                .is_err()
-            );
-        }
-        assert!(matches!(
-            drive(&mut controller, validation.validate_next()),
-            Err(HistoryError::Source)
-        ));
-    }
-    let mut fresh = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-    assert!(
-        drive(&mut controller, fresh.validate_next())
-            .unwrap()
-            .unwrap()
-            .segment_complete
-    );
-}
-
 pub(super) async fn check_real_history(journal: &mut Journal) {
     let mut history = journal.freeze_history(32768).unwrap();
     let mut position = LogPosition::GENESIS;
@@ -554,17 +364,6 @@ pub(super) async fn check_real_history(journal: &mut Journal) {
     }
     assert_eq!(position.op_number, 2);
     assert_eq!(history.position(1).await.unwrap().unwrap().op_number, 1);
-    let mut validation = journal.begin_storage_validation(32768).await.unwrap();
-    let mut total = 0;
-    while let Some(step) = validation
-        .validate_next_with_budget(budget(1024))
-        .await
-        .unwrap()
-    {
-        assert!(step.checked_bytes <= 1024);
-        total += step.checked_bytes;
-    }
-    assert_eq!(total, 16384);
 }
 
 #[test]
@@ -601,30 +400,4 @@ fn async_history_short_reads_are_completed_and_zero_reads_cannot_seed_cache() {
         drive(&mut controller, history.position(1)).unwrap(),
         Some(positions[0])
     );
-
-    let mut validation = drive(&mut controller, journal.begin_storage_validation(32768)).unwrap();
-    let mut complete = false;
-    for _ in 0..16 {
-        let step = drive_with(
-            &mut controller,
-            validation.validate_next_with_budget(StorageValidationBudget {
-                max_read_bytes: usize::MAX,
-                max_work: Duration::from_nanos(1),
-            }),
-            |op| {
-                if matches!(op, Operation::Read { .. }) {
-                    Effect::Short(127)
-                } else {
-                    Effect::Normal
-                }
-            },
-        )
-        .unwrap()
-        .unwrap();
-        if step.segment_complete {
-            complete = true;
-            break;
-        }
-    }
-    assert!(complete, "tiny processing budgets must still make progress");
 }

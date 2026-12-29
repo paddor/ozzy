@@ -112,6 +112,11 @@ fn validate_devices(broker: &Broker, path: &str) -> Result<(), ConfigError> {
             &device_path,
             "invalid storage worker count, affinity or admission budget",
         )?;
+        require(
+            (device.check).is_none_or(|it| it.interval_secs > 0 && it.bytes_per_second > 0),
+            &device_path,
+            "check.interval_secs and check.bytes_per_second must be positive",
+        )?;
         if let Some(previous) = controllers.insert(&device.controller, workers) {
             require(
                 previous == workers,

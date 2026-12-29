@@ -611,6 +611,22 @@ impl Image {
         self.byte_capacity(old, old.max(range.end), limits)
     }
 
+    /// Invert the byte at `offset`, both as read and as stored.
+    pub(super) fn damage(&mut self, path: &Path, offset: usize) -> io::Result<()> {
+        let inode = self.resolve(path, false)?;
+        let node = self.nodes.get_mut(&inode);
+        let node = node.ok_or(io::ErrorKind::NotFound)?;
+        for contents in [&mut node.dirty, &mut node.durable] {
+            let Contents::File(bytes) = contents else {
+                return Err(io::ErrorKind::IsADirectory.into());
+            };
+            let byte = bytes.get_mut(offset);
+            let byte = byte.ok_or(io::ErrorKind::UnexpectedEof)?;
+            *byte = !*byte;
+        }
+        Ok(())
+    }
+
     pub(super) fn persist_range(
         &mut self,
         path: &Path,

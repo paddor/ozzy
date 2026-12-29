@@ -68,7 +68,7 @@ pub(super) async fn build(
         grants: config.reader_grants.shard(shard.plan.id),
         shard: shard.plan.id,
         runtime,
-        reserve: reserve::Reserve::new(reserve),
+        upkeep: super::upkeep::Upkeep::new(reserve, journals.storage_check(&shard.plan.device)),
         config,
     };
     Ok((state, handles))

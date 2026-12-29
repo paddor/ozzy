@@ -194,7 +194,7 @@ impl OwnedJournal {
             self.keep_retirement_proof(proof);
         }
         self.replay.clear();
-        self.storage_validation.clear();
+        self.check.clear();
         self.release_writes();
         self.faulted = false;
         log(

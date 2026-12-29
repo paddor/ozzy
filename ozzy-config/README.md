@@ -72,6 +72,7 @@ labels. Field names and enum values are fixed.
 | `[brokers.NAME.endpoints.local]` | Optional `peer`, `data_peer`, `reader_pub` for clients on the broker's host; all three |
 | `[brokers.NAME.devices.DEVICE]` | `root`, `controller` |
 | `[brokers.NAME.devices.DEVICE.workers]` | `backend` (`"aio"` on Linux, else `"pool"`), worker, CPU, job, byte, and handle bounds |
+| `[brokers.NAME.devices.DEVICE.check]` | `interval_secs` (604800), `bytes_per_second` (16777216): read what is stored again to [find damage](../doc/STORAGE.md#storage-check); unset: off |
 | `[brokers.NAME.topology]` | `omq.io_threads` (2; an injected OMQ context's count), `dispatcher`, `shards`, `memory_pools`, `partitions` |
 | `[brokers.NAME.topology.omq.ingress]`, `[brokers.NAME.topology.omq.egress]` | Positive `bytes_per_second`, `burst_bytes` (unset: unlimited) |
 | `[topics.NAME]` | `partitions` (16), `partitioner_seed` (0), `segment_bytes` (256 MiB), `max_append_bytes` (8 MiB), `producer_idle_secs` (604800) |

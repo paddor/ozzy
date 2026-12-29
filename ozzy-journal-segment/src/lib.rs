@@ -69,17 +69,18 @@ pub use codec::{
 };
 pub use directory::asynchronous::{
     BuiltIndex as BuiltJournalIndex, Candidate as CanonicalRecoveryCandidate,
-    CanonicalCheckpointImport, CheckpointBuildPlan, CheckpointCursor, CheckpointFiles,
-    CheckpointInbox, CheckpointInboxStream, CheckpointRecovery, CheckpointSource, CheckpointStream,
-    CheckpointWriter, Completed as CompletedJournalWrite, CompletedRoll as CompletedJournalRoll,
-    CompletedSync as CompletedJournalSync, ExpandedStore, ExpectedStore, Format as JournalFormat,
-    IndexJob as JournalIndexJob, Installer as SuffixInstaller, Journal as GroupJournal,
-    Limits as JournalLimits, Opening as JournalOpening, PACK_CHUNK_BYTES, PackJob, PackLimits,
-    PackOutcome, PackedSegments, PendingRoll as PendingJournalRoll,
-    Pipeline as JournalWritePipeline, Prepared as PreparedJournalWrite,
-    PreparedRoll as PreparedJournalRoll, PreparedSync as PreparedJournalSync, RecoveryDirectory,
-    Repair as SealedRepair, RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix,
-    SealedSchedules, Shortage as RecoveryShortage, SparePreparation, StoreExpansion, SuffixRequest,
+    CanonicalCheckpointImport, CheckedBytes, CheckpointBuildPlan, CheckpointCursor,
+    CheckpointFiles, CheckpointInbox, CheckpointInboxStream, CheckpointRecovery, CheckpointSource,
+    CheckpointStream, CheckpointWriter, Completed as CompletedJournalWrite,
+    CompletedRoll as CompletedJournalRoll, CompletedSync as CompletedJournalSync, ExpandedStore,
+    ExpectedStore, Format as JournalFormat, IndexJob as JournalIndexJob,
+    Installer as SuffixInstaller, Journal as GroupJournal, Limits as JournalLimits,
+    Opening as JournalOpening, PACK_CHUNK_BYTES, PackJob, PackLimits, PackOutcome, PackedSegments,
+    PendingRoll as PendingJournalRoll, Pipeline as JournalWritePipeline,
+    Prepared as PreparedJournalWrite, PreparedRoll as PreparedJournalRoll,
+    PreparedSync as PreparedJournalSync, RecoveryDirectory, Repair as SealedRepair,
+    RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix, SealedSchedules,
+    SegmentCheck, Shortage as RecoveryShortage, SparePreparation, StoreExpansion, SuffixRequest,
     UnselectedFiles, discard_spare, expand_store, index_reopened, index_sealed, room_for_log,
 };
 pub use directory::asynchronous::{
@@ -92,10 +93,8 @@ pub use directory::{
     RepairSource, SealedRepairLimits, SharedJournalOperation, discard_unmade, is_recovery_marker,
     is_unmade, recovery_unfinished,
 };
-pub use history::asynchronous::{
-    History as JournalHistory, Metadata as JournalHistoryMetadata, Validation as StorageValidation,
-};
-pub use history::{HistoryChunk, HistoryError, StorageValidationBudget, StorageValidationStep};
+pub use history::asynchronous::{History as JournalHistory, Metadata as JournalHistoryMetadata};
+pub use history::{HistoryChunk, HistoryError};
 pub use identity_index::JournalIdentityHandoffError;
 pub use identity_index::asynchronous::{
     Index as JournalIdentityIndex, ResolveError as IdentityResolveError,

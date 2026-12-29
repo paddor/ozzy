@@ -1,4 +1,5 @@
 use super::*;
+mod check;
 mod dedup;
 mod donor;
 mod installation;

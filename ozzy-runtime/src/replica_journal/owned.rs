@@ -2,6 +2,7 @@
 //! No command lane, task, file descriptor or execution pool is created here.
 
 mod busy;
+pub(in crate::replica_journal) mod check;
 mod config;
 pub use config::{DedupLimits, DelayLimits, OwnedConfig, dedup_limits, retry_span_snapshot_bytes};
 pub(in crate::replica_journal) mod dedup;
@@ -21,9 +22,7 @@ pub use donor::{
 };
 mod install;
 mod maintenance;
-pub use maintenance::{
-    CleanedStorage, CompletedStorageValidation, PreparedStorageValidation, StorageCleanup,
-};
+pub use maintenance::{CleanedStorage, StorageCleanup};
 mod assignment;
 mod ownership;
 mod producer_session;
@@ -97,7 +96,7 @@ pub struct OwnedJournal {
     selected: Option<CanonicalRecoveryCandidate>,
     history: history::ElectionSource,
     replay: replay::Replay,
-    storage_validation: maintenance::Validation,
+    check: check::Check,
     donors: [Option<donor::Source>; 3],
     applied: Prefix,
     pending: std::collections::VecDeque<Prefix>,
@@ -293,7 +292,7 @@ impl OwnedJournal {
             selected: None,
             history: history::ElectionSource::default(),
             replay: replay::Replay::default(),
-            storage_validation: maintenance::Validation::default(),
+            check: check::Check::default(),
             donors: std::array::from_fn(|_| None),
             applied,
             pending: std::collections::VecDeque::new(),
@@ -415,7 +414,7 @@ impl OwnedJournal {
         self.reader = None;
         self.indexing.reset();
         self.replay.clear();
-        self.storage_validation.clear();
+        self.check.clear();
         self.donors = std::array::from_fn(|_| None);
         self.selected = None;
         self.pending.clear();
@@ -445,7 +444,7 @@ impl OwnedJournal {
             self.reader = None;
             self.indexing.reset();
             self.replay.clear();
-            self.storage_validation.clear();
+            self.check.clear();
             self.donors = std::array::from_fn(|_| None);
             self.images = None;
             self.held = None;

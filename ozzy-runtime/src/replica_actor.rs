@@ -59,7 +59,7 @@ pub use log_service::LogLane;
 mod partitions;
 pub use partitions::{
     DeferredWakes, PartitionActor, PartitionActors, PartitionError, PartitionStatus,
-    SessionReplacement, Uninserted,
+    SessionReplacement, Stored, Uninserted,
 };
 mod routes;
 pub use routes::{LeaderMoves, RoutePublicationError, RoutePublisher};
@@ -67,7 +67,7 @@ pub use routes::{LeaderMoves, RoutePublicationError, RoutePublisher};
 pub use config::{ActorConfig, MAX_TRANSFER_OPERATIONS, SyncBatchTarget};
 pub use recovery::{RecoveryActor, RecoveryTiming, ScheduledRecovery};
 use status::SharedStatus;
-pub use status::{ActorStatus, CheckpointWait, MaintenanceStatus};
+pub use status::{ActorStatus, CheckpointWait};
 
 pub use ingress::{
     PendingProposal, ProposalOutcome, ProposalReply, ProposalStopped, ProposalSubmitError,
@@ -258,7 +258,6 @@ impl ReplicaActor {
 
     fn publish_status(&self, running: bool) {
         let next = ActorStatus {
-            maintenance: self.maintenance.status,
             scope: self.driver.scope(),
             normal: self.driver.normal().map(NormalReplica::snapshot),
             disk_pending: self.disk_pending(),

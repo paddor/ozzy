@@ -541,6 +541,31 @@ generation.
   abandoned repair removes the generations it wrote.
 - Active damage or an unavailable range needs full recovery or refusal.
 
+### Storage check
+
+Opening a store reads all of it. While a broker runs, it reads a sealed segment
+again only for a reader, a recovery, or packing. Bytes that a device lost or
+changed meanwhile stay unnoticed until then, when the other copies may be gone
+too. With `check` on a device, its shards read every sealed segment again once
+per interval:
+
+- It compares the bytes with their checksums, the operation chain, and the digest
+  in the manifest. It leaves the active segment out, which still changes, and
+  derived files, which can be built again.
+- It reads from the device, not from the page cache, and leaves nothing in the
+  cache (`ReadStored`). Only Linux can do that. Elsewhere it may read from memory.
+- Each shard reads one segment at a time in steps of 256 KiB, beside writes, and
+  waits between them, so that all shards of a device stay below its
+  `bytes_per_second`. It holds one step in memory.
+- A damaged segment stops nothing by itself. The copy goes on, and the segment is
+  logged, counted (`damaged_segments` in the admin row), and shown as a problem. A
+  reader that needs its bytes still fails closed, and so does the next start.
+- Three brokers: [repair the segment](#repairing-sealed-segments) from the others
+  with `recover --quarantine`. A single broker cannot repair it.
+- A check that cannot read for another reason, such as too many open files, is no
+  damage. It tries again for a minute, then leaves the partition out until the
+  next pass, and says so.
+
 ## Indexes, checkpoints, and retention
 
 ### Indexes and reads
@@ -895,9 +920,6 @@ Defaults live in [`ozzy-config`](../ozzy-config/README.md).
   picks, so partitions under even load roll and retire apart.
 - Backlog must cover write and roll stalls. It cannot fix a sustained disk
   deficit. Transport aliases, reads, and dirty pages need additional RAM.
-
-A replica can check its segments periodically while it serves, in steps of
-256 KiB or 2 ms (`with_storage_validation`). No broker setting turns it on yet.
 
 See the [calibration commands](../ozzy-bench/README.md#disk-calibration).
 

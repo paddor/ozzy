@@ -25,11 +25,13 @@ mod membership;
 mod replication;
 mod resting;
 mod services;
+mod stored;
 mod wakeups;
 mod woken;
 
 pub use actor::{PartitionActor, PartitionStatus, SessionReplacement};
 pub use membership::Uninserted;
+pub use stored::Stored;
 pub use wakeups::DeferredWakes;
 
 /// One application shard's fixed actor set. No actor or journal threads/tasks

@@ -41,7 +41,7 @@ impl RetentionDue {
     /// The first turn is due one interval after start. `None` disables turns.
     pub(super) fn new(interval: Option<Duration>) -> Self {
         Self {
-            schedule: interval.map(|interval| Periodic::new(interval, ())),
+            schedule: interval.map(Periodic::new),
             interval: interval.unwrap_or_default(),
             limited: false,
             enabled: true,

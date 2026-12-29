@@ -197,6 +197,24 @@ fn a_copy_that_cannot_catch_up_is_a_problem_that_says_what_it_needs() {
     }
 }
 
+/// One damaged copy of three can be repaired. The only one cannot.
+#[test]
+fn a_damaged_copy_is_a_problem_that_says_whether_others_can_repair_it() {
+    let damaged = |index, committed| {
+        let mut log = log(committed, Vec::new(), Vec::new());
+        log.damaged_segments = 2;
+        PartitionStatus {
+            log: Some(log),
+            ..status(index, committed, A)
+        }
+    };
+    let mut app = connected();
+    app.reply(0, reported(vec![status(0, 10, A), status(1, 10, A)]));
+    app.reply(1, reported(vec![damaged(0, 10), status(1, 10, A)]));
+    let what = "orders/0: broker-b has damaged segments";
+    assert_eq!(wrong(&app), [(Severity::Warning, what.to_owned())]);
+}
+
 /// It has a leader, although nobody else says so.
 #[test]
 fn a_copy_that_catches_up_and_answers_alone_reports_no_election() {

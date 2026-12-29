@@ -46,8 +46,8 @@ pub use schema::{
     Admin, Affinity, Broker, ByteRateLimit, Cluster, DEFAULT_OMQ_IO_THREADS, Deployment,
     DeploymentMode, Device, Endpoints, IoBackend, LocalEndpoints, LogClass, MAX_APPEND_BYTES,
     MAX_CLIENTS, MAX_DELAY_ENTRIES, MAX_PARTITION_SEGMENTS, MAX_STORE_SEGMENTS, MemoryPool, Omq,
-    PartitionOverride, QueueBudget, ReadBytes, ResourceLimits, Shard, StorageWorkers, Topic,
-    TopicClass, TopicDeduplication, TopicDelay, Topology, segment_fits,
+    PartitionOverride, QueueBudget, ReadBytes, ResourceLimits, Shard, StorageCheck, StorageWorkers,
+    Topic, TopicClass, TopicDeduplication, TopicDelay, Topology, segment_fits,
 };
 pub use validate::{ValidatedDeployment, check_partitions};
 

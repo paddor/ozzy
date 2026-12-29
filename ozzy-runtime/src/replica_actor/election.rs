@@ -16,7 +16,7 @@ use pin::PinStep;
 use super::catch_up::{self, Resumption};
 use super::history::TransferPurpose;
 use super::io::{Completed, FetchPurpose};
-use super::maintenance::{Maintenance, MaintenanceTurn};
+use super::maintenance::MaintenanceTurn;
 use super::{ActorError, CheckpointWait, DriverError, Duration, PendingIo, ReplicaActor};
 
 impl ReplicaActor {
@@ -92,17 +92,13 @@ impl ReplicaActor {
         self.select_or_install()
     }
 
-    /// Give the oldest due maintenance task a turn once admitted writes
-    /// drain.
+    /// Give a due maintenance task a turn once admitted writes drain.
     fn schedule_due_maintenance(&mut self, now: Duration) -> Result<MaintenanceTurn, ActorError> {
         // A slow maintenance step must not repeatedly win over queued writers.
         let foreground_turn = std::mem::take(&mut self.maintenance.foreground_due);
-        let Some(kind) = self
-            .due_maintenance(now)
-            .filter(|_| self.application_ready())
-        else {
+        if !self.maintenance_due(now) || !self.application_ready() {
             return Ok(MaintenanceTurn::Continue);
-        };
+        }
         if foreground_turn {
             // Writers go first this round. The due task is no timer any more,
             // and a step that just finished leaves no command to complete, so
@@ -120,14 +116,12 @@ impl ReplicaActor {
         // A waiting proposal goes first, in this round. Deferring it to the
         // next round would ask for one that does nothing while the proposal
         // cannot move yet.
-        if kind == Maintenance::Retention && self.work.proposals.blocks_maintenance() {
+        if self.work.proposals.blocks_maintenance() {
             return Ok(MaintenanceTurn::Continue);
         }
-        self.maintenance_round(kind, now)?;
+        self.retention_round(now)?;
         Ok(if self.pending.is_some() {
             MaintenanceTurn::Stop
-        } else if kind != Maintenance::Retention {
-            MaintenanceTurn::Continue
         } else if self.maintenance.foreground_due {
             // A waiting proposal goes first on the next round. No journal
             // command completes to start it, so ask for it now.
@@ -427,12 +421,6 @@ impl ReplicaActor {
         now: Duration,
     ) -> Result<(), ActorError> {
         match completed {
-            // Diagnostic progress has no replication authority.
-            Completed::StorageValidation(checked) => {
-                self.maintenance.complete_validation(checked.step);
-                // Diagnostic work has no authority to alter a newer actor view.
-                debug_assert_eq!(checked.step.generation, checked.ticket.generation());
-            }
             Completed::RetiredLookup(positions, to, request) => {
                 self.complete_retired_lookup(&positions, to, request)?;
             }

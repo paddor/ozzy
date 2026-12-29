@@ -191,6 +191,11 @@ impl Execution<'_> {
                 handle,
                 offset,
                 length,
+            }
+            | Operation::ReadStored {
+                handle,
+                offset,
+                length,
             } => self.read(&handle, offset, length),
             Operation::Write {
                 handle,

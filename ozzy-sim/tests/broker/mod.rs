@@ -40,6 +40,7 @@ mod runtime_topic_retention;
 mod runtime_topics;
 mod small_memory;
 mod stop_early;
+mod storage_check;
 
 #[tokio::test(flavor = "current_thread")]
 async fn inproc_memory_all_modes_share_the_real_broker_and_sdk_harness() {

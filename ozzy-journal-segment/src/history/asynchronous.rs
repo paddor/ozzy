@@ -1,8 +1,5 @@
 //! Frozen history and bounded transfer with backend-owned file operations.
 
-mod validation;
-pub use validation::Validation;
-
 use super::{
     Captured, Frozen, HistoryChunk, HistoryError as Error, HistoryState, before,
     validate_segment_capacities,

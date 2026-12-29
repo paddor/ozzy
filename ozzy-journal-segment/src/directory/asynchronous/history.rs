@@ -1,5 +1,5 @@
 use super::Journal;
-use crate::{HistoryError, JournalHistory, LogPosition, StorageValidation};
+use crate::{HistoryError, JournalHistory, LogPosition};
 
 impl Journal {
     /// Capture settled history without file access. The snapshot protects exact
@@ -50,17 +50,5 @@ impl Journal {
         self.freeze_written_history(max_segment_bytes)?
             .restrict(through)
             .await
-    }
-
-    /// Capture selected confirmed history for a fresh physical and canonical scrub.
-    pub async fn begin_storage_validation(
-        &mut self,
-        max_segment_bytes: usize,
-    ) -> Result<StorageValidation, HistoryError> {
-        self.validate_authority_files().await?;
-        Ok(StorageValidation::new(
-            self.freeze_history(max_segment_bytes)?,
-            self.current,
-        ))
     }
 }

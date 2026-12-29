@@ -175,15 +175,24 @@ pub(in crate::replica_journal) fn donation(
     )
 }
 
-pub(in crate::replica_journal) fn validate(
-    work: journal::OwnedPreparedStorageValidation,
-    done: Done<journal::ValidatedStorage>,
+/// Read a part of a sealed segment for the storage check. The slow device it
+/// may wait for is no reason to hold a command slot.
+pub(in crate::replica_journal) fn check(
+    work: journal::owned::check::PreparedCheck,
+    bytes: u64,
+    done: Done<journal::StorageCheck>,
 ) -> Job {
-    installed(
-        work.validate(),
-        done,
-        journal::OwnedJournal::complete_storage_validation,
-    )
+    let (reply, command) = done.into_parts();
+    drop(command);
+    async move {
+        let read = work.read(bytes).await;
+        Box::new(move |state: &mut State| {
+            let owner = state.owner.storage_check();
+            let _ = reply.send(owner.and_then(|(check, _)| check.complete(read)));
+            false
+        }) as Install
+    }
+    .boxed_local()
 }
 
 pub(in crate::replica_journal) fn checkpoint(

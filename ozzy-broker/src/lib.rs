@@ -56,6 +56,7 @@ use frontend::{
     TransportLimits,
 };
 pub use host::host_resources;
+use journals::StorageCheckPace;
 pub use journals::{
     Expansion, JournalConfig, JournalPlan, OpenedPartition, PartitionAuthority, PartitionJournal,
     RecoveryIntent, RecoverySelection, check_partition_limits,

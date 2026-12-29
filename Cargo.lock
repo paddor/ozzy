@@ -2640,13 +2640,11 @@ name = "ozzy-python"
 version = "0.16.2"
 dependencies = [
  "bytes",
- "clap",
  "ozzy",
  "ozzy-bindings",
  "ozzy-broker",
  "ozzy-config",
  "ozzy-sim",
- "ozzy-telemetry",
  "pyo3",
  "serde_json",
  "sync_wrapper",

@@ -26,7 +26,6 @@ pub(crate) fn partition_status(
         applied: 0,
         pending_operations: 0,
         pending_body_bytes: 0,
-        validation_cycles: 0,
         reclaimed_bytes,
         written: 0,
         durable: 0,
@@ -49,7 +48,6 @@ pub(crate) fn partition_status(
         PartitionStatus::Replicated(status) => {
             row.ready = status.application_ready;
             row.disk_pending = status.disk_pending;
-            row.validation_cycles = status.maintenance.validation_cycles;
             row.state = state(status);
             // Such a copy sends no client to its leader, but knows it.
             row.leader = row.leader.or(status.behind);
@@ -107,6 +105,7 @@ fn log(facts: &PartitionFacts) -> PartitionLog {
             .segments
             .map_or(0, |(count, _)| u32::try_from(count).unwrap_or(u32::MAX)),
         segment_bytes: facts.segments.map_or(0, |(_, bytes)| bytes),
+        damaged_segments: u32::try_from(facts.damaged_segments).unwrap_or(u32::MAX),
         dedup_entries: facts.dedup.map_or(0, |(entries, _)| saturate(entries)),
         dedup_limit: facts
             .dedup
@@ -147,7 +146,6 @@ mod tests {
     #[test]
     fn a_copy_that_catches_up_is_no_election() {
         let idle = ActorStatus {
-            maintenance: ozzy_runtime::replica_actor::MaintenanceStatus::default(),
             scope: Scope {
                 group_id: GroupId::from_bytes([1; 16]),
                 configuration_epoch: 1,
