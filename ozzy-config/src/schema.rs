@@ -520,7 +520,8 @@ pub struct StorageWorkers {
     pub progress_jobs: usize,
     /// Independent retained progress-job byte allowance.
     pub progress_bytes: u64,
-    /// Maximum backend-owned open file and directory handles.
+    /// Maximum backend-owned open file and directory handles, besides the
+    /// locked file of each configured partition.
     pub open_handles: usize,
 }
 

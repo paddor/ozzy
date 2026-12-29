@@ -16,6 +16,25 @@ pub const MAX_MEMBERS: usize = 256;
 /// Absolute source bound of one group. Every reply that lists one member's
 /// sources, and every owned-source report, must fit one bounded control frame.
 pub const MAX_PARTITIONS: usize = 1024;
+/// Largest canonical body of a plan that gives the sources of a topic with
+/// `partitions` partitions to `members` members. A broker appends it like a
+/// producer batch.
+pub const fn plan_bytes(members: usize, partitions: usize) -> usize {
+    let members = members.saturating_mul(48);
+    let partitions = partitions.saturating_mul(122);
+    341_usize.saturating_add(members).saturating_add(partitions)
+}
+/// Partitions of the largest topic that groups can read where one append
+/// holds `max_append_bytes`: a plan names all of them. Zero if not even one
+/// fits.
+pub const fn max_partitions(max_append_bytes: u64) -> usize {
+    let rows = max_append_bytes.saturating_sub(plan_bytes(1, 0) as u64) / 122;
+    if rows < MAX_PARTITIONS as u64 {
+        rows as usize
+    } else {
+        MAX_PARTITIONS
+    }
+}
 /// Maximum topic-scoped group name bytes.
 pub const MAX_NAME_BYTES: usize = 255;
 /// Fixed join metadata before the name and owned-source entries.

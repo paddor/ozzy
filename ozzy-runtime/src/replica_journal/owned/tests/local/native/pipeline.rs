@@ -22,15 +22,9 @@ fn pipelined_confirmations_preserve_writer_sequence_after_blocked_output() {
             progress_batch: 1,
             turn_slots: 2,
         };
-        let buffers = (0..4)
-            .map(|index| {
-                actor
-                    .lease_proposal_buffer_with_limits(config.buffer_limits(index).unwrap())
-                    .unwrap()
-            })
-            .collect();
+        let arenas = NativeArenas::new(actor.reserve_proposal_arenas(4).unwrap());
         let mut intake =
-            NativeIntake::new(config, actor.take_submitter().unwrap(), buffers).unwrap();
+            NativeIntake::new(config, actor.take_submitter().unwrap(), arenas).unwrap();
         let mut output = Vec::new();
         intake
             .receive(

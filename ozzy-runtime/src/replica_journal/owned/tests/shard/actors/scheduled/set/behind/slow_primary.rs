@@ -136,7 +136,10 @@ fn jobs_that_hang_beside_others_do_not_keep_the_turns_for_good() {
         reads_hang: true,
         ..Device::new(Duration::ZERO)
     });
-    for _ in 0..30 {
+    for _ in 0..300 {
+        if brokers.slow.as_ref().unwrap().hung.len() == AT_ONCE {
+            break;
+        }
         brokers.step(Duration::from_micros(100));
     }
     let device = brokers.slow.as_mut().unwrap();

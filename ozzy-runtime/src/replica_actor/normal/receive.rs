@@ -73,7 +73,7 @@ impl Receive {
             retry: None,
             tail: None,
             ledger,
-            operations: Vec::with_capacity(limits.max_operations),
+            operations: Vec::new(),
             allocator: None,
         })
     }
@@ -298,21 +298,11 @@ impl ReplicaActor {
             return Ok(Some((self.driver.begin_validation()?, buffer)));
         }
         assert!(self.work.receive.flight.is_none());
-        if self.coalescing_received() {
+        if self.writes.syncing() && self.work.coalescing(self.config.sync_batch_target) {
             return Ok(None);
         }
         let ticket = self.driver.begin_validation()?;
         Ok(self.swap_received()?.map(|buffer| (ticket, buffer)))
-    }
-
-    /// The next barrier cannot start until the previous one finishes. Coalesce
-    /// the queued suffix up to the existing count/byte target, or dispatch the
-    /// partial group as soon as that barrier completes. Staging keeps its
-    /// local receive capacity; it supplies no durable evidence.
-    fn coalescing_received(&self) -> bool {
-        let queued = &self.work.receive.queued;
-        let (operations, body_bytes) = self.work.sync.room(self.config.sync_batch_target);
-        self.writes.syncing() && queued.len() < operations && queued.body_bytes() < body_bytes
     }
 
     fn received_has_capacity(&self) -> bool {

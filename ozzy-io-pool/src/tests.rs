@@ -561,17 +561,9 @@ async fn failed_open_and_last_handle_drop_release_capacity_and_file_lock() {
     )
     .await
     .unwrap();
-    let error = perform(
-        &mut clients[0],
-        Operation::Open {
-            path: path.clone(),
-            mode: OpenMode::ReadWrite,
-            direct: false,
-            data_sync: false,
-        },
-    )
-    .await
-    .unwrap_err();
+    let other = open(&mut clients[0], &path, OpenMode::ReadWrite).await;
+    let second = Operation::LockExclusive { handle: other };
+    let error = perform(&mut clients[0], second).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     for _ in 0..32 {
         drop(handle);

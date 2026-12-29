@@ -102,6 +102,17 @@ impl Work {
         self.flow.shrink();
     }
 
+    /// Whether the received suffix still grows while a barrier runs. The next
+    /// one cannot start until that finishes. Coalesce the queued suffix up to
+    /// the existing count/byte target, or dispatch the partial group as soon
+    /// as the barrier completes. Staging keeps its local receive capacity; it
+    /// supplies no durable evidence.
+    fn coalescing(&self, target: super::SyncBatchTarget) -> bool {
+        let queued = &self.receive.queued;
+        let (operations, body_bytes) = self.sync.room(target);
+        queued.len() < operations && queued.body_bytes() < body_bytes
+    }
+
     /// Every copy has all there is, so none asks for a recent batch again.
     pub(super) fn all_copied(&mut self) {
         self.recent.clear();
@@ -113,10 +124,9 @@ impl Work {
         receive_buffer: AppendBuffer,
         flow: Flow,
     ) -> Result<Self, ActorError> {
-        let capacity = config.proposal_capacity;
         Ok(Self {
             scope: channel.scope,
-            live: VecDeque::with_capacity(capacity),
+            live: VecDeque::new(),
             proposals: Proposals::default(),
             ready: None,
             held: false,

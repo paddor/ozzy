@@ -123,6 +123,11 @@ impl GroupCoordinator {
             return self.reply_joined(requester, &reply);
         }
         let topology = self.config.topology.clone();
+        // A member may own every partition, also after the others left. One
+        // that cannot take a reply that long never becomes a member.
+        if group::joined_bytes(topology.partitions.len())? > requester.send.max_metadata_bytes {
+            return self.reject(requester, (code::MALFORMED, RetryClass::Permanent));
+        }
         let targeting = Targeting {
             number: &|partition| topology.number(partition),
             drain_deadline: self.config.drain_deadline,
@@ -268,7 +273,7 @@ impl GroupCoordinator {
                 Opcode::GroupInspected,
             ),
             &reply,
-            &mut self.metadata,
+            self.metadata.room(),
             requester.send,
         )?;
         self.queue(requester, header);
@@ -386,7 +391,7 @@ impl GroupCoordinator {
         let header = group::encode_deleted(
             response::reply_envelope(requester.envelope, self.config.local, Opcode::GroupDeleted),
             reply,
-            &mut self.metadata,
+            self.metadata.room(),
             requester.send,
         )?;
         self.queue(requester, header);
@@ -401,7 +406,7 @@ impl GroupCoordinator {
         let header = group::encode_joined(
             response::reply_envelope(requester.envelope, self.config.local, Opcode::GroupJoined),
             reply,
-            &mut self.metadata,
+            self.metadata.room(),
             requester.send,
         )?;
         self.queue(requester, header);
@@ -434,7 +439,7 @@ impl GroupCoordinator {
             hint: requester.hint,
             detail: &[],
         };
-        let frame = response::nack_frame(self.config.local, &nack, &mut self.metadata)?;
+        let frame = response::nack_frame(self.config.local, &nack, self.metadata.room())?;
         self.replies.push_back(Reply {
             peer: requester.envelope.sender,
             session: requester.session,

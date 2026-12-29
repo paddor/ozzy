@@ -95,7 +95,6 @@ fn config(root: &str, id: u8) -> OwnedConfig {
             concurrent_reads: 2,
         },
         producer_idle: None,
-        lazy_spare: false,
     }
 }
 
@@ -156,6 +155,7 @@ fn drive<T>(controller: &mut Controller, future: impl Future<Output = T>) -> T {
 /// Allocate the spare as a shard's space jobs do, so the owner may roll and
 /// fill the tail of its active segment.
 fn ready_spare(controller: &mut Controller, journal: &mut OwnedJournal) {
+    journal.space.spare.claim();
     space_jobs(controller, journal, 0);
     assert!(journal.space.spare.ready());
 }

@@ -85,6 +85,24 @@ impl Cursor {
         Poll::Ready(Ok(position))
     }
 
+    /// Whether an open cursor of `partition` stands at the applied end, where
+    /// a read finds nothing. It then needs no arena and no output buffer.
+    pub(super) fn caught_up(
+        &self,
+        partition: ozzy_proto::PartitionIncarnation,
+        ticket: ValidationTicket,
+        journal: &ReplicaJournal,
+    ) -> bool {
+        let (None, Some(position)) = (&self.reading, self.position) else {
+            return false;
+        };
+        position.scope() == ticket.scope()
+            && position.generation() == ticket.generation()
+            && matches!(journal.open_reader(ticket, partition, None),
+                Ok(Some(end)) if end.next_offset() == position.next_offset()
+                    && end.owner_epoch() == position.owner_epoch())
+    }
+
     /// Read the next records of the log `output` carries, within its limits.
     pub(super) fn poll(
         &mut self,

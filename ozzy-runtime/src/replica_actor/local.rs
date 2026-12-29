@@ -237,10 +237,10 @@ impl LocalActor {
             ingress,
             submitters,
             proposals: Proposals::default(),
-            live: VecDeque::with_capacity(config.proposal_capacity),
+            live: VecDeque::new(),
             pending: None,
             durability: Durability {
-                writes: VecDeque::with_capacity(limits.max_operations),
+                writes: VecDeque::new(),
                 sync: None,
                 evidence_through,
                 last_persisted: None,
@@ -268,6 +268,15 @@ impl LocalActor {
         limits: ozzy_replication::PipelineLimits,
     ) -> Result<ProposalBuffer, ActorError> {
         super::lease_bounded_proposal_buffer(&self.journal, limits, self.driver.limits())
+    }
+
+    /// Set `count` proposal arenas aside, each made by its first use. They
+    /// have the bounds of [`Self::lease_proposal_buffer_with_limits`].
+    pub fn reserve_proposal_arenas(
+        &self,
+        count: usize,
+    ) -> Result<super::ProposalArenas, ActorError> {
+        super::ProposalArenas::reserve(&self.journal, count, self.driver.limits())
     }
 
     /// Inspect acceptance, local durability, application, and live capacity.

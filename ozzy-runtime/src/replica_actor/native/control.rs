@@ -71,7 +71,7 @@ impl NativeIntake {
         kind: &ControlKind,
     ) -> Result<Result<Control, NativeReceive>, NativeIntakeError> {
         let Some(slot) =
-            (self.progress_start()..self.slots.len()).find(|&index| self.slot_free(index))
+            (self.progress_start()..self.slots.len()).find(|&index| self.slots.free(index))
         else {
             if self.config.progress_requests == 0 {
                 return Ok(Err(NativeReceive::Ignored));
@@ -91,6 +91,7 @@ impl NativeIntake {
             },
             hint,
         };
+        self.slots.ready(&self.config, slot)?;
         self.remaining = self.slots.len();
         if link.remote.roles & handshake::CONSUMER == 0
             || link.remote.capabilities & kind.capability == 0

@@ -60,7 +60,7 @@ async fn a_spent_budget_parks_the_handle_used_longest_ago_and_use_opens_it_again
 }
 
 #[tokio::test]
-async fn a_locked_handle_keeps_its_descriptor() {
+async fn a_locked_handle_keeps_its_descriptor_and_takes_no_room() {
     let temp = tempfile::tempdir().unwrap();
     let (pool, mut client) = pool(1);
     let lock = file(&mut client, temp.path(), "lock").await;
@@ -68,19 +68,14 @@ async fn a_locked_handle_keeps_its_descriptor() {
         handle: lock.clone(),
     };
     perform(&mut client, locked).await.unwrap();
-    let error = perform(
-        &mut client,
-        Operation::Open {
-            path: temp.path().join("other"),
-            mode: OpenMode::CreateNew,
-            direct: false,
-            data_sync: false,
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(held(&pool), 0);
+    let other = file(&mut client, temp.path(), "other").await;
+    assert_eq!(held(&pool), 1);
+    // The next one parks `other`, never the locked file.
+    let _next = file(&mut client, temp.path(), "next").await;
+    std::fs::remove_file(temp.path().join("lock")).unwrap();
     assert_eq!(read(&mut client, &lock).await.unwrap(), b"lock");
+    assert_eq!(read(&mut client, &other).await.unwrap(), b"other");
     pool.shutdown().await;
 }
 

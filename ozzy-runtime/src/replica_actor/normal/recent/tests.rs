@@ -62,12 +62,15 @@ fn operation_bound_evicts_without_growing_or_waiting_for_peers() {
         max_operations: 4,
         max_body_bytes: 1024,
     });
-    let capacity = cache.entries.capacity();
+    let mut capacity = None;
     for first in (1..=15).step_by(2) {
         cache.retain(entry(first, 2, 100), None);
         assert!(cache.operations <= 4);
         assert!(cache.entries.len() <= 2);
-        assert_eq!(cache.entries.capacity(), capacity);
+        assert_eq!(
+            *capacity.get_or_insert(cache.entries.capacity()),
+            cache.entries.capacity()
+        );
     }
     let last = cache.entries.back().unwrap();
     assert_eq!(
@@ -100,7 +103,10 @@ fn operation_bound_evicts_without_growing_or_waiting_for_peers() {
     ));
     cache.clear();
     assert_eq!((cache.operations, cache.retained_bytes), (0, 0));
-    assert_eq!(cache.entries.capacity(), capacity);
+    assert_eq!(
+        *capacity.get_or_insert(cache.entries.capacity()),
+        cache.entries.capacity()
+    );
 }
 
 #[test]

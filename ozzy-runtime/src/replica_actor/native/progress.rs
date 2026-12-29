@@ -25,9 +25,9 @@ impl NativeIntake {
     }
 
     pub(super) fn progress_work(&self, node: NodeId) -> usize {
-        self.slots[self.progress_start()..]
-            .iter()
-            .filter(|slot| {
+        self.slots
+            .used(self.progress_start()..self.slots.len())
+            .filter(|(_, slot)| {
                 slot.pending
                     .as_ref()
                     .is_some_and(|pending| pending.request.envelope.sender == node)

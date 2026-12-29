@@ -1,6 +1,8 @@
 //! The spare holds the next segment's space. A roll takes it and allocates
 //! nothing, so a device without room for another segment refuses new records
-//! instead of faulting. A preparation job allocates the spare beside writes.
+//! instead of faulting. A preparation job allocates the spare beside writes,
+//! once the active segment is a quarter full or a write or retention waits
+//! for it, so an empty partition holds one segment.
 
 use crate::profiling::{Level, log};
 use crate::replica_journal::{JournalError, error::storage_full};
@@ -17,11 +19,8 @@ pub(super) struct Spare {
     /// started before then cannot claim it.
     epoch: u64,
     running: bool,
-    /// Allocate only once the active segment passes its fill mark, or a
-    /// write or retention waits for the spare.
-    lazy: bool,
-    /// Retention waits for the spare to roll an active segment that holds
-    /// too little for the fill mark.
+    /// Retention, or a write that would roll early, waits for the spare while
+    /// the active segment holds too little for the fill mark.
     claimed: bool,
     rolls: Rolls,
 }
@@ -75,24 +74,18 @@ impl SpareWork {
 }
 
 impl Spare {
-    pub(super) fn new(lazy: bool) -> Self {
-        Self {
-            lazy,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn ready(&self) -> bool {
         self.state == State::Ready
     }
 
-    /// Whether the spare is allocated however little the active segment holds.
-    pub(super) const fn wanted(&self) -> bool {
-        !self.lazy || self.claimed
+    /// Whether an early roll waits for the spare, however little the active
+    /// segment holds.
+    pub(super) const fn claimed(&self) -> bool {
+        self.claimed
     }
 
-    /// Whether retention can roll into the spare now. If not, its allocation
-    /// is due, and a later turn asks again.
+    /// Whether an early roll can take the spare now. If not, its allocation
+    /// is due, and a later turn or write asks again.
     pub(super) fn claim(&mut self) -> bool {
         self.claimed = !self.ready();
         !self.claimed

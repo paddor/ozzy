@@ -82,7 +82,7 @@ impl Driver {
             accepted: recovered,
             committed: recovered,
             applied: recovered,
-            operations: VecDeque::with_capacity(limits.max_operations),
+            operations: VecDeque::new(),
             body_bytes: 0,
             limits,
         })

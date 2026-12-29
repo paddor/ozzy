@@ -31,7 +31,8 @@ use std::{
 pub struct Config {
     /// Device admission shares, identical to production backends.
     pub limits: Limits,
-    /// Maximum open handles, divided across configured shards.
+    /// Maximum open handles, divided across configured shards. Locked files
+    /// do not count.
     pub handles: usize,
     /// Independent bounds on dirty and durable simulated media.
     pub image: ImageLimits,

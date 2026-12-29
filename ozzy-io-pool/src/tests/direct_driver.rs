@@ -86,18 +86,11 @@ async fn direct_writes_allocation_and_explicit_barriers() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn direct_handoff_retains_canceled_buffers_and_physical_handle_capacity() {
+async fn direct_handoff_retains_canceled_buffers_and_the_file_lock() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("data");
     let gate = Gate::new(|_| true);
-    let (pool, mut clients) = Pool::with_direct_worker(
-        Config {
-            handles: 2,
-            ..config()
-        },
-        HeldDirect(gate.clone()),
-    )
-    .unwrap();
+    let (pool, mut clients) = Pool::with_direct_worker(config(), HeldDirect(gate.clone())).unwrap();
     let opening = perform(
         &mut clients[0],
         Operation::Open {
@@ -138,20 +131,6 @@ async fn direct_handoff_retains_canceled_buffers_and_physical_handle_capacity() 
         std::fs::File::open(&path).unwrap().try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
-    let error = clients[0]
-        .submit(
-            Class::Progress,
-            Operation::Open {
-                path: path.clone(),
-                mode: OpenMode::Read,
-                direct: false,
-                data_sync: false,
-            },
-        )
-        .unwrap()
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     let shutdown = pool.shutdown();
     tokio::pin!(shutdown);
     assert!(futures::poll!(&mut shutdown).is_pending());

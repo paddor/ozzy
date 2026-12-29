@@ -37,12 +37,15 @@ fn next(previous: Prefix) -> Operation {
 #[test]
 fn startup_metadata_reservations_survive_repeated_window_turnover() {
     let mut receiver = receiver();
-    let receiver_capacity = receiver.retained.capacity();
+    let mut receiver_capacity = None;
     for _ in 0..10_000 {
         let op = next(receiver.report().received);
         receiver.retain(receiver.report().channel, &[op]).unwrap();
         receiver.release(op.prefix).unwrap();
-        assert_eq!(receiver.retained.capacity(), receiver_capacity);
+        assert_eq!(
+            *receiver_capacity.get_or_insert(receiver.retained.capacity()),
+            receiver.retained.capacity()
+        );
     }
 }
 
@@ -69,7 +72,7 @@ fn revision_exhaustion_cannot_publish_partial_retention_or_release() {
 #[test]
 fn retraction_reuses_capacity_and_recovers_exhausted_revision() {
     let mut receiver = receiver();
-    let capacity = receiver.retained.capacity();
+    let mut capacity = None;
     for epoch in 2..10_002 {
         let op = next(receiver.report().received);
         receiver.retain(receiver.report().channel, &[op]).unwrap();
@@ -84,7 +87,10 @@ fn retraction_reuses_capacity_and_recovers_exhausted_revision() {
         assert_eq!(receiver.report().revision, 1);
         assert_eq!(receiver.report().received_bytes, 1);
         assert_eq!(receiver.retained.len(), 1);
-        assert_eq!(receiver.retained.capacity(), capacity);
+        assert_eq!(
+            *capacity.get_or_insert(receiver.retained.capacity()),
+            receiver.retained.capacity()
+        );
         receiver.release(op.prefix).unwrap();
     }
 }

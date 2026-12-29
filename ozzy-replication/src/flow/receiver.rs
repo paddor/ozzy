@@ -3,7 +3,7 @@ mod tests;
 
 use super::{
     Channel, FlowError, Operation, PipelineLimits, Prefix, ReceiveEpoch, Report, VecDeque, batch,
-    capacities, ledger,
+    capacities,
 };
 
 /// Local retained-body accounting. Capacity is never advertised to a sender.
@@ -35,11 +35,12 @@ impl Receiver {
             received_bytes: 0,
         };
         report.validate_shape()?;
+        capacities(limits)?;
         Ok(Self {
             report,
             released: base,
             released_bytes: 0,
-            retained: ledger(limits)?,
+            retained: VecDeque::new(),
             limits,
         })
     }

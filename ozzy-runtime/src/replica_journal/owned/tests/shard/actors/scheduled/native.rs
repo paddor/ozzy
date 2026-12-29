@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     frontend::{Binding, Kind, Link},
-    replica_actor::{NativeIntake, NativeIntakeConfig, NativeReceive},
+    replica_actor::{NativeArenas, NativeIntake, NativeIntakeConfig, NativeReceive},
     replicated::ClientAccess,
 };
 use bytes::Bytes;
@@ -94,9 +94,7 @@ fn cluster_with_window(
         if broker == 0 {
             let mut submitter = actor.take_submitter().unwrap();
             creation = Some(submitter.try_submit(create(&actor)).unwrap());
-            let buffers = (0..=window)
-                .map(|_| actor.lease_proposal_buffer().unwrap())
-                .collect();
+            let arenas = NativeArenas::new(actor.reserve_proposal_arenas(window + 1).unwrap());
             intake = Some(
                 NativeIntake::new(
                     NativeIntakeConfig {
@@ -116,7 +114,7 @@ fn cluster_with_window(
                         turn_slots: window,
                     },
                     submitter,
-                    buffers,
+                    arenas,
                 )
                 .unwrap(),
             );

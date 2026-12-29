@@ -160,6 +160,8 @@ fn full_proposal_queue_keeps_request_for_shard_retry() {
     );
     let link = link(70, 80);
     let hint = actor.authority_hint();
+    // An idle partition holds no arena, and each request makes one.
+    assert_eq!((intake.made_slots(), memory.allocated_bytes()), (0, 0));
     for writer in 40..44 {
         assert_eq!(
             intake
@@ -172,6 +174,7 @@ fn full_proposal_queue_keeps_request_for_shard_retry() {
             NativeReceive::Accepted
         );
     }
+    assert_eq!(intake.made_slots(), 4);
     let held = request(link, hint.authority, 44, 44, partition());
     let admitted_bytes = memory.allocated_bytes();
     assert_eq!(

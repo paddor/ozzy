@@ -30,8 +30,7 @@ impl LocalActor {
         changed |= self.poll_sync(cx)?;
         if self.journal.available_command_slots() != 0 {
             changed |= self.poll_pending(cx)?;
-            changed |= self.poll_release(cx)?;
-            changed |= self.poll_held_load(cx)?;
+            changed |= self.poll_releases(cx)?;
         }
         changed |= self.reply_committed()?;
         changed |= self.schedule()?;
@@ -108,29 +107,19 @@ impl LocalActor {
         Ok(true)
     }
 
-    /// Queue the proposal of a finished release step.
-    fn poll_release(&mut self, cx: &mut Context<'_>) -> Result<bool, ActorError> {
-        let Some(Poll::Ready(result)) = self.releases.step().map(|step| Pin::new(step).poll(cx))
-        else {
-            return Ok(false);
-        };
-        self.releases
-            .complete(result, self.now, &mut self.proposals)?;
-        Ok(true)
-    }
-
-    /// Finish a held-row load.
-    fn poll_held_load(&mut self, cx: &mut Context<'_>) -> Result<bool, ActorError> {
-        let Some(Poll::Ready(result)) = self
-            .releases
-            .loads
-            .step()
-            .map(|load| Pin::new(load).poll(cx))
-        else {
-            return Ok(false);
-        };
-        self.releases.loads.complete(result, self.now)?;
-        Ok(true)
+    /// Queue the proposal of a finished release step, and finish a held-row
+    /// load.
+    fn poll_releases(&mut self, cx: &mut Context<'_>) -> Result<bool, ActorError> {
+        let mut changed = false;
+        loop {
+            let polled = std::pin::pin!(self.releases.finished()).poll(cx);
+            let Poll::Ready(finished) = polled else {
+                return Ok(changed);
+            };
+            self.releases
+                .finish(finished, self.now, &mut self.proposals)?;
+            changed = true;
+        }
     }
 
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Result<bool, ActorError> {

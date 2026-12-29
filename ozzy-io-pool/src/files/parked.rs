@@ -4,7 +4,8 @@
 //! next use. The pool follows renames and removals it performs, so a parked
 //! handle still names its file; a file whose name is gone keeps its
 //! descriptor. A path that holds another file at the next use is an error.
-//! Locked files are never parked: closing one would drop the lock.
+//! Locked files are never parked: closing one would drop the lock. They do
+//! not count against the budget.
 
 use super::handles::{OwnedFile, Reservation};
 use super::{Files, Target, open_file};

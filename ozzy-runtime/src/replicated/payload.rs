@@ -9,18 +9,26 @@ use crate::returning::{Lent, LentSlot};
 
 /// The connection never allocates a replacement while transport holds its body.
 #[derive(Debug)]
-pub(crate) struct Payload(RefCell<Lent<Vec<u8>, AtomicWaker>>);
+pub(crate) struct Payload {
+    body: RefCell<Lent<Vec<u8>, AtomicWaker>>,
+    /// Reserved by the first body: most partitions send none.
+    capacity: usize,
+}
 
 impl Payload {
     pub(crate) fn waking(capacity: usize, wake: Arc<AtomicWaker>) -> Self {
-        Self(RefCell::new(Lent::new(Vec::with_capacity(capacity), wake)))
+        Self {
+            body: RefCell::new(Lent::new(Vec::new(), wake)),
+            capacity,
+        }
     }
 
     /// Lend the body. The lease reserves its return slot now, so dropping it
     /// cannot fail.
     pub(crate) fn try_take(&self) -> Option<Lease> {
-        let (mut body, slot) = self.0.borrow_mut().try_lend()?;
+        let (mut body, slot) = self.body.borrow_mut().try_lend()?;
         body.clear();
+        body.reserve_exact(self.capacity);
         Some(Lease {
             body,
             slot: Some(slot),

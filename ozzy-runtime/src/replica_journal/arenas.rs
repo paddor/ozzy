@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use ozzy_replication::{JournalGeneration, PipelineLimits};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{AppendBuffer, JournalError, SubmitError};
 use crate::memory::{Allocator, Owner};
@@ -53,6 +53,22 @@ impl Arenas {
         ))
     }
 
+    /// Set `count` arenas aside, charged to `memory` once leased.
+    pub(in crate::replica_journal) fn reserve(
+        &self,
+        count: usize,
+        memory: Option<Allocator>,
+    ) -> Result<ReservedArenas, SubmitError> {
+        let permits = u32::try_from(count).map_err(|_| SubmitError::Full)?;
+        let permits = self.permits.clone().try_acquire_many_owned(permits);
+        Ok(ReservedArenas {
+            generation: self.generation,
+            limits: self.limits,
+            permits: permits.map_err(|_| SubmitError::Full)?,
+            memory,
+        })
+    }
+
     /// Whether `buffer` came from this pool's owner generation.
     pub(in crate::replica_journal) fn owns(&self, buffer: &AppendBuffer) -> bool {
         buffer.owner_generation() == self.generation
@@ -69,6 +85,39 @@ impl Arenas {
 
     pub(in crate::replica_journal) const fn limits(&self) -> PipelineLimits {
         self.limits
+    }
+}
+
+/// Arenas set aside at startup and made on demand. Until then one costs only
+/// its permit, and a lease never finds the pool empty.
+#[derive(Debug)]
+pub(crate) struct ReservedArenas {
+    generation: JournalGeneration,
+    limits: PipelineLimits,
+    permits: OwnedSemaphorePermit,
+    memory: Option<Allocator>,
+}
+
+impl ReservedArenas {
+    /// Arenas not leased yet.
+    pub(crate) fn available(&self) -> usize {
+        self.permits.num_permits()
+    }
+
+    /// The largest arena one lease may ask for.
+    pub(crate) const fn limits(&self) -> PipelineLimits {
+        self.limits
+    }
+
+    /// Make one of the reserved arenas with `limits`. `None` once all are out.
+    pub(crate) fn lease(&mut self, limits: PipelineLimits) -> Option<AppendBuffer> {
+        let permit = self.permits.split(1)?;
+        Some(AppendBuffer::new_with_memory(
+            self.generation,
+            limits,
+            permit,
+            self.memory.clone(),
+        ))
     }
 }
 

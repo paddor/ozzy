@@ -6,7 +6,7 @@ use ozzy_replication::WriteTicket;
 use std::collections::VecDeque;
 
 /// Queued writes, and the one sync that can run beside them.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(in crate::replica_actor) struct Writes {
     /// In admission order, with their body bytes.
     queued: VecDeque<(JournalCompletion<WriteTicket>, usize)>,
@@ -22,13 +22,6 @@ pub(super) enum Settled {
 }
 
 impl Writes {
-    pub(in crate::replica_actor) fn with_capacity(writes: usize) -> Self {
-        Self {
-            queued: VecDeque::with_capacity(writes),
-            sync: None,
-        }
-    }
-
     pub(in crate::replica_actor) fn shrink(&mut self) {
         self.queued.shrink_to_fit();
     }

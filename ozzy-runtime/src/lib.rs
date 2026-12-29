@@ -24,6 +24,7 @@ mod peer_sessions;
 pub use ozzy_telemetry as profiling;
 mod reader_service;
 mod returning;
+mod scratch;
 mod secret_key;
 pub mod security;
 pub use secret_key::{KeyError, SecretKey};

@@ -37,9 +37,11 @@ pub use local::{LocalActor, LocalActorConfig};
 mod native;
 mod normal;
 mod periodic;
+mod reserved;
 pub use native::{
-    NativeAccess, NativeIntake, NativeIntakeConfig, NativeIntakeError, NativeReceive,
+    NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, NativeIntakeError, NativeReceive,
 };
+pub use reserved::ProposalArenas;
 mod reader_cursor;
 mod release_turns;
 mod response;
@@ -192,6 +194,12 @@ impl ReplicaActor {
         limits: PipelineLimits,
     ) -> Result<ProposalBuffer, ActorError> {
         lease_bounded_proposal_buffer(&self.journal, limits, self.config.transfer)
+    }
+
+    /// Set `count` proposal arenas aside, each made by its first use. They
+    /// have the bounds of [`Self::lease_proposal_buffer_with_limits`].
+    pub fn reserve_proposal_arenas(&self, count: usize) -> Result<ProposalArenas, ActorError> {
+        ProposalArenas::reserve(&self.journal, count, self.config.transfer)
     }
 
     async fn shutdown(&mut self) -> Result<(), ActorError> {

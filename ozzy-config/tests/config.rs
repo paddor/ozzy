@@ -342,6 +342,31 @@ fn no_incidental_256_partition_limit() {
 }
 
 #[test]
+fn a_topic_has_no_more_partitions_than_a_group_can_plan() {
+    let validate = |partitions, max_append_bytes| {
+        let mut config = single();
+        let topic = config.topics.get_mut("orders").unwrap();
+        topic.partitions = partitions;
+        topic.max_append_bytes = max_append_bytes;
+        config
+            .validate()
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(validate(1024, 8 << 20), Ok(()));
+    let refused = validate(1025, 8 << 20).unwrap_err();
+    assert!(refused.contains("topics.orders.partitions"), "{refused}");
+    assert!(refused.contains("at most 1024 partitions"), "{refused}");
+    // The plan of a group names every partition within one append.
+    let fits = ozzy_proto::group::max_partitions(64 << 10);
+    assert!(ozzy_proto::group::plan_bytes(1, fits) <= 64 << 10);
+    assert!(ozzy_proto::group::plan_bytes(1, fits + 1) > 64 << 10);
+    let fits = u32::try_from(fits).unwrap();
+    assert_eq!(validate(fits, 64 << 10), Ok(()));
+    assert!(validate(fits + 1, 64 << 10).is_err());
+}
+
+#[test]
 fn explicit_ids_are_constraints_and_generation_must_be_unique_nonzero() {
     let mut config = single();
     config.cluster.id = Some(Uuid::from_u128(1000));
@@ -623,6 +648,13 @@ fn a_process_that_may_open_too_few_files_is_refused() {
     config.limits.max_clients = 100;
     let laptop = config.brokers.get_mut("laptop").unwrap();
     laptop.devices.get_mut("ssd").unwrap().workers.open_handles = 1000;
+    // Each partition holds its lock.
+    let locks: u64 = config
+        .topics
+        .values()
+        .map(|t| u64::from(t.partitions))
+        .sum();
+    assert!(locks > 0);
     let config = config.validate().unwrap();
     let plan = |open_files| {
         let host = HostResources {
@@ -631,9 +663,12 @@ fn a_process_that_may_open_too_few_files_is_refused() {
         };
         config.broker_plan("laptop", &host).map(|_| ())
     };
-    plan(1656).unwrap();
-    let error = plan(1655).unwrap_err().to_string();
-    assert!(error.contains("1656 open files"), "{error}");
+    plan(1656 + locks).unwrap();
+    let error = plan(1655 + locks).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("{} open files", 1656 + locks)),
+        "{error}"
+    );
     assert!(error.contains("LimitNOFILE"), "{error}");
 }
 

@@ -186,14 +186,8 @@ fn fixture_with(
         (2, 2 * 98)
     );
     assert!(config.buffer_limits(7).is_none());
-    let buffers = (0..config.required_buffers().unwrap())
-        .map(|index| {
-            actor
-                .lease_proposal_buffer_with_limits(config.buffer_limits(index).unwrap())
-                .unwrap()
-        })
-        .collect();
-    let intake = NativeIntake::new(config, submitter, buffers).unwrap();
+    let arenas = NativeArenas::new(actor.reserve_proposal_arenas(7).unwrap());
+    let intake = NativeIntake::new(config, submitter, arenas).unwrap();
     (actor, intake)
 }
 

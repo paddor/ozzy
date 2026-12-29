@@ -1,6 +1,6 @@
 //! Trusted client authorization and bounded logical writer assignments.
 
-use super::{NativeIntakeError, Slot};
+use super::{NativeIntakeError, Slots};
 use crate::{frontend::Link, replicated::ClientAccess};
 use ozzy_proto::{LinkSessionId, NodeId, ProducerId};
 
@@ -90,7 +90,7 @@ struct Writer {
     revoked: bool,
 }
 
-/// Entries own no payload or authority. All arenas and slots are preallocated.
+/// Entries own no payload or authority. Every slot has its arena reserved.
 #[derive(Debug)]
 pub(super) struct Writers {
     access: NativeAccess,
@@ -162,7 +162,7 @@ impl Writers {
         &mut self,
         link: Link,
         producer: ProducerId,
-        slots: &[Slot],
+        slots: &Slots,
         stride: usize,
     ) -> Option<usize> {
         if let Some(index) = self.assigned(link.binding.peer, producer) {
@@ -214,7 +214,7 @@ impl Writers {
         &mut self,
         link: Link,
         producer: ProducerId,
-        slots: &[Slot],
+        slots: &Slots,
         stride: usize,
     ) {
         for (index, entry) in self.entries.iter_mut().enumerate() {
@@ -230,7 +230,7 @@ impl Writers {
                 continue;
             }
             entry.revoked = !same_client;
-            for slot in &slots[index * stride..(index + 1) * stride] {
+            for (_, slot) in slots.used(index * stride..(index + 1) * stride) {
                 if let Some(pending) = &slot.pending {
                     pending.proposal.fence_unadmitted();
                 }
@@ -261,7 +261,7 @@ impl Writers {
 
     pub(super) fn reclaim(
         &mut self,
-        slots: &[Slot],
+        slots: &Slots,
         stride: usize,
         current: &mut impl FnMut(NodeId) -> Option<Link>,
     ) {
@@ -296,8 +296,6 @@ impl Writers {
     }
 }
 
-fn idle(slots: &[Slot], index: usize, stride: usize) -> bool {
-    slots[index * stride..(index + 1) * stride]
-        .iter()
-        .all(|slot| slot.buffer.is_some() && !slot.active())
+fn idle(slots: &Slots, index: usize, stride: usize) -> bool {
+    (index * stride..(index + 1) * stride).all(|slot| slots.idle(slot))
 }

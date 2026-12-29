@@ -36,7 +36,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const LIMITS: DataLimits = DataLimits {
     envelope: EnvelopeLimits {
-        max_metadata_bytes: 16 * 1024,
+        max_metadata_bytes: 64 * 1024,
         max_payload_bytes: 64 * 1024,
     },
     max_records: 64,

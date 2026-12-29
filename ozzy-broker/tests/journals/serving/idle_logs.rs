@@ -175,6 +175,45 @@ async fn idle_logs_share_a_small_descriptor_budget_and_one_lock() {
     }
 }
 
+/// A broker holds more configured partitions than `open_handles`: the lock
+/// each of them keeps takes no share. An idle one holds a single segment.
+#[tokio::test(flavor = "current_thread")]
+async fn more_partitions_than_open_handles_start_and_hold_one_segment_each() {
+    const PARTITIONS: usize = 12;
+    let root = tempfile::tempdir().unwrap();
+    let runtime = WriterRuntime::new().unwrap();
+    let deployment = deployment_with(root.path(), DeploymentMode::Single, 1, |config| {
+        for topic in config.topics.values_mut() {
+            topic.partitions = PARTITIONS as u32;
+        }
+        for broker in config.brokers.values_mut() {
+            for device in broker.devices.values_mut() {
+                device.workers.open_handles = 8;
+            }
+        }
+    });
+    let brokers = start_brokers(&runtime, deployment).await;
+    let open = open_below(root.path());
+    let locks = open.iter().filter(|path| path.ends_with("group.lock"));
+    assert_eq!(locks.count(), PARTITIONS);
+    assert!(open.len() <= PARTITIONS + 8, "{} descriptors", open.len());
+    let mut spares = 0;
+    let mut directories = vec![root.path().to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            spares += usize::from(path.ends_with("spare.log"));
+            if path.is_dir() {
+                directories.push(path);
+            }
+        }
+    }
+    assert_eq!(spares, 0);
+    for broker in brokers {
+        broker.shutdown().await.unwrap();
+    }
+}
+
 /// A log holds segments of the size its spec names, another log of the
 /// same class those of the class, and both keep theirs over a restart.
 #[tokio::test(flavor = "current_thread")]

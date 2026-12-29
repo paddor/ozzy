@@ -409,14 +409,13 @@ With the `aio` backend (the Linux default), segment data writes use a separate
   4 KiB `O_DSYNC` write took 1.6 ms there and 0.65 ms into written blocks. So
   every new segment, from a roll or from a log a new view installs, takes the
   spare when there is one.
-- A job beside writes allocates the spare at full capacity: at open and
-  after each roll, installation, and cleanup. A roll waits for it, so it
-  needs no new space. The job runs on the data workers, so roll
-  publications on the progress workers never queue behind an allocation.
-- A runtime log allocates its spare only once the active segment is a
-  quarter full, or when a write or retention waits for it to roll. Until then
-  every append fits the active segment beside the reserve a missing spare calls
-  for.
+- A job beside writes allocates the spare at full capacity once the active
+  segment is a quarter full, or when a write or retention waits for it to
+  roll. Until then every append fits the active segment beside the reserve a
+  missing spare calls for, and an empty partition holds one segment. A roll
+  waits for the spare, so it needs no new space. The job runs on the data
+  workers, so roll publications on the progress workers never queue behind an
+  allocation.
 - Preallocation keeps the file length, so an append past it extends the
   file. ext4 runs such a direct write synchronously in `io_submit`, under the
   exclusive inode lock, so a device's appends run one at a time. Below the
@@ -701,7 +700,7 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
 - Cleanup renames one unselected segment file to `segments/spare.log` instead
   of unlinking it, unless a spare with written bytes exists. It replaces a
   preallocated spare, which has none. So a byte-limited partition can use one
-  segment more than `max_bytes` on disk. A runtime log whose active segment
+  segment more than `max_bytes` on disk. A partition whose active segment
   is under a quarter full wants no spare and unlinks instead.
 - Only a segment older than the active one becomes the spare. A file an
   interrupted attempt left behind can have an ID that the next segment takes

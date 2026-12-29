@@ -22,7 +22,7 @@ use ozzy_replication::{
 use ozzy_runtime::{
     frontend::{ClockNow, ClockTrust},
     replica_actor::{
-        ActorConfig, NativeAccess, NativeIntake, NativeIntakeConfig, PartitionActor,
+        ActorConfig, NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
         SharedReaderConfig, SyncBatchTarget,
     },
     replica_journal::{
@@ -99,16 +99,12 @@ pub(super) fn services(
         turn_slots: 16,
     };
     let count = config.required_buffers().ok_or("native arena overflow")?;
-    let buffers = (0..count)
-        .map(|slot| {
-            let limits = config.buffer_limits(slot).ok_or("native arena layout")?;
-            actor
-                .lease_proposal_buffer_with_limits(limits)
-                .map_err(|error| failure(&error))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let arenas = actor
+        .reserve_proposal_arenas(count)
+        .map_err(|error| failure(&error))?;
     let submitter = actor.take_submitter().ok_or("missing native lane")?;
-    let intake = NativeIntake::new(config, submitter, buffers).map_err(|error| failure(&error))?;
+    let intake = NativeIntake::new(config, submitter, NativeArenas::new(arenas))
+        .map_err(|error| failure(&error))?;
     Ok((bootstrap, intake))
 }
 
@@ -297,6 +293,5 @@ pub(super) fn journal_config(index: usize, shape: Shape, group: usize) -> OwnedC
             concurrent_reads: 2,
         },
         producer_idle: (group == DEDUP_GROUP).then(|| shape.idle()),
-        lazy_spare: false,
     }
 }

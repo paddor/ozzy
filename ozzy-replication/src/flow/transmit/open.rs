@@ -78,7 +78,7 @@ impl Transmitter {
     }
 
     /// Move the ledger to a verified report: accept PUB progress on the same
-    /// channel, reopen on a new one, or install the reserved ledger. Returns
+    /// channel, reopen on a new one, or start a ledger. Returns
     /// false when same-channel progress no longer applies.
     fn adopt(
         &mut self,
@@ -92,11 +92,7 @@ impl Transmitter {
             }
             Some(sender) => sender.reopen(report, received).map(|()| true),
             None => {
-                self.sender = Some(Sender::from_checked_report(
-                    report,
-                    self.limits,
-                    std::mem::take(&mut self.spare),
-                ));
+                self.sender = Some(Sender::from_checked_report(report, self.limits));
                 Ok(true)
             }
         }

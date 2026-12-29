@@ -34,8 +34,9 @@ use ozzy_runtime::{
     dispatch::Class,
     frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
     replica_actor::{
-        GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeAccess, NativeIntake,
-        NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus, TopicTopology,
+        GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeAccess, NativeArenas,
+        NativeIntake, NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus,
+        TopicTopology,
     },
 };
 use std::{
@@ -142,6 +143,7 @@ pub(super) async fn run(
         serve(&shard, &mut state, &mut binding, &standing).await
     }
     .await;
+    let result = shard.stopping(result);
     // Services and bootstraps go before their actors.
     drop(state.partitions);
     drop(state.outbound);

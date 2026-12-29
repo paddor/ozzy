@@ -13,7 +13,7 @@ use ozzy_proto::{
 };
 
 use super::{PendingProposal, ProposalOutcome, ProposalSubmitError, ProposalSubmitter};
-use crate::{frontend::Link, replica_journal::ProposalBuffer};
+use crate::frontend::Link;
 
 mod access;
 mod completion;
@@ -22,6 +22,7 @@ mod control;
 mod error;
 mod prepare;
 mod progress;
+mod slots;
 mod timing;
 mod work;
 pub use access::NativeAccess;
@@ -31,6 +32,8 @@ pub use config::NativeIntakeConfig;
 use config::validate;
 pub use error::NativeIntakeError;
 use prepare::{PrepareFailure, prepare_failure};
+pub use slots::NativeArenas;
+use slots::{Slot, Slots};
 use timing::Timing;
 
 /// Joined progress updates tracked inline per batch.
@@ -79,23 +82,6 @@ struct Reply {
     frame: Option<Message>,
 }
 
-#[derive(Debug)]
-struct Slot {
-    buffer: Option<ProposalBuffer>,
-    pending: Option<Pending>,
-    reply: Option<Reply>,
-    /// A prepared progress update held for, or riding in, this partition's
-    /// progress proposal.
-    batch: Option<Batched>,
-}
-
-impl Slot {
-    /// Whether the slot owns a proposal or a reply.
-    const fn active(&self) -> bool {
-        self.pending.is_some() || self.reply.is_some()
-    }
-}
-
 /// One progress update outside its own proposal.
 #[derive(Debug)]
 struct Batched {
@@ -119,7 +105,7 @@ enum BatchState {
 pub struct NativeIntake {
     config: NativeIntakeConfig,
     submitter: ProposalSubmitter,
-    slots: Vec<Slot>,
+    slots: Slots,
     metadata: Vec<u8>,
     next: usize,
     remaining: usize,
@@ -146,16 +132,16 @@ pub struct NativeIntake {
 
 impl NativeIntake {
     /// Leases come from this partition actor before shared scheduling starts.
-    /// Requires exactly `config.required_buffers()`
-    /// nonempty-capacity, empty arenas. Dynamic clients have independent
+    /// `arenas` reserves exactly `config.required_buffers()`, each made by the
+    /// first request of its slot. Dynamic clients have independent
     /// rejection slots. The caller backs ingress with shard/lane reservations.
     pub fn new(
         config: NativeIntakeConfig,
         submitter: ProposalSubmitter,
-        buffers: Vec<ProposalBuffer>,
+        arenas: NativeArenas,
     ) -> Result<Self, NativeIntakeError> {
-        validate(&config, &buffers)?;
-        let active = vec![0; buffers.len().div_ceil(64)];
+        let count = validate(&config, &arenas)?;
+        let active = vec![0; count.div_ceil(64)];
         let progress_start = config
             .access
             .required_buffers(config.requests_per_writer)
@@ -164,15 +150,7 @@ impl NativeIntake {
             writers: Writers::new(config.access.clone()),
             config,
             submitter,
-            slots: buffers
-                .into_iter()
-                .map(|buffer| Slot {
-                    buffer: Some(buffer),
-                    pending: None,
-                    reply: None,
-                    batch: None,
-                })
-                .collect(),
+            slots: Slots::new(count, arenas),
             metadata: Vec::with_capacity(256),
             next: 0,
             remaining: 0,
@@ -235,6 +213,7 @@ impl NativeIntake {
         // New input may target an already visited slot. Complete a fresh bounded
         // scan so its completion receiver is polled before the scheduler sleeps.
         self.remaining = self.slots.len();
+        self.slots.ready(&self.config, slot)?;
         let prepared = self.prepare(slot, packet, link, hint);
         match prepared {
             Ok(command) => {
@@ -289,9 +268,10 @@ impl NativeIntake {
         hint: AuthorityHint,
     ) -> Result<NativeReceive, NativeIntakeError> {
         let slot = self.writers.rejection_slot(peer, self.stride());
-        if !self.slot_free(slot) {
+        if !self.slots.free(slot) {
             return Ok(NativeReceive::Busy);
         }
+        self.slots.ready(&self.config, slot)?;
         self.reject(slot, request, refusal, hint)?;
         self.remaining = self.slots.len();
         Ok(NativeReceive::Accepted)
@@ -317,11 +297,6 @@ impl NativeIntake {
         )?;
         let peer = self.writers.peer(link.binding.peer)?;
         Some((peer, packet))
-    }
-
-    fn slot_free(&self, index: usize) -> bool {
-        let slot = &self.slots[index];
-        slot.buffer.is_some() && !slot.active() && slot.batch.is_none()
     }
 
     fn select_writer(
@@ -364,7 +339,7 @@ impl NativeIntake {
         } else {
             first + 1..first + 1 + self.config.requests_per_writer
         };
-        range.into_iter().find(|&index| self.slot_free(index))
+        range.into_iter().find(|&index| self.slots.free(index))
     }
 
     /// Observe at most `turn_slots` slots. `current` returns the latest link;
@@ -432,6 +407,12 @@ impl NativeIntake {
     #[cfg(test)]
     pub(crate) const fn progress_riders(&self) -> usize {
         self.progress_riders
+    }
+
+    /// Request slots that hold an arena.
+    #[cfg(test)]
+    pub(crate) fn made_slots(&self) -> usize {
+        self.slots.made()
     }
 
     /// Cursor-update proposals this intake submitted.

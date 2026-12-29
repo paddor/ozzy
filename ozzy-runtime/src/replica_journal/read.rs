@@ -259,10 +259,6 @@ impl ReplicaJournal {
     /// Read available confirmed records into an empty leased arena.
     /// Backpressure returns that arena unchanged. Dropping an admitted completion
     /// does not cancel disk execution; it releases the finished output safely.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return reusable arena ownership on backpressure"
-    )]
     pub fn read_partition(
         &mut self,
         cursor: PartitionReadCursor,
@@ -274,10 +270,6 @@ impl ReplicaJournal {
 
     /// Resident selections go straight to the application thread. Cold reads
     /// run as a bounded detached read job and keep arena ownership.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return reusable arena ownership on backpressure"
-    )]
     pub(crate) fn read_delivery(
         &mut self,
         cursor: PartitionReadCursor,
@@ -287,10 +279,6 @@ impl ReplicaJournal {
         self.submit_partition_read(cursor, limits, buffer, delivery::ReadReply::Direct)
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "return reusable arena ownership on backpressure"
-    )]
     fn submit_partition_read<T: 'static>(
         &mut self,
         cursor: PartitionReadCursor,

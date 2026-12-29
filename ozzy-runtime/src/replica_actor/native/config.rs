@@ -1,7 +1,6 @@
 //! Fixed per-partition native intake resources and their startup checks.
 
-use super::{NativeAccess, NativeIntakeError};
-use crate::replica_journal::ProposalBuffer;
+use super::{NativeAccess, NativeArenas, NativeIntakeError};
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, append, data::DataLimits};
 
 /// Fixed per-partition resources. The broker link and its HELLO are shared;
@@ -44,6 +43,22 @@ impl NativeIntakeConfig {
             .checked_add(self.progress_requests)
     }
 
+    /// Whether slot `index` takes APPENDs.
+    pub(super) fn appends(&self, index: usize) -> bool {
+        let stride = self.requests_per_writer + 1;
+        index < self.access.writer_count() * stride && !index.is_multiple_of(stride)
+    }
+
+    /// One slot of each kind: open, APPEND, rejection, and consumer control.
+    pub(super) fn slot_kinds(&self) -> impl Iterator<Item = usize> {
+        let count = self.required_buffers().unwrap_or(0);
+        let writers = self.access.writer_count() * (self.requests_per_writer + 1);
+        let control = count.saturating_sub(self.progress_requests);
+        [0, 1, writers, control]
+            .into_iter()
+            .filter(move |&index| index < count)
+    }
+
     /// Exact arena profile for a startup slot. APPEND slots cover the complete
     /// canonical request. Writer-open slots need at most 65 bytes; independent
     /// rejection slots never prepare a body; consumer control slots hold one
@@ -83,32 +98,28 @@ impl NativeIntakeConfig {
     }
 }
 
+/// How many slots an intake of `config` has, once `arenas` covers them all.
 pub(super) fn validate(
     config: &NativeIntakeConfig,
-    buffers: &[ProposalBuffer],
-) -> Result<(), NativeIntakeError> {
+    arenas: &NativeArenas,
+) -> Result<usize, NativeIntakeError> {
     config.access.validate(config.local)?;
-    let count = config.required_buffers();
+    let count = config
+        .required_buffers()
+        .ok_or(NativeIntakeError::Configuration)?;
     if config.local.as_bytes() == &[0; 16]
         || config.group.as_bytes() == &[0; 16]
         || config.partition.as_bytes() == &[0; 16]
         || config.requests_per_writer == 0
         || config.progress_batch == 0
-        || count != Some(buffers.len())
-        || buffers.len() > 1024
+        || count > 1024
         || !(1..=1024).contains(&config.turn_slots)
         || config.limits.max_records == 0
         || config.limits.max_parts == 0
         || config.limits.envelope.max_metadata_bytes < 107
-        || buffers.iter().enumerate().any(|(index, buffer)| {
-            !buffer.is_empty()
-                || buffer.limits().max_operations == 0
-                || config
-                    .buffer_limits(index)
-                    .is_none_or(|limits| limits.max_body_bytes > buffer.limits().max_body_bytes)
-        })
+        || !arenas.cover(config)
     {
         return Err(NativeIntakeError::Configuration);
     }
-    Ok(())
+    Ok(count)
 }

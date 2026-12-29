@@ -281,7 +281,7 @@ impl Ingress {
         limits: PipelineLimits,
     ) -> (Self, Vec<ProposalSubmitter>) {
         let queue = Rc::new(Queue {
-            submissions: RefCell::new(VecDeque::with_capacity(slots)),
+            submissions: RefCell::new(VecDeque::new()),
             outstanding: Cell::new(0),
             slots,
             closed: CloseSignal::default(),

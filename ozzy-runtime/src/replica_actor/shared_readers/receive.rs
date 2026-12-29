@@ -112,7 +112,7 @@ impl SharedReaders {
                     ..packet.envelope
                 },
                 ack,
-                &mut self.metadata,
+                self.metadata.room(),
                 client.link.send.envelope,
             )
             .map_err(|_| Failure::new(code::MALFORMED))?;
@@ -154,7 +154,7 @@ impl SharedReaders {
                 ..packet.envelope
             },
             unsubscribe,
-            &mut self.metadata,
+            self.metadata.room(),
             client.link.send.envelope,
         )
         .map_err(|_| Failure::new(code::MALFORMED))?;
@@ -273,7 +273,7 @@ impl SharedReaders {
                 detail,
                 diagnostic: "",
             },
-            &mut self.metadata,
+            self.metadata.room(),
             client.link.send.envelope,
         )
         .map_err(|_| ActorError::Limits)?;

@@ -49,7 +49,7 @@ pub use schema::{
     PartitionOverride, QueueBudget, ReadBytes, ResourceLimits, Shard, StorageWorkers, Topic,
     TopicClass, TopicDeduplication, TopicDelay, Topology, segment_fits,
 };
-pub use validate::ValidatedDeployment;
+pub use validate::{ValidatedDeployment, check_partitions};
 
 /// Invalid input, unsupported settings, or a mismatch with persisted identity.
 #[derive(Debug, thiserror::Error)]

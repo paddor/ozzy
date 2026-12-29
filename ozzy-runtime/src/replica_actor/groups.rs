@@ -13,6 +13,7 @@ mod state;
 use super::deadline::Earliest;
 use super::{NativeIntakeError, PendingProposal, ProposalSubmitter};
 use crate::replica_journal::ProposalBuffer;
+use crate::scratch::Scratch;
 use omq_tokio::Message;
 use ozzy_proto::{
     ConsumerGroupId, EnvelopeLimits, GroupId, LinkSessionId, NodeId, Opcode, PartitionIncarnation,
@@ -88,7 +89,7 @@ pub struct GroupCoordinatorConfig {
 impl GroupCoordinatorConfig {
     /// Canonical body bytes of the largest plan this coordinator may propose.
     pub fn plan_bytes(&self) -> usize {
-        341 + 48 * self.max_members + 122 * self.topology.partitions.len()
+        group::plan_bytes(self.max_members, self.topology.partitions.len())
     }
 
     fn validate(&self) -> Result<(), NativeIntakeError> {
@@ -142,7 +143,7 @@ pub struct GroupCoordinator {
     deletions: Vec<DeleteProposal>,
     groups: BTreeMap<String, GroupState>,
     replies: VecDeque<Reply>,
-    metadata: Vec<u8>,
+    metadata: Scratch,
     scope: Option<Scope>,
 }
 
@@ -173,7 +174,7 @@ impl GroupCoordinator {
             return Err(NativeIntakeError::Configuration);
         }
         Ok(Self {
-            metadata: Vec::with_capacity(config.limits.max_metadata_bytes),
+            metadata: Scratch::new(config.limits.max_metadata_bytes),
             config,
             submitter,
             arenas,

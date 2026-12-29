@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     frontend::{Binding, Kind, Link},
-    replica_actor::{NativeAccess, NativeIntake, NativeIntakeConfig, NativeReceive},
+    replica_actor::{NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, NativeReceive},
     replicated::ClientAccess,
 };
 use bytes::Bytes;
@@ -114,25 +114,12 @@ fn intake_access_profile(
         progress_batch: 1,
         turn_slots: 2,
     };
-    let buffers = (0..config.access.required_buffers(1).unwrap())
-        .map(|index| {
-            let mut buffer = actor
-                .lease_proposal_buffer_with_limits(config.buffer_limits(index).unwrap())
-                .unwrap();
-            if let Some((control, data)) = capacities {
-                let stride = config.requests_per_writer + 1;
-                buffer
-                    .bind_owner(if index.is_multiple_of(stride) {
-                        control
-                    } else {
-                        data
-                    })
-                    .unwrap();
-            }
-            buffer
-        })
-        .collect();
-    NativeIntake::new(config, actor.take_submitter().unwrap(), buffers).unwrap()
+    let count = config.access.required_buffers(1).unwrap();
+    let mut arenas = NativeArenas::new(actor.reserve_proposal_arenas(count).unwrap());
+    if let Some((control, data)) = capacities {
+        arenas = arenas.charged(data.clone(), control.clone());
+    }
+    NativeIntake::new(config, actor.take_submitter().unwrap(), arenas).unwrap()
 }
 
 fn envelope(opcode: Opcode, link: Link, id: u8) -> Envelope {

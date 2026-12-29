@@ -68,6 +68,19 @@ impl PartitionActor {
         }
     }
 
+    /// Set `count` proposal arenas aside for a shard-local service, each made
+    /// by its first use.
+    pub fn reserve_proposal_arenas(
+        &self,
+        count: usize,
+    ) -> Result<crate::replica_actor::ProposalArenas, ActorError> {
+        match self {
+            Self::Local(actor) => actor.reserve_proposal_arenas(count),
+            Self::Replicated(actor) => actor.reserve_proposal_arenas(count),
+            Self::Recovering(_) => Err(ActorError::StartupMismatch),
+        }
+    }
+
     /// Take one remaining fixed submission lane for shard-local services.
     pub fn take_submitter(&mut self) -> Option<ProposalSubmitter> {
         match self {

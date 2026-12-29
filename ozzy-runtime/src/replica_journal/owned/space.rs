@@ -7,22 +7,12 @@ use super::spare::{Spare, SpareDone, SpareWork};
 use super::{GroupJournal, JournalOwner, OwnedJournal};
 use ozzy_journal_segment::DirectoryError;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Space {
     pub(super) spare: Spare,
     pub(super) length: Length,
     /// What the last checkpoint and its log had no room for.
     pub(super) lacked: Option<Lacked>,
-}
-
-impl Space {
-    pub(super) fn new(lazy_spare: bool) -> Self {
-        Self {
-            spare: Spare::new(lazy_spare),
-            length: Length::default(),
-            lacked: None,
-        }
-    }
 }
 
 /// Captured space job.
@@ -84,14 +74,14 @@ impl OwnedJournal {
             .map(SpaceWork::Length)
     }
 
-    /// Whether the store holds a spare now: always, or a lazy one once its
-    /// active segment passes the fill mark or a roll waits for the spare.
+    /// Whether the store holds a spare now: once its active segment passes
+    /// the fill mark, or a roll waits for the spare.
     /// Below the mark every append still fits the active segment beside the
     /// reserve a missing spare calls for.
     pub(super) fn spare_due(&self, journal: &GroupJournal) -> bool {
         let capacity = journal.writer().header().capacity();
         let written = journal.writer().written_position().end_offset();
-        self.space.spare.wanted()
+        self.space.spare.claimed()
             || self.room.awaiting_spare()
             || written.saturating_add(self.writeback.queued_bytes() as u64) >= capacity / 4
     }

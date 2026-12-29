@@ -12,7 +12,7 @@ async fn earliest(clock: &SdkClock, client: &Client) -> u64 {
         Err(ozzy_runtime::replicated::TopicReaderError::RetentionGap { earliest, .. }) => earliest,
         Err(error) => panic!("{error}"),
     };
-    reader.close().await.unwrap();
+    progress(clock, reader.close()).await.unwrap();
     earliest.get()
 }
 
