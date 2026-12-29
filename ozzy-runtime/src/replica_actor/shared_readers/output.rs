@@ -40,6 +40,7 @@ impl SharedReaders {
             // Keep subscriptions until there is room for their possible
             // failure reply. A blocked reply must not erase another cursor.
             if slot.pending.is_none()
+                && slot.wants_visit()
                 && self.rejection.is_none()
                 && let Some(link) = self.links.get(slot.peer)
             {
@@ -48,7 +49,7 @@ impl SharedReaders {
                 let answered = output(slot, &mut visit, limits, &mut buffers, cx);
                 drop(buffers);
                 match answered {
-                    Ok(changed) => served |= changed,
+                    Ok(changed) => served |= flush(&mut slot.pending, cx, send)? | changed,
                     Err(error) => {
                         let slot = self.slots.remove(index);
                         self.slots_changed();
@@ -130,9 +131,6 @@ fn output(
         return open_reply(slot, visit, limits, &mut buffers.metadata, cx);
     }
     let delivery = &mut slot.delivery;
-    if !delivery.schedule.is_runnable() {
-        return Ok(false);
-    }
     let Some(ticket) = visit.ticket else {
         return Err(Failure::new(code::NOT_ADMITTED));
     };

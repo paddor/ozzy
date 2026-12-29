@@ -227,14 +227,15 @@ impl PartitionActors {
                 .is_some_and(|&slot| self.slots[slot].actor.observe_route(route))
     }
 
-    /// Visit partitions with input, a wakeup, a refused send, or a due timer,
-    /// at most `turn_actors` of them. Pending file work never blocks another
-    /// actor. As a safety net for a wakeup nobody registered, also visit the
-    /// next `turn_actors` partitions every 100 ms, so a shard with
-    /// more partitions takes that many intervals to see each once.
+    /// Visit partitions with input, a wakeup, or a due timer, at most
+    /// `turn_actors` of them. Pending file work never blocks another actor. As a
+    /// safety net for a wakeup nobody registered, also visit the next
+    /// `turn_actors` partitions every 100 ms, so a shard with more partitions
+    /// takes that many intervals to see each once.
     ///
-    /// `try_send` must return the owning message on `Full` and arrange a wakeup
-    /// when capacity returns. Timer observations come from the broker/simulator.
+    /// `try_send` must return the owning message on `Full` and wake the context
+    /// it got, the partition's own, when capacity returns: nothing else has the
+    /// partition send again. Timer observations come from the broker/simulator.
     /// Cancellation retains every admitted storage operation.
     pub fn poll_progress(
         &mut self,
@@ -324,19 +325,16 @@ impl PartitionActors {
         if let Some(log) = &mut held.log {
             changed |= log.poll(&mut held.actor, cx, now);
         }
-        let Some(native) = &mut held.native else {
+        let Some(NativeService { intake, links }) = &mut held.native else {
             return Ok(changed);
         };
-        native
-            .intake
-            .poll_progress(
-                cx,
-                held.actor.authority_hint(),
-                |peer| native.links.get(peer),
-                &mut *try_send,
-            )
-            .map(|advanced| changed || advanced)
-            .map_err(|source| PartitionError::Native { group, source })
+        let generation = links.generation();
+        let hint = held.actor.authority_hint();
+        let advanced = intake
+            .poll_progress(cx, hint, |peer| links.get(peer), &mut *try_send)
+            .map_err(|source| PartitionError::Native { group, source })?;
+        intake.release_closed(generation, |peer| links.get(peer));
+        Ok(changed || advanced)
     }
 
     /// Drain every partition concurrently, including after one partition errors.

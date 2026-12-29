@@ -18,6 +18,8 @@ struct Writer {
 pub(super) struct Writers {
     entries: Vec<Option<Writer>>,
     clients: Vec<Option<NodeId>>,
+    /// Generation of the links that every entry was checked against.
+    checked: Option<u64>,
 }
 
 impl Writers {
@@ -25,6 +27,7 @@ impl Writers {
         Self {
             entries: vec![None; config.writers],
             clients: vec![None; config.clients],
+            checked: None,
         }
     }
 
@@ -140,37 +143,51 @@ impl Writers {
         self.entries.get(writer)?.map(|entry| entry.producer)
     }
 
+    /// Free the entries of clients without a link. There can be new ones only
+    /// once `generation`, read before the links, has moved on, or while the
+    /// slots of one that is gone are still busy.
     pub(super) fn reclaim(
         &mut self,
         slots: &Slots,
         stride: usize,
-        current: &mut impl FnMut(NodeId) -> Option<Link>,
+        generation: u64,
+        mut current: impl FnMut(NodeId) -> Option<Link>,
     ) {
+        if self.checked == Some(generation) {
+            return;
+        }
+        let mut busy = false;
         for (index, entry) in self.entries.iter_mut().enumerate() {
             let Some(writer) = entry else {
                 continue;
             };
             let live =
                 current(writer.node).is_some_and(|link| link.binding.session == writer.session);
-            if !live && idle(slots, index, stride) {
+            if live {
+                continue;
+            }
+            if idle(slots, index, stride) {
                 *entry = None;
+            } else {
+                busy = true;
             }
         }
         for (index, client) in self.clients.iter_mut().enumerate() {
             let Some(node) = *client else {
                 continue;
             };
-            let rejection = &slots[self.entries.len() * stride + index];
-            if current(node).is_none()
-                && !rejection.active()
-                && !self
-                    .entries
-                    .iter()
-                    .any(|entry| entry.is_some_and(|writer| writer.node == node))
-            {
+            if current(node).is_some() {
+                continue;
+            }
+            let writes =
+                (self.entries.iter()).any(|entry| entry.is_some_and(|writer| writer.node == node));
+            if writes || slots[self.entries.len() * stride + index].active() {
+                busy = true;
+            } else {
                 *client = None;
             }
         }
+        self.checked = (!busy).then_some(generation);
     }
 }
 

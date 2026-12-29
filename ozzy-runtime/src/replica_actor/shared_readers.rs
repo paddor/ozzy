@@ -68,6 +68,11 @@ struct Slot {
 }
 
 impl Slot {
+    /// Whether a visit may have something to do beside sending `pending`.
+    fn wants_visit(&self) -> bool {
+        self.reply_due || self.delivery.schedule.is_runnable()
+    }
+
     /// The cursor for a SUBSCRIBE that replaces this slot's. A client that gives
     /// up waiting sends its start again in a new subscription. A search for a
     /// message ID can take longer than that, so the client gets its result, not
@@ -105,6 +110,8 @@ pub(super) struct SharedReaders {
     rejection: Option<Message>,
     next: usize,
     observed: Option<(Scope, JournalGeneration, Prefix)>,
+    /// Generation of the links that every subscription was checked against.
+    checked: Option<u64>,
     /// Registered by each visit before it checks reader state. Returned read
     /// arenas and payloads, also from transport threads, wake it.
     wake: Arc<AtomicWaker>,
@@ -170,6 +177,7 @@ impl SharedReaders {
             rejection: None,
             next: 0,
             observed: None,
+            checked: None,
             wake,
             publication,
             grants: grants.map(|shard| {
@@ -207,7 +215,14 @@ impl SharedReaders {
             .map(|link| Client { peer, link })
     }
 
+    /// Drop what belongs to closed or replaced links. Links change rarely, and
+    /// a partition may have hundreds of readers.
     fn discard_stale(&mut self) {
+        // Read before the links, so a change meanwhile has them checked again.
+        let generation = self.links.generation();
+        if self.checked.replace(generation) == Some(generation) {
+            return;
+        }
         let links = &self.links;
         let before = (self.slots.len(), self.live.len());
         let current = |peer, session| {

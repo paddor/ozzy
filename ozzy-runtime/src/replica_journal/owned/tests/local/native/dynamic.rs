@@ -419,3 +419,37 @@ fn intake_without_work_leaves_its_scheduler_asleep() {
     assert!(poll(&mut intake, &mut output));
     assert_eq!(output.len(), 2, "one call reaches both completed requests");
 }
+
+/// The links are looked at when they changed, and until everything that closed
+/// clients held is free.
+#[test]
+fn closed_clients_give_their_places_back_once_their_requests_finished() {
+    let (mut controller, io) = setup();
+    let mut actor = actor(&mut controller, io, 1);
+    let mut intake = intake_access(&mut actor, (1, 2), partition());
+    let hint = actor.authority_hint();
+    let (first, second) = (link(70, 80), link(71, 81));
+    let open = |intake: &mut NativeIntake, client: Link, writer| {
+        let opening = request(client, hint.authority, writer, writer + 1, partition());
+        intake.receive(&opening, client, hint).unwrap() == NativeReceive::Accepted
+    };
+    assert!(open(&mut intake, first, 50));
+    intake.release_closed(1, |_| None);
+    assert!(
+        !open(&mut intake, second, 60),
+        "one still works for the first"
+    );
+    let mut output = Vec::new();
+    settle(&mut controller, &mut actor, &mut intake, &mut output);
+    // Still the same links as before.
+    intake.release_closed(1, |_| None);
+    assert!(open(&mut intake, second, 60));
+    intake.release_closed(2, |_| Some(second));
+    intake.release_closed(2, |peer| panic!("looked for {peer:?} again"));
+    assert!(!open(&mut intake, first, 50));
+    settle(&mut controller, &mut actor, &mut intake, &mut output);
+    intake.release_closed(3, |_| None);
+    assert_eq!(output.len(), 2);
+    drop(intake);
+    close(&mut controller, actor);
+}

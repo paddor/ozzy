@@ -355,6 +355,10 @@ On the broker:
   PEER.
 - A reply to a full destination waits for that destination's send progress.
   Later replies to it keep their order. Other destinations continue.
+- Partitions whose message finds no room line up for that destination. Room
+  that gets free wakes as many of them as it fits, oldest first. So a client
+  that reads hundreds of a shard's partitions slowly costs the shard no more
+  visits than its messages.
 - Dequeue frees a queue slot. Bytes return when the last payload alias drops.
 - Control frames up to 4 KiB reach OMQ as copies, so frames queued for a
   stalled peer hold no shard budget. OMQ's per-peer queue bound limits them.
@@ -370,6 +374,10 @@ On the broker:
 On the SDK:
 
 - `send` waits while the writer's local intake is full.
+- A request to a broker takes one of a fixed number of slots until its reply.
+  A caller that finds none free waits in a task of the SDK owner, so one that
+  is no longer polled takes no slot from the others. A slot that comes after
+  the caller gave up goes to the next.
 - A full live lane drops publications. The reader repairs them over PEER.
 - A full replay lane pauses that broker source. Readers sharing a connection
   share that pressure. `ReaderLinkLimits` bounds both lanes.
@@ -393,6 +401,11 @@ On the SDK:
   wakes itself, instead of waiting for later turns.
 - Freed reply slots and returned port capacity wake the shard only after a
   send was refused.
+- All readers of a partition share one read buffer, one read at a time. A
+  reader holds it only while its read runs or its records are on their way
+  out. When the journal takes no read at the moment, it gives the buffer back.
+- A partition checks which clients are still connected when a link changed,
+  not at each visit.
 - Detached storage jobs, such as sealed index builds, get two polls per
   journal turn, each at most two cooperative steps. A long build runs
   between partition steps instead of holding the shard for tens of

@@ -114,6 +114,10 @@ impl NativeIntakeConfig {
     }
 }
 
+/// Most slots one intake has: enough for [`NativeIntakeConfig::clients`] with a
+/// slot for progress and one for a refusal each.
+const SLOTS: usize = 16 * 1024;
+
 /// How many slots an intake of `config` has, once `arenas` covers them all.
 pub(super) fn validate(
     config: &NativeIntakeConfig,
@@ -129,7 +133,7 @@ pub(super) fn validate(
         || !(1..=32).contains(&config.writers)
         || config.requests_per_writer == 0
         || config.progress_batch == 0
-        || count > 1024
+        || count > SLOTS
         || !(1..=1024).contains(&config.turn_slots)
         || config.limits.max_records == 0
         || config.limits.max_parts == 0
