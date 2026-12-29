@@ -5,9 +5,9 @@ use crate::{
     DecodedOperation, DirectoryError, GroupIdentity, IndexBuildLimits, IndexSource, IndexedRecord,
     JournalIndexError as Error, LogPosition, OperationLocation, PreparedOperationRecords,
     SegmentReference,
-    active_read_index::{ActiveReadIndex, CapturedReadEntries},
+    active_read_index::{ActiveReadIndex, CaptureLimits, CapturedReadEntries},
     async_files::Access,
-    reader::ResidentOperations,
+    reader::{COLD_RUNS, ResidentOperations},
 };
 use ozzy_journal::ReadLimits;
 use ozzy_journal::progress::JournalGeneration;
@@ -72,11 +72,11 @@ impl ReadRange {
                 .is_some_and(|end| self.start < end)
     }
 
-    /// Capture at most `max_records` of this range that `index` holds.
+    /// Capture what `index` holds of this range, within `limits`.
     fn capture(
         &self,
         index: &ActiveReadIndex,
-        max_records: usize,
+        limits: CaptureLimits,
     ) -> Result<CapturedReadEntries, Error> {
         let held = index
             .end_offset(self.partition)
@@ -85,7 +85,7 @@ impl ReadRange {
             .capture(
                 self.partition,
                 self.start..self.end.min(held),
-                max_records,
+                limits,
                 self.through,
             )
             .map_err(index_error)
@@ -489,7 +489,7 @@ impl Index {
         &self,
         journal: &Journal,
         range: ReadRange,
-        max_records: usize,
+        records: usize,
     ) -> Result<(Selection, Vec<u64>), Error> {
         if range.start == range.end {
             return Ok((Selection::Cold(Vec::new()), Vec::new()));
@@ -505,7 +505,12 @@ impl Index {
                 .as_ref()
                 .is_some_and(|active| active.source() == index.source());
             let source = journal.indexed_source(index, active)?;
-            let entries = range.capture(index, max_records)?;
+            let runs = index
+                .entry(range.partition, range.start)
+                .map_or(COLD_RUNS, |first| {
+                    self.resident.runs_from(source.index, first)
+                });
+            let entries = range.capture(index, CaptureLimits { records, runs })?;
             let resident = self.resident.capture(source.index, entries.operations())?;
             let ids = vec![source.index.segment_id];
             return Ok((

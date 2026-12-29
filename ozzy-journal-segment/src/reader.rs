@@ -19,7 +19,7 @@ use crate::{
 };
 
 mod cache;
-pub(crate) use cache::{CachedOperation, ResidentOperations};
+pub(crate) use cache::{COLD_RUNS, CachedOperation, ResidentOperations};
 pub use cache::{
     DEFAULT_RESIDENT_BYTES, DecodedBatches, PreparedOperationRecords, RecordSpan, RecordView,
 };

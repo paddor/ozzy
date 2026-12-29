@@ -10,6 +10,10 @@ use ahash::AHashMap as HashMap;
 use super::{CachedOperation, DecodedCell, IndexedReadError, SelectedBatch};
 use crate::{IndexSource, OffsetIndexEntry, OperationLocation};
 
+/// Batches one read selects before it knows them. A reply that starts with a
+/// compressed one ends there, and a long selection costs more than the reply.
+pub(crate) const COLD_RUNS: usize = 256;
+
 /// Default resident budget: compressed bodies plus record selector tables.
 pub const DEFAULT_RESIDENT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -176,6 +180,19 @@ impl ResidentOperations {
                 .get(&location.op_number)
                 .is_some_and(|operation| operation.location == location)
         })
+    }
+
+    /// How many batches a reply from `first` on can carry: a whole compressed
+    /// one goes alone. An operation that is not held may be of either kind.
+    pub(crate) fn runs_from(&self, source: IndexSource, first: OffsetIndexEntry) -> usize {
+        let held = (self.segment(source))
+            .and_then(|segment| segment.operations.get(&first.location.operation.op_number))
+            .and_then(|held| held.batches.get(first.location.batch_index as usize));
+        match held {
+            None => COLD_RUNS,
+            Some(batch) if batch.prepared.is_some() && first.location.record_index == 0 => 1,
+            Some(_) => usize::MAX,
+        }
     }
 
     /// Selected operations of one read. `None` when any of them was evicted or

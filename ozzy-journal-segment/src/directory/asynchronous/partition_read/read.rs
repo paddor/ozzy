@@ -2,11 +2,12 @@
 //! record visit.
 
 use super::{
-    ActiveReadIndex, Admission, Cache, CapturedReadEntries, ReadRange, Scope, Selection, Source,
+    ActiveReadIndex, Admission, Cache, CaptureLimits, CapturedReadEntries, ReadRange, Scope,
+    Selection, Source,
     sources::{cached_index, extent_reader},
 };
 use crate::JournalIndexError as Error;
-use crate::reader::{CachedOperation, ResidentOperations, asynchronous::Extents};
+use crate::reader::{COLD_RUNS, CachedOperation, ResidentOperations, asynchronous::Extents};
 use crate::retention::PreparedSegmentLease;
 use crate::{IndexBuildLimits, IndexedReadError, OperationLocation, RecordSpan};
 use ozzy_journal::ReadLimits;
@@ -45,6 +46,15 @@ fn fitting(span: &RecordSpan<'_>, first: bool, bytes: &mut usize, max_bytes: usi
 }
 
 impl Read {
+    /// Where the first selected operation is, if an index in memory names it.
+    #[cfg(test)]
+    pub(crate) fn first_operation(&self) -> Option<OperationLocation> {
+        let Selection::Indexed { entries, .. } = &self.selection else {
+            return None;
+        };
+        entries.operations().next()
+    }
+
     /// Detach a fully resident selection with no file access or payload copy.
     /// Releases file protection and the I/O slot; the caller must retain its
     /// own bounded output/transport admission while these payloads stay alive.
@@ -104,7 +114,14 @@ impl Read {
         source: Source,
         index: &ActiveReadIndex,
     ) -> Result<(Source, CapturedReadEntries), Error> {
-        Ok((source, self.range.capture(index, self.limits.max_records)?))
+        let entries = self.range.capture(
+            index,
+            CaptureLimits {
+                records: self.limits.max_records,
+                runs: COLD_RUNS,
+            },
+        )?;
+        Ok((source, entries))
     }
 
     /// Captured entries, or those of the cold source holding the range start,
@@ -178,6 +195,7 @@ impl Read {
             }
         }
         entries.truncate(runs);
+        self.cold.borrow_mut().keep_run(extents.rest());
         // Only a large first record exceeds the bound; it is delivered too.
         let limits = ReadLimits {
             max_bytes: self.limits.max_bytes.max(bytes),
@@ -237,6 +255,9 @@ impl Read {
                 break;
             }
         }
+        if resident.is_none() {
+            self.cold.borrow_mut().keep_run(extents.rest());
+        }
         Ok(next)
     }
 
@@ -250,6 +271,7 @@ impl Read {
         Extents::new(
             extent_reader(&self.scope.access, path, source.index, self.scope.limits),
             entries.operations(),
+            self.cold.borrow_mut().take_run(),
         )
     }
 }

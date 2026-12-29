@@ -1,7 +1,7 @@
 //! Bounded cache of sealed-segment read indexes for cold reads.
 
 use super::{ActiveReadIndex, ReadRange, Source};
-use crate::{IndexSource, active_read_index::OperationWindow};
+use crate::{IndexSource, active_read_index::OperationWindow, reader::asynchronous::Run};
 use ozzy_proto::{Offset, PartitionIncarnation};
 use std::{collections::VecDeque, rc::Rc};
 
@@ -20,6 +20,8 @@ pub(super) struct Cache {
     bytes: usize,
     budget: usize,
     slots: usize,
+    /// What the last read of small operations read too far, at most 64 KiB.
+    run: Option<Run>,
 }
 
 #[derive(Debug)]
@@ -60,7 +62,16 @@ impl Cache {
             bytes: 0,
             budget,
             slots,
+            run: None,
         }
+    }
+
+    pub(super) fn keep_run(&mut self, run: Option<Run>) {
+        self.run = run;
+    }
+
+    pub(super) fn take_run(&mut self) -> Option<Run> {
+        self.run.take()
     }
 
     pub(super) fn remember(&mut self, index: Rc<ActiveReadIndex>) {
@@ -214,6 +225,7 @@ impl Cache {
 
     /// Drop everything about `segments`.
     pub(super) fn forget(&mut self, segments: &[u64]) {
+        self.run.take_if(|run| segments.contains(&run.segment()));
         self.hot
             .retain(|cached| !segments.contains(&cached.index.source().segment_id));
         self.spans

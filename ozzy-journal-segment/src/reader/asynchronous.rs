@@ -8,7 +8,7 @@ use crate::{
     DecodedOperation, OperationIndexEntry, OperationLocation, SegmentHeader,
     decode_indexed_operation,
 };
-use ozzy_journal::operation::decode_operation_body;
+use ozzy_journal::operation::{OperationKind, decode_operation_body};
 use std::{collections::VecDeque, path::PathBuf};
 
 /// Most bytes read at once to serve several small operations.
@@ -23,23 +23,66 @@ pub(crate) struct Extents<'a> {
     reader: ExtentReader<'a>,
     /// Operations the selection may still ask for.
     ahead: VecDeque<OperationLocation>,
-    header: Option<SegmentHeader>,
+    run: Option<Run>,
+    /// Where the last operation loaded from `run` ends.
+    loaded: u64,
+}
+
+/// One file read: the segment's header and the operations from `start` on.
+#[derive(Debug)]
+pub(crate) struct Run {
+    segment: u64,
+    header: SegmentHeader,
     start: u64,
     bytes: Bytes,
 }
 
+impl Run {
+    pub(crate) const fn segment(&self) -> u64 {
+        self.segment
+    }
+
+    /// The bytes at `location`, if this run holds them. Part of a run is
+    /// copied, so an operation that outlives the run does not keep all of it.
+    fn held(&self, location: OperationLocation) -> Option<Bytes> {
+        if location.segment_id != self.segment {
+            return None;
+        }
+        let from = usize::try_from(location.entry_offset.checked_sub(self.start)?).ok()?;
+        let to = from.checked_add(usize::try_from(location.entry_bytes).ok()?)?;
+        let extent = self.bytes.get(from..to)?;
+        Some(if extent.len() == self.bytes.len() {
+            self.bytes.clone()
+        } else {
+            Bytes::copy_from_slice(extent)
+        })
+    }
+
+    fn end(&self) -> u64 {
+        self.start.saturating_add(self.bytes.len() as u64)
+    }
+}
+
 impl<'a> Extents<'a> {
+    /// Load from `run` first, which an earlier selection left.
     pub(crate) fn new(
         reader: ExtentReader<'a>,
         ahead: impl Iterator<Item = OperationLocation>,
+        run: Option<Run>,
     ) -> Self {
         Self {
             reader,
             ahead: ahead.collect(),
-            header: None,
-            start: 0,
-            bytes: Bytes::new(),
+            run,
+            loaded: 0,
         }
+    }
+
+    /// The last read, if it holds more than was loaded from it. Selections of
+    /// small compressed batches end after each, so the next one goes on here.
+    pub(crate) fn rest(self) -> Option<Run> {
+        let loaded = self.loaded;
+        self.run.filter(|run| loaded < run.end())
     }
 
     /// Load the operation holding `entry`.
@@ -51,32 +94,31 @@ impl<'a> Extents<'a> {
         while (self.ahead.front()).is_some_and(|next| next.entry_offset <= location.entry_offset) {
             self.ahead.pop_front();
         }
-        let extent = if let Some(extent) = self.held(location) {
-            extent
+        // The digest in `location` proves the bytes. Those of an earlier
+        // selection that do not match are read again, not taken for damage.
+        let (kind, body) = if let Some(Ok(operation)) = self.decode(location) {
+            operation
         } else {
             self.fill(location).await?;
-            self.held(location)
-                .ok_or(IndexedReadError::InvalidLocation)?
+            self.decode(location)
+                .ok_or(IndexedReadError::InvalidLocation)??
         };
-        let header = self
-            .header
-            .as_ref()
-            .ok_or(IndexedReadError::InvalidLocation)?;
-        let (kind, body) = decode_body(header, location, &extent, self.reader.decode)?;
+        self.loaded = location.entry_offset.saturating_add(location.entry_bytes);
         super::CachedOperation::from_body(entry, kind, body, self.reader.operations)
     }
 
-    /// The bytes at `location`, if the last read holds them. Part of a run is
-    /// copied, so an operation that outlives the run does not keep all of it.
-    fn held(&self, location: OperationLocation) -> Option<Bytes> {
-        let from = usize::try_from(location.entry_offset.checked_sub(self.start)?).ok()?;
-        let to = from.checked_add(usize::try_from(location.entry_bytes).ok()?)?;
-        let extent = self.bytes.get(from..to)?;
-        Some(if extent.len() == self.bytes.len() {
-            self.bytes.clone()
-        } else {
-            Bytes::copy_from_slice(extent)
-        })
+    fn decode(
+        &self,
+        location: OperationLocation,
+    ) -> Option<Result<(OperationKind, Bytes), IndexedReadError>> {
+        let run = self.run.as_ref()?;
+        let extent = run.held(location)?;
+        Some(decode_body(
+            &run.header,
+            location,
+            &extent,
+            self.reader.decode,
+        ))
     }
 
     /// Read `first` and the small operations close behind it.
@@ -93,9 +135,12 @@ impl<'a> Extents<'a> {
         let count = usize::try_from(end - first.entry_offset)
             .map_err(|_| IndexedReadError::InvalidLocation)?;
         let (header, bytes) = self.reader.span(first.entry_offset, count).await?;
-        self.header = Some(header);
-        self.start = first.entry_offset;
-        self.bytes = Bytes::from(bytes);
+        self.run = Some(Run {
+            segment: first.segment_id,
+            header,
+            start: first.entry_offset,
+            bytes: Bytes::from(bytes),
+        });
         Ok(())
     }
 }

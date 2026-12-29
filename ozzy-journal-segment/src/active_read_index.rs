@@ -15,7 +15,7 @@ use crate::{
 };
 
 mod capture;
-pub(crate) use capture::CapturedReadEntries;
+pub(crate) use capture::{CaptureLimits, CapturedReadEntries};
 mod operation_window;
 pub(crate) use operation_window::OperationWindow;
 

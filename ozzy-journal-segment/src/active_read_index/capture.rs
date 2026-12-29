@@ -14,6 +14,13 @@ pub(crate) struct CapturedReadEntries {
     runs: SmallVec<[ActiveReadRun; 2]>,
 }
 
+/// Most records and batches one capture takes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CaptureLimits {
+    pub(crate) records: usize,
+    pub(crate) runs: usize,
+}
+
 impl CapturedReadEntries {
     pub(crate) fn ranges(self) -> impl Iterator<Item = (OffsetIndexEntry, usize)> {
         self.runs
@@ -39,13 +46,13 @@ impl CapturedReadEntries {
 }
 
 impl ActiveReadIndex {
-    /// Copy ranges, not individual index entries. The count and applied operation
+    /// Copy ranges, not individual index entries. The counts and applied operation
     /// boundary are fixed now; subsequent appends cannot enlarge this read.
     pub(crate) fn capture(
         &self,
         partition: PartitionIncarnation,
         Range { start, end }: Range<Offset>,
-        max_records: usize,
+        limits: CaptureLimits,
         through_operation: u64,
     ) -> Result<CapturedReadEntries, ActiveReadIndexError> {
         let mut captured = CapturedReadEntries {
@@ -55,12 +62,15 @@ impl ActiveReadIndex {
         let count = end
             .get()
             .saturating_sub(start.get())
-            .min(u64::try_from(max_records).unwrap_or(u64::MAX));
+            .min(u64::try_from(limits.records).unwrap_or(u64::MAX));
         let end = start.get() + count;
         let mut next = start;
         for run in self.runs_from(partition, start) {
             if next.get() == end {
                 break;
+            }
+            if captured.runs.len() == limits.runs {
+                return Ok(captured);
             }
             let first = run
                 .entry(partition, next)

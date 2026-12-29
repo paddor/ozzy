@@ -22,7 +22,7 @@ pub use span::RecordSpan;
 mod resident;
 use records::{CachedRecords, RecordRef};
 pub use resident::DEFAULT_RESIDENT_BYTES;
-pub(crate) use resident::ResidentOperations;
+pub(crate) use resident::{COLD_RUNS, ResidentOperations};
 mod prepared;
 pub use prepared::PreparedOperationRecords;
 #[cfg(test)]
