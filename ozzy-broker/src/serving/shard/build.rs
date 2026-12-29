@@ -297,9 +297,7 @@ fn scheduled(
     shard: &ShardContext,
     config: &Config,
 ) -> Result<PartitionActors, StartupError> {
-    let actors = PartitionActors::new(actors, partitions.max(1), 16)
-        .and_then(|actors| actors.with_safety_sweep(super::SAFETY_SWEEP))
-        .map_err(failure)?;
+    let actors = PartitionActors::new(actors, partitions.max(1), 16).map_err(failure)?;
     Ok(match &config.beats {
         Some(beats) => actors.with_beats(beats.clone(), shard.plan.id),
         None => actors,

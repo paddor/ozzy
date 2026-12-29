@@ -137,17 +137,24 @@ fn actor_turn_bound_survives_observer_cancellation_and_preserves_idle_sleep() {
         }
         settle(&mut controller, &[]);
     }
-    let before = counter.0.load(Ordering::Relaxed);
-    for _ in 0..3 {
+    // Once the transport takes every send and no timer is due, nothing turns
+    // the shard again.
+    let mut asleep = 0;
+    for _ in 0..100 {
+        let before = counter.0.load(Ordering::Relaxed);
         assert!(
             shard
-                .poll_progress(&mut cx, Duration::ZERO, |_, m| Err(
-                    omq_tokio::TrySendError::Full(m)
-                ))
+                .poll_progress(&mut cx, Duration::ZERO, |_, _| Ok(()))
                 .is_pending()
         );
+        settle(&mut controller, &[]);
+        let slept = counter.0.load(Ordering::Relaxed) == before;
+        asleep = if slept { asleep + 1 } else { 0 };
+        if asleep == 5 {
+            break;
+        }
     }
-    assert_eq!(counter.0.load(Ordering::Relaxed) - before, 2);
+    assert_eq!(asleep, 5, "an idle shard keeps turning");
     for group in groups {
         let PartitionStatus::Replicated(status) = shard.status(group).unwrap() else {
             panic!("wrong authority")
@@ -246,8 +253,7 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
         shards.push(
             PartitionActors::new(vec![PartitionActor::Replicated(actor)], 1, 1)
                 .unwrap()
-                .with_safety_sweep(Duration::from_millis(10))
-                .unwrap(),
+                .with_safety_sweep(Duration::from_millis(10)),
         );
     }
     let mut confirmed = false;
@@ -318,7 +324,6 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
         PartitionActors::new(actors, 3, turn_actors)
             .unwrap()
             .with_safety_sweep(interval)
-            .unwrap()
     });
     // Time advances 1 ms per turn. Storage results, input, and refused
     // sends are observed between the timer visits. The shared transport
@@ -388,7 +393,6 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
             PartitionActors::new(vec![PartitionActor::Replicated(actor)], 1, 1)
                 .unwrap()
                 .with_safety_sweep(sweep)
-                .unwrap()
         })
         .collect();
     let mut now = Duration::ZERO;
@@ -410,7 +414,7 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
     // A quiet group still keeps protocol timers, due well before the sweep.
     let deadline = shards
         .iter()
-        .filter_map(PartitionActors::next_deadline)
+        .map(PartitionActors::next_deadline)
         .min()
         .unwrap();
     assert!(deadline > now && deadline < now + sweep, "{deadline:?}");
@@ -462,7 +466,6 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
         PartitionActors::new(actors, 2, 2)
             .unwrap()
             .with_safety_sweep(Duration::from_secs(1))
-            .unwrap()
     });
     let mut held = Vec::new();
     let mut millis = 0;
@@ -577,86 +580,77 @@ fn close_set(controller: &mut Controller, sets: impl IntoIterator<Item = Partiti
 /// keeps working.
 #[test]
 fn a_running_shard_takes_and_gives_up_partitions() {
-    for sweep in [None, Some(Duration::from_millis(100))] {
-        let (mut controller, io) = setup();
-        let (first, pending) = cluster(&mut controller, &io, 0);
-        let (second, added) = cluster(&mut controller, &io, 1);
-        let (third, _) = cluster(&mut controller, &io, 2);
-        let groups = [&first, &second].map(|actors| actors[0].status().scope.group_id);
-        let mut shards: Vec<_> = first
-            .into_iter()
-            .map(|actor| {
-                let shard =
-                    PartitionActors::new(vec![PartitionActor::Replicated(actor)], 2, 1).unwrap();
-                match sweep {
-                    Some(sweep) => shard.with_safety_sweep(sweep).unwrap(),
-                    None => shard,
-                }
-            })
-            .collect();
-        let mut now = Duration::ZERO;
-        let mut commit = |shards: &mut [PartitionActors], pending: PendingProposal| {
-            let mut pending = std::pin::pin!(pending);
-            for _ in 0..10000 {
-                now += Duration::from_millis(1);
-                budgeted_step(shards, now, usize::MAX);
-                settle(&mut controller, &[]);
-                if let Poll::Ready(result) = poll(pending.as_mut()) {
-                    assert!(matches!(
-                        result.unwrap().outcome,
-                        ProposalOutcome::Committed { .. }
-                    ));
-                    return;
-                }
-            }
-            panic!("proposal did not commit");
-        };
-        commit(&mut shards, pending);
-        for (shard, actor) in shards.iter_mut().zip(second) {
-            shard.insert(PartitionActor::Replicated(actor)).unwrap();
-            assert_eq!(shard.len(), 2);
-        }
-        commit(&mut shards, added);
-        let mut refused = Vec::new();
-        for (shard, actor) in shards.iter_mut().zip(third) {
-            let full = shard.insert(PartitionActor::Replicated(actor)).unwrap_err();
-            assert!(matches!(full.error, PartitionError::Limits));
-            refused.push(full.actor);
-        }
-        let mut removed = Vec::new();
-        for shard in &mut shards {
-            removed.push(shard.remove(groups[0]).unwrap());
-            assert!(matches!(
-                shard.remove(groups[0]),
-                Err(PartitionError::Unknown)
-            ));
-            assert!(shard.status(groups[0]).is_none());
-            assert!(matches!(
-                shard.receive(groups[0], &Message::single("late"), now),
-                Err(PartitionError::Unknown)
-            ));
-            assert!(shard.status(groups[1]).is_some());
-        }
-        // The remaining group still elects and commits in its new slot.
-        for _ in 0..200 {
+    let (mut controller, io) = setup();
+    let (first, pending) = cluster(&mut controller, &io, 0);
+    let (second, added) = cluster(&mut controller, &io, 1);
+    let (third, _) = cluster(&mut controller, &io, 2);
+    let groups = [&first, &second].map(|actors| actors[0].status().scope.group_id);
+    let mut shards: Vec<_> = first
+        .into_iter()
+        .map(|actor| PartitionActors::new(vec![PartitionActor::Replicated(actor)], 2, 1).unwrap())
+        .collect();
+    let mut now = Duration::ZERO;
+    let mut commit = |shards: &mut [PartitionActors], pending: PendingProposal| {
+        let mut pending = std::pin::pin!(pending);
+        for _ in 0..10000 {
             now += Duration::from_millis(1);
-            budgeted_step(&mut shards, now, usize::MAX);
+            budgeted_step(shards, now, usize::MAX);
             settle(&mut controller, &[]);
+            if let Poll::Ready(result) = poll(pending.as_mut()) {
+                assert!(matches!(
+                    result.unwrap().outcome,
+                    ProposalOutcome::Committed { .. }
+                ));
+                return;
+            }
         }
-        for (shard, actor) in shards.iter_mut().zip(removed) {
-            shard.insert(actor).unwrap();
-            let twice = shard.remove(groups[0]).unwrap();
-            let PartitionActor::Replicated(actor) = twice else {
-                panic!("wrong authority");
-            };
-            close(&mut controller, actor);
-        }
-        for actor in refused {
-            let PartitionActor::Replicated(actor) = actor else {
-                panic!("wrong authority");
-            };
-            close(&mut controller, actor);
-        }
-        close_set(&mut controller, shards);
+        panic!("proposal did not commit");
+    };
+    commit(&mut shards, pending);
+    for (shard, actor) in shards.iter_mut().zip(second) {
+        shard.insert(PartitionActor::Replicated(actor)).unwrap();
+        assert_eq!(shard.len(), 2);
     }
+    commit(&mut shards, added);
+    let mut refused = Vec::new();
+    for (shard, actor) in shards.iter_mut().zip(third) {
+        let full = shard.insert(PartitionActor::Replicated(actor)).unwrap_err();
+        assert!(matches!(full.error, PartitionError::Limits));
+        refused.push(full.actor);
+    }
+    let mut removed = Vec::new();
+    for shard in &mut shards {
+        removed.push(shard.remove(groups[0]).unwrap());
+        assert!(matches!(
+            shard.remove(groups[0]),
+            Err(PartitionError::Unknown)
+        ));
+        assert!(shard.status(groups[0]).is_none());
+        assert!(matches!(
+            shard.receive(groups[0], &Message::single("late"), now),
+            Err(PartitionError::Unknown)
+        ));
+        assert!(shard.status(groups[1]).is_some());
+    }
+    // The remaining group still elects and commits in its new slot.
+    for _ in 0..200 {
+        now += Duration::from_millis(1);
+        budgeted_step(&mut shards, now, usize::MAX);
+        settle(&mut controller, &[]);
+    }
+    for (shard, actor) in shards.iter_mut().zip(removed) {
+        shard.insert(actor).unwrap();
+        let twice = shard.remove(groups[0]).unwrap();
+        let PartitionActor::Replicated(actor) = twice else {
+            panic!("wrong authority");
+        };
+        close(&mut controller, actor);
+    }
+    for actor in refused {
+        let PartitionActor::Replicated(actor) = actor else {
+            panic!("wrong authority");
+        };
+        close(&mut controller, actor);
+    }
+    close_set(&mut controller, shards);
 }

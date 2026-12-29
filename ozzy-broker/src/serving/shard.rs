@@ -47,10 +47,6 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-/// Every partition is visited at least this often, as a safety net for a
-/// wakeup nobody registered. Timers wake their partition when due.
-const SAFETY_SWEEP: Duration = Duration::from_millis(100);
-
 /// Log handles of the configured partitions, by topic and partition
 /// number. The shard hands them over at registration.
 type Handles = Vec<(String, u32, ozzy_runtime::log::Log)>;

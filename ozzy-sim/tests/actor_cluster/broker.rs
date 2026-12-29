@@ -135,8 +135,6 @@ impl Shape {
 /// Partition visits per shard poll and polls per broker per tick.
 const TURN_ACTORS: usize = 16;
 const POLL_BUDGET: usize = 1000;
-/// As `ozzy-broker/src/serving/shard.rs` `SAFETY_SWEEP`.
-const SAFETY_SWEEP: Duration = Duration::from_millis(100);
 const LIMITS: EnvelopeLimits = EnvelopeLimits {
     max_metadata_bytes: 64 * 1024,
     max_payload_bytes: 1024 * 1024,
@@ -340,7 +338,6 @@ impl Broker {
             actors.push(actor);
         }
         let mut shard = PartitionActors::new(actors, GROUPS.len(), TURN_ACTORS)
-            .and_then(|shard| shard.with_safety_sweep(SAFETY_SWEEP))
             .map_err(|error| format!("broker {index}: shard: {error}"))?;
         let links = Links::simulated();
         let grants = ReaderGrants::new([0]);
@@ -464,10 +461,7 @@ impl Broker {
         if retime {
             self.shard.wake_all();
         }
-        let due = self
-            .shard
-            .next_deadline()
-            .is_some_and(|deadline| now >= deadline);
+        let due = now >= self.shard.next_deadline();
         if !(input || retime || due || self.woken.is_set()) {
             return Ok(None);
         }

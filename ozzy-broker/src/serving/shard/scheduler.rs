@@ -223,9 +223,7 @@ impl State {
     /// When the shard must turn again without a wakeup: a partition timer,
     /// the safety sweep, or a refused reply's retry.
     pub(super) fn next_deadline(&self, now: Duration) -> Option<Duration> {
-        self.actors
-            .next_deadline()
-            .into_iter()
+        std::iter::once(self.actors.next_deadline())
             .chain(self.outbound.next_retry(now))
             .chain(self.leads.as_ref().and_then(Leads::next_deadline))
             .chain(self.reserve.next_deadline().filter(|_| self.logs_settled()))

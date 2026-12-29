@@ -42,11 +42,9 @@ pub struct PartitionActors {
     /// Most actors this shard may hold at once.
     maximum: usize,
     turn_actors: usize,
-    next: usize,
-    remaining: usize,
     now: Duration,
     stopped: bool,
-    wakeups: Option<Box<Wakeups>>,
+    wakeups: Box<Wakeups>,
     turns: u64,
     beats: Option<resting::ShardBeats>,
     /// Shared by the copies that need a checkpoint.
@@ -116,16 +114,14 @@ impl PartitionActors {
             Slot::new(actor)
         });
         Ok(Self {
+            wakeups: Box::new(Wakeups::new(slots.len(), maximum)),
             recovered: VecDeque::with_capacity(slots.len()),
             slots: slots.collect(),
             index,
             maximum,
             turn_actors,
-            next: 0,
-            remaining: 0,
             now: Duration::ZERO,
             stopped: false,
-            wakeups: None,
             turns: 0,
             beats: None,
             checkpoint_turns,
@@ -223,13 +219,15 @@ impl PartitionActors {
                 .is_some_and(|&slot| self.slots[slot].actor.observe_route(route))
     }
 
-    /// Poll at most `turn_actors` partition turns. Pending file work never blocks
-    /// another actor. Partial scans self-wake; a full idle scan sleeps until an
-    /// actor wakes it or the caller supplies input, transport progress, or time.
+    /// Visit partitions with input, a wakeup, a refused send, or a due timer,
+    /// at most `turn_actors` of them. Pending file work never blocks another
+    /// actor. As a safety net for a wakeup nobody registered, also visit the
+    /// next `turn_actors` partitions every 100 ms, so a shard with
+    /// more partitions takes that many intervals to see each once.
     ///
     /// `try_send` must return the owning message on `Full` and arrange a wakeup
     /// when capacity returns. Timer observations come from the broker/simulator.
-    /// Cancellation retains scan position and every admitted storage operation.
+    /// Cancellation retains every admitted storage operation.
     pub fn poll_progress(
         &mut self,
         cx: &mut Context<'_>,
@@ -240,37 +238,10 @@ impl PartitionActors {
             return Poll::Ready(Err(error));
         }
         self.beat_round(now);
-        if let Some(wakeups) = self.wakeups.take() {
-            let (wakeups, result) = self.poll_woken(wakeups, cx, now, &mut try_send);
-            self.wakeups = Some(wakeups);
-            return match result {
-                Ok(()) => Poll::Pending,
-                Err(error) => Poll::Ready(Err(error)),
-            };
+        match self.poll_woken(cx, now, &mut try_send) {
+            Ok(()) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
         }
-        if self.remaining == 0 {
-            self.remaining = self.slots.len();
-            // A complete scan ends where it began. Start the next one a
-            // partition later, so a shared bounded transport serves every
-            // partition first in turn. A shard may host no partition.
-            if !self.slots.is_empty() {
-                self.next = (self.next + 1) % self.slots.len();
-            }
-        }
-        let mut changed = false;
-        for _ in 0..self.turn_actors.min(self.remaining) {
-            let slot = self.next;
-            self.next = (self.next + 1) % self.slots.len();
-            self.remaining -= 1;
-            match self.visit(slot, cx, now, &mut try_send) {
-                Ok(progress) => changed |= progress,
-                Err(error) => return Poll::Ready(Err(error)),
-            }
-        }
-        if changed || self.remaining > 0 {
-            cx.waker().wake_by_ref();
-        }
-        Poll::Pending
     }
 
     /// Visit one partition. What it logs names it.

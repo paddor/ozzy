@@ -180,7 +180,6 @@ impl PartitionActors {
             return Ok(NativeReceive::Ignored);
         }
         self.touch(slot);
-        let count = self.slots.len();
         let held = &mut self.slots[slot];
         let native = held
             .native
@@ -196,9 +195,6 @@ impl PartitionActors {
         let Some(link) = native.links.get(peer) else {
             return Ok(NativeReceive::Ignored);
         };
-        // Admission does not carry a wakeup itself. Poll every actor again even
-        // when the new request targets an earlier point in the current scan.
-        self.remaining = count;
         let hint = held.actor.authority_hint();
         if GroupCoordinator::supports(message)
             && let Some(service) = &mut held.coordinator

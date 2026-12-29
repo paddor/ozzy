@@ -166,11 +166,11 @@ impl Brokers {
         self
     }
 
-    /// Visit only partitions that something woke, as a broker does.
-    fn with_wakeups(mut self) -> Self {
+    /// Visit only partitions that something woke for a whole second.
+    fn without_sweeps(mut self) -> Self {
         let sweep = Duration::from_secs(1);
         self.shards = (self.shards.into_iter())
-            .map(|shard| shard.with_safety_sweep(sweep).unwrap())
+            .map(|shard| shard.with_safety_sweep(sweep))
             .collect();
         self
     }
@@ -532,7 +532,7 @@ fn copies_of_two_shards_that_lack_room_together_go_on_one_after_the_other() {
 /// The next copy in line needs no timer and no message to notice.
 #[test]
 fn a_turn_that_ends_wakes_the_copy_that_waits_for_it() {
-    let mut brokers = Brokers::new(4).with_wakeups();
+    let mut brokers = Brokers::new(4).without_sweeps();
     brokers.create();
     let behind = [0, 1, 3];
     brokers.leave_behind(&behind);
