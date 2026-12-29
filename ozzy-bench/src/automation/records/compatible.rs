@@ -19,7 +19,7 @@ pub(super) fn compatibility(row: &Value) -> Result<Value> {
     if !row["configuration"]["deployment"].is_null() {
         let entries = row["configuration"]["deployment"]
             .as_array()
-            .filter(|entries| entries.len() == 3)
+            .filter(|entries| matches!(entries.len(), 1 | 3))
             .ok_or("invalid saved placement")?;
         if entries.iter().all(|p| p["ssh"].is_null())
             && row["configuration"]["deployment_kind"] != "all-local"

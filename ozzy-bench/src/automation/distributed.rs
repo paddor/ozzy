@@ -1,8 +1,8 @@
-//! Explicit three-device placement, SSH deployment, and remote process auditing.
+//! Explicit device placement, SSH deployment, and remote process auditing.
 use super::{Result, capture, json_file, source};
 use crate::{
     budget::{CONTROL_STEP, EXIT_GRACE},
-    placement::Placement,
+    placement::{AUDIT_CPU, Placement},
 };
 use serde_json::{Value, json};
 use std::{
@@ -14,9 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The remote auditor CPU, outside every broker mask that cross-host
-/// placements use.
-const AUDIT_CPU: usize = 5;
 /// How often the controller checks a remote audit for readiness or exit.
 const AUDIT_POLL: Duration = Duration::from_millis(20);
 
@@ -97,7 +94,7 @@ pub fn inspect(placement: &Placement, pid: Option<u32>) -> Result<Value> {
     Ok(serde_json::from_str(&run(placement, &script)?)?)
 }
 /// Require every placement to be free of competing benchmark servers.
-pub fn idle(placements: &[Placement; 3]) -> Result<Value> {
+pub fn idle(placements: &[Placement]) -> Result<Value> {
     let mut observations = vec![];
     for placement in placements.iter().filter(|p| p.remote.is_some()) {
         let row = inspect(placement, None)?;
@@ -113,8 +110,23 @@ pub fn idle(placements: &[Placement; 3]) -> Result<Value> {
     }
     Ok(json!(observations))
 }
+/// Wait until the storage device of every remote placement settles.
+pub fn settle(placements: &[Placement]) -> Result<Value> {
+    let mut settled = vec![];
+    for placement in placements.iter().filter(|p| p.remote.is_some()) {
+        let helper = remote_root(placement)?.join("ozzy_host");
+        let storage = placement.storage_dir.as_ref().ok_or("missing storage")?;
+        let script = format!(
+            "{} settle --storage {}",
+            quote(&helper.to_string_lossy()),
+            quote(&storage.to_string_lossy())
+        );
+        settled.push(serde_json::from_str(&run(placement, &script)?)?);
+    }
+    Ok(Value::Array(settled))
+}
 /// Install the native worker and optional Iggy binary on remote placements.
-pub fn deploy(placements: &[Placement; 3], native: &Path, iggy: bool) -> Result<()> {
+pub fn deploy(placements: &[Placement], native: &Path, iggy: bool) -> Result<()> {
     let helper = super::build_target(&super::root()).join("release/ozzy_host");
     for p in placements {
         let Some((_, executable)) = &p.remote else {
@@ -308,8 +320,8 @@ pub fn freeze(path: &Path, directory: &Path) -> Result<PathBuf> {
     Ok(destination)
 }
 
-/// Collect host and device evidence for all three placements.
-pub fn environment(placements: &[Placement; 3]) -> Result<Value> {
+/// Collect host and device evidence for every placement.
+pub fn environment(placements: &[Placement]) -> Result<Value> {
     let mut devices = std::collections::BTreeSet::new();
     let distributed = placements.iter().any(|p| p.remote.is_some());
     let mut rows = vec![];
@@ -321,7 +333,7 @@ pub fn environment(placements: &[Placement; 3]) -> Result<Value> {
             .ok_or("missing storage device")?;
         let distinct = devices.insert((host.to_owned(), device));
         if value["storage"]["filesystem_type"] != 0x5846_5342u64 || (distributed && !distinct) {
-            return Err("distributed comparison needs three distinct XFS devices".into());
+            return Err("each broker of a distributed comparison needs its own XFS device".into());
         }
         let cpu = value["cpuinfo"]
             .as_str()

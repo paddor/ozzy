@@ -32,7 +32,8 @@ pub struct Args {
     #[command(flatten)]
     /// Deterministic redundant event feeds and partition skew.
     pub feeds: crate::dedup::Feeds,
-    /// Three placements: all-local, or two local and one remote broker.
+    /// Placements: three brokers, all local or two local and one remote, or one
+    /// remote broker in durable mode.
     #[arg(long)]
     pub placements: Option<PathBuf>,
     #[arg(long)]
@@ -120,7 +121,8 @@ pub struct Args {
     #[arg(long)]
     pub shard_resident_mib: Option<u64>,
     /// One CPU list shared by all brokers, or one list per broker separated
-    /// by `/`. The default gives each broker one physical core.
+    /// by `/`. The default gives each broker one physical core. A single remote
+    /// broker's CPUs are those of its host, as its placement names them.
     #[arg(long, default_value = "0/1/2", value_parser = BrokerCpus::parse)]
     pub broker_cpus: BrokerCpus,
     #[arg(long, value_delimiter = ',', default_value = "3,4,5")]

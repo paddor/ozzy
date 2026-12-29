@@ -613,6 +613,11 @@ fn native_remote_executable_mismatch_refuses_before_formatting_and_cleans_resour
 }
 
 #[test]
+fn native_single_broker_runs_alone_on_a_remote_host() {
+    remote_placement("single-durable", "normal");
+}
+
+#[test]
 fn native_remote_warning_refuses_before_measurement_and_cleans_resources() {
     remote_placement("disk-quorum", "warning");
 }
@@ -668,11 +673,15 @@ exec sh -c "$1"
             .unwrap();
     }
     let placements = root.path().join("placements.json");
-    std::fs::write(&placements, json!([
+    // A single broker is the remote one.
+    let first = if policy == "single-durable" { 2 } else { 0 };
+    let rows = json!([
         {"bind":"127.0.0.1", "storage_dir":stores[0], "cpus":masks[0]},
         {"bind":"127.0.0.1", "storage_dir":stores[1], "cpus":masks[1]},
         {"bind":"127.0.0.1", "ssh":"test-host", "executable":remote_executable, "storage_dir":stores[2], "cpus":masks[2]}
-    ]).to_string()).unwrap();
+    ]);
+    let rows = &rows.as_array().unwrap()[first..];
+    std::fs::write(&placements, serde_json::to_vec(rows).unwrap()).unwrap();
     let started = std::time::Instant::now();
     let output = Command::new(executable)
         .env(
@@ -748,8 +757,9 @@ exec sh -c "$1"
     );
     assert!(row["total_verified_records"].as_u64().unwrap() > 0);
     assert!(!root.path().join("must-not-be-used").exists());
-    for (index, store) in stores.iter().enumerate() {
-        let broker = &row["brokers"][index];
+    assert_eq!(row["brokers"].as_array().unwrap().len(), 3 - first);
+    for (index, store) in stores.iter().enumerate().skip(first) {
+        let broker = &row["brokers"][index - first];
         let devices = broker["identity"]["storage"].as_array().unwrap();
         assert_eq!(devices.len(), 1);
         let data_root = std::path::Path::new(devices[0]["root"].as_str().unwrap());

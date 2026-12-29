@@ -75,10 +75,11 @@ impl Args {
         let placements = deployment
             .as_array()
             .ok_or("placement file is not a list")?;
-        config["deployment_kind"] = json!(if placements.iter().all(|p| p.get("ssh").is_none()) {
-            "all-local"
-        } else {
-            "two-local-one-remote"
+        let local = placements.iter().all(|p| p.get("ssh").is_none());
+        config["deployment_kind"] = json!(match (local, placements.len()) {
+            (true, _) => "all-local",
+            (false, 1) => "one-remote",
+            (false, _) => "two-local-one-remote",
         });
         config["deployment"] = deployment;
         Ok(())

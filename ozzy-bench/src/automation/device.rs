@@ -32,7 +32,7 @@ fn block_device(directory: &Path) -> Result<PathBuf> {
 /// Wait until the device completes no writes, then require consecutive fast
 /// synchronized probe writes. A case never starts while the previous case's
 /// writeback or SSD recovery is still running.
-pub(super) async fn settle(directory: &Path) -> Result<Value> {
+pub async fn settle(directory: &Path) -> Result<Value> {
     const QUIET: Duration = Duration::from_secs(5);
     const LIMIT: Duration = Duration::from_secs(300);
     const PROBES: usize = 3;

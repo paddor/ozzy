@@ -39,7 +39,7 @@ pub struct Iggy {
 
 impl Iggy {
     /// Start one server per placement for a case lasting at most `lifetime`.
-    pub fn start(root: &Path, placements: &[Placement; 3], lifetime: Duration) -> Result<Self> {
+    pub fn start(root: &Path, placements: &[Placement], lifetime: Duration) -> Result<Self> {
         fs::create_dir_all(root)?;
         let mut server = Self {
             root: root.into(),
@@ -281,7 +281,7 @@ impl Iggy {
         )
     }
 }
-fn shard_count(placements: &[Placement; 3], index: usize) -> Result<usize> {
+fn shard_count(placements: &[Placement], index: usize) -> Result<usize> {
     let placement = &placements[index];
     let cpus = placement.cpus.as_ref().ok_or("missing CPUs")?;
     let sharing = placements
