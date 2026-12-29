@@ -12,13 +12,19 @@ impl Shared {
         config: WriterConfig,
         lane_capacity: usize,
     ) -> (Writer, Driver) {
+        Self::delayed_channel(config, None, lane_capacity)
+    }
+
+    pub(in crate::replicated::writer) fn delayed_channel(
+        config: WriterConfig,
+        max_delay_millis: Option<NonZeroU64>,
+        lane_capacity: usize,
+    ) -> (Writer, Driver) {
         let runtime = WriterRuntime::new().unwrap();
         let owned = runtime.clone();
-        futures::executor::block_on(
-            runtime
-                .driver()
-                .spawn(async move { Self::open_reserved(owned, config, lane_capacity, None) }),
-        )
+        futures::executor::block_on(runtime.driver().spawn(async move {
+            Self::open_reserved(owned, config, max_delay_millis, lane_capacity, None)
+        }))
         .unwrap()
     }
 }

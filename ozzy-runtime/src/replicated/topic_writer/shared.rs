@@ -50,7 +50,6 @@ impl SharedTopicWriterConfig {
             producer_epoch: 1,
             next_sequence: 0,
             limits: self.limits,
-            max_delay_millis: None,
             compress_payloads: self.compress_payloads,
             batch_target_bytes: self.batch_target_bytes,
             max_producers: self.max_producers,

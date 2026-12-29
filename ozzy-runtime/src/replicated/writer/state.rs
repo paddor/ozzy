@@ -12,6 +12,7 @@ use ozzy_proto::{
     append::{AppendDisposition, AppendOutcome, OutcomeRun},
 };
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -45,6 +46,9 @@ pub(super) const SEALED: u64 = 1 << 63;
 #[derive(Debug)]
 pub(super) struct Shared {
     pub(super) config: WriterConfig,
+    /// How long after its acceptance the topic lets a record be due, in
+    /// milliseconds. `None` refuses every due time.
+    max_delay_millis: Option<NonZeroU64>,
     _runtime: WriterRuntime,
     pub(super) progress: Arc<Progress>,
     pub(super) inbox: Inbox,
@@ -208,6 +212,7 @@ impl Shared {
     pub(super) fn open_reserved(
         runtime: WriterRuntime,
         config: WriterConfig,
+        max_delay_millis: Option<NonZeroU64>,
         lane_capacity: usize,
         resources: Option<crate::replicated::broker_links::append::Reservation>,
     ) -> (Writer, Driver) {
@@ -236,6 +241,7 @@ impl Shared {
             producers: AtomicUsize::new(1),
             stats: super::stats::Counters::default(),
             config,
+            max_delay_millis,
             resources: resources.clone(),
         });
         (
@@ -287,7 +293,7 @@ impl Shared {
             return Err(WriterError::RecordLimits);
         }
         if let Some(due) = record.due_millis() {
-            let maximum = self.config.max_delay_millis.ok_or(WriterError::DueTime)?;
+            let maximum = self.max_delay_millis.ok_or(WriterError::DueTime)?;
             // The leader decides by its own clock. It lets a record wait that
             // passes here because this clock is ahead.
             if due > unix_millis().saturating_add(maximum.get()) {

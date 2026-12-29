@@ -441,7 +441,6 @@ fn rebuild() {
         .unwrap();
     let mut replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
     assert!(!replacement.status().application_ready);
-    assert!(replacement.receive_receipt().is_none());
     assert!(
         replacement
             .disconnect_session(peer, latest, Duration::ZERO)
@@ -544,13 +543,6 @@ fn activate(controller: &mut Controller, actors: &mut [Actor], replacement: &mut
             assert!(replacement.status().scope.view > 0);
             assert_eq!(replacement.status().normal.unwrap().applied.op.0, 1);
             replacement.advance(now).unwrap();
-            let (_, report) = replacement
-                .receive_receipt()
-                .expect("replacement is a follower");
-            assert_eq!(
-                report.received,
-                replacement.status().normal.unwrap().accepted
-            );
             activated = true;
             break;
         }

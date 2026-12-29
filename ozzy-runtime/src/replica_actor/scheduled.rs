@@ -362,23 +362,6 @@ impl ScheduledReplica {
         (self.actor.local, ozzy_proto::append::Policy::QuorumDurable)
     }
 
-    /// Current follower receive window and its leader. This is an observation,
-    /// never permission to consume shard memory. Absent while authority is not
-    /// ready, on leaders, or before receive state matches the installed scope.
-    pub fn receive_receipt(&self) -> Option<(NodeId, ozzy_replication::flow::Report)> {
-        let report = self.actor.work.receive_report();
-        let leader = self
-            .actor
-            .configuration
-            .primary(self.actor.driver.scope().view);
-        (self.active
-            && self.actor.application_ready()
-            && leader != self.actor.local
-            && report.channel.scope == self.actor.driver.scope()
-            && self.actor.session(leader).is_some())
-        .then_some((leader, report))
-    }
-
     /// Close intake and drain admitted journal work without adding confirmation.
     pub async fn shutdown(mut self) -> Result<(), ActorError> {
         self.actor.shutdown().await

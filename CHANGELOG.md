@@ -45,6 +45,12 @@
   occurred.
 - `ozzy_runtime::topic_metadata::RouteCache` is gone. `BrokerLinkError::Routing`
   holds a `RouteHintError`.
+- The brokers of a deployment must all be of one version. Two of the messages
+  between them have a new layout.
+- `ozzy_runtime::replicated::ClientConfig` and `ClientAccess` are gone. No client
+  used them.
+- The profile counters `compact_receipt` and `full_receipt` are one,
+  `replica_receipt`.
 
 ### Added
 

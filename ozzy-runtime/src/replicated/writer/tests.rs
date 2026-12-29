@@ -1,6 +1,7 @@
 use super::*;
 use bytes::Bytes;
 use ozzy_proto::{EnvelopeLimits, MessageId, PartitionIncarnation, ProducerId};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,6 @@ mod progress;
 fn config(records: usize, bytes: usize) -> WriterConfig {
     WriterConfig {
         compress_payloads: true,
-        max_delay_millis: None,
         batch_target_bytes: 4 * 1024 * 1024,
         policy: Policy::QuorumDurable,
         partition: PartitionIncarnation::from_bytes([1; 16]),
@@ -62,10 +62,7 @@ async fn a_due_time_the_topic_does_not_allow_is_refused_before_admission() {
     assert!(matches!(refused, Err(WriterError::DueTime)));
 
     let hour = 3_600_000;
-    let (mut writer, _driver) = channel(WriterConfig {
-        max_delay_millis: NonZeroU64::new(hour),
-        ..config(4, 64)
-    });
+    let (mut writer, _driver) = Shared::delayed_channel(config(4, 64), NonZeroU64::new(hour), 4);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
