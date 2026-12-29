@@ -24,20 +24,21 @@ pub struct Index {
 
 impl Index {
     /// Bind an exact captured journal index to a bounded in-memory identity overlay.
+    /// Of the active segment it keeps the control operations.
     pub fn new(
         snapshot: JournalIndexSnapshot,
         overlay_capacity: usize,
         lookup_capacity: usize,
     ) -> Self {
         Self {
-            snapshot: Rc::new(snapshot),
+            snapshot: Rc::new(snapshot.controls()),
             overlay: MemoryIdentityIndex::new(overlay_capacity),
             resolved: RefCell::new(HashMap::new()),
             lookup_capacity,
         }
     }
 
-    /// Borrow the exact captured journal-index source.
+    /// Borrow the captured journal-index source, for control operations.
     pub fn snapshot(&self) -> &JournalIndexSnapshot {
         &self.snapshot
     }

@@ -113,13 +113,20 @@ impl Journal {
     ) -> Result<(Snapshot, Snapshot), JournalIndexError> {
         let accepted = self
             .build_index_snapshot(JournalIndexBoundary::Accepted, limits)
-            .await?;
+            .await?
+            .controls();
         let mut committed = accepted.clone();
         // Both positions belong to the same exclusively borrowed journal.
         // Every lookup filters its result through this exact logical boundary.
         committed.through = self.committed_position()?;
         Ok((committed, accepted))
     }
+}
+
+/// Drop what the next build of an index snapshot could continue from: a row for
+/// each operation of the active segment. For when no build follows soon.
+pub fn forget_index_prefix(journal: &mut Journal) {
+    journal.run.indexes.forget_active();
 }
 
 /// Build the index of each sealed segment that `journal` selects and that has

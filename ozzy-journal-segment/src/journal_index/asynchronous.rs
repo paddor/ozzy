@@ -38,6 +38,20 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// This snapshot for lookups of control operations only. The rows of the
+    /// active segment's records take hundreds of bytes per operation, and
+    /// this may stay in memory as long as the broker runs.
+    pub(crate) fn controls(mut self) -> Self {
+        if let Some(controls) = self
+            .active
+            .as_deref()
+            .and_then(ActiveSegmentIndex::controls)
+        {
+            self.active = Some(Rc::new(controls));
+        }
+        self
+    }
+
     /// Exact group, node, volume, store, and store-generation binding.
     pub const fn identity(&self) -> GroupIdentity {
         self.identity

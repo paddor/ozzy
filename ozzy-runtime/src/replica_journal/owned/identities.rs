@@ -1,6 +1,16 @@
 use super::{JournalError, OwnedJournal, prefix};
 use ozzy_journal_segment::JournalIndexBoundary;
 
+/// Restore what an opened or installed log has beside its canonical state.
+pub(super) async fn restore_windows(owner: &mut OwnedJournal) -> Result<(), JournalError> {
+    owner.restore_dedup().await?;
+    owner.restore_held().await?;
+    // Both continued the index that recovery built. A partition that takes few
+    // control operations may never build one again.
+    ozzy_journal_segment::forget_index_prefix(owner.journal.ready_mut()?);
+    Ok(())
+}
+
 impl OwnedJournal {
     /// New control-operation identities held in memory and their fixed capacity.
     /// APPEND retry sequences remain in writer state, outside this index.

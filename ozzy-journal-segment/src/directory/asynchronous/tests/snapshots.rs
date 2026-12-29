@@ -436,6 +436,48 @@ fn async_identity_resolution_is_bounded_atomic_and_memory_only() {
     );
 }
 
+/// The identity index lives as long as its journal, and nothing asks it for
+/// records. The rows of the active segment's records must not stay with it.
+#[test]
+fn async_identities_keep_only_the_control_operations_of_the_active_segment() {
+    let (mut controller, mut journal) = empty();
+    drive(&mut controller, append(&mut journal, 0));
+    let control = drive(&mut controller, barrier(&mut journal, 1));
+    drive(&mut controller, append(&mut journal, 1));
+    let capture = |controller: &mut Controller, journal: &mut Journal| {
+        let built = journal.build_index_snapshot(Boundary::Accepted, build_limits());
+        drive(controller, built).unwrap()
+    };
+    let snapshot = capture(&mut controller, &mut journal);
+    let rows = |snapshot: &crate::JournalIndexSnapshot| {
+        let active = snapshot.active.as_deref().unwrap();
+        (
+            active.operation_count(),
+            active.location_count(),
+            active.batches().len(),
+        )
+    };
+    assert_eq!(rows(&snapshot), (1, 3, 2));
+    let identities = JournalIdentityIndex::new(snapshot.clone(), 2, 2);
+    assert_eq!(rows(identities.snapshot()), (1, 0, 0));
+    assert_eq!(identities.snapshot().through(), snapshot.through());
+    let unknown = IdentityKey::operation(OperationId::from_bytes([99; 16]));
+    let keys = [control.key(), unknown];
+    drive(&mut controller, identities.resolve(&keys)).unwrap();
+    assert_eq!(identities.lookup(control.key()), Ok(Some(control)));
+    assert_eq!(identities.lookup(unknown), Ok(None));
+
+    // A build from the start finds what one that continues the last build does.
+    drive(&mut controller, append(&mut journal, 2));
+    crate::forget_index_prefix(&mut journal);
+    let whole = capture(&mut controller, &mut journal);
+    assert_eq!(rows(&whole), (1, 4, 3));
+    let continued = capture(&mut controller, &mut journal);
+    assert_eq!(rows(&continued), rows(&whole));
+    let identities = drive(&mut controller, identities.handoff(whole)).unwrap();
+    assert_eq!(rows(identities.snapshot()), (1, 0, 0));
+}
+
 #[test]
 fn async_identity_handoff_checks_lineage_and_every_claim() {
     let (mut controller, mut journal) = empty();
