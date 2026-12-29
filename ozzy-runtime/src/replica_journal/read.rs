@@ -16,6 +16,7 @@ pub(super) mod capacity;
 pub(crate) mod delivery;
 pub(crate) use buffer::PartitionReadBuffer;
 pub use buffer::PartitionReadLease;
+pub(super) use buffer::Room;
 
 /// Output bounds for one disk read, independent of writer grouping.
 #[derive(Debug, Clone, Copy)]

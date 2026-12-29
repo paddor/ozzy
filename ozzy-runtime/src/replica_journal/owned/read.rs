@@ -3,7 +3,7 @@
 use super::{JournalError, OwnedJournal};
 use crate::replica_journal::{
     PartitionReadCursor, PartitionReadError, PartitionReadLease, PartitionReadLimits,
-    ReadPartition, commands::read_fault, records::CapturedRecords,
+    ReadPartition, commands::read_fault, read::Room, records::CapturedRecords,
 };
 use ozzy_proto::{Offset, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
@@ -77,7 +77,7 @@ impl OwnedJournal {
         &self,
         mut cursor: PartitionReadCursor,
         limits: PartitionReadLimits,
-        mut buffer: PartitionReadLease,
+        buffer: PartitionReadLease,
     ) -> Result<PreparedRead, JournalError> {
         self.check_reader(cursor)?;
         if !self.arenas.pool().owns(&buffer)
@@ -95,7 +95,7 @@ impl OwnedJournal {
         {
             return Err(PartitionReadError::Limits.into());
         }
-        buffer.prepare(limits)?;
+        buffer.check(limits)?;
         let state = self
             .images()?
             .committed()
@@ -237,7 +237,7 @@ struct RecordCopy {
 impl RecordCopy {
     /// Copy the leading records of `span` that fit. Returns how many.
     fn span(&mut self, span: &ozzy_journal_segment::RecordSpan<'_>) -> usize {
-        if let Err(error) = self.buffer.reserve_payload(self.fitting_bytes(span)) {
+        if let Err(error) = self.buffer.reserve(self.room(span)) {
             self.rejected = Some(error);
             return 0;
         }
@@ -280,24 +280,24 @@ impl RecordCopy {
         taken
     }
 
-    /// Payload bytes of the records of this stored group that the copy will
-    /// accept, so they are reserved once with the same bounds.
-    fn fitting_bytes(&self, span: &ozzy_journal_segment::RecordSpan<'_>) -> usize {
+    /// What the records of this stored group that the copy will accept take,
+    /// so it is reserved once with the same bounds.
+    fn room(&self, span: &ozzy_journal_segment::RecordSpan<'_>) -> Room {
         let limits = self.limits;
-        let mut group_bytes = 0;
-        let mut group_parts = 0;
+        let mut room = Room::default();
         for record in span.records() {
             let bytes = record.payload_bytes();
             let record_parts = record.part_count();
-            if bytes > limits.max_payload_bytes - self.buffer.body_bytes() - group_bytes
-                || record_parts > limits.max_parts - self.parts - group_parts
+            if bytes > limits.max_payload_bytes - self.buffer.body_bytes() - room.bytes
+                || record_parts > limits.max_parts - self.parts - room.parts
             {
                 break;
             }
-            group_bytes += bytes;
-            group_parts += record_parts;
+            room.records += 1;
+            room.bytes += bytes;
+            room.parts += record_parts;
         }
-        group_bytes
+        room
     }
 
     /// The delivery starting at `first`, unless a record was rejected.
