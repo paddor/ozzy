@@ -266,14 +266,21 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 
 - PUB and PEER replay merge by offset. The reader drops duplicates.
 - A reader's SUB joins a partition's live topic once the broker replies
-  SUBSCRIBED, which admits it. Going live cancels only the replay stream, so
-  the grant and the SUBSCRIBE stay. An acceptance after a reset or a quiet
-  refresh renews the SUBSCRIBE, which the broker may have refused or revoked
-  meanwhile; a replay that repairs a gap keeps it. The SUB cancels the topic
-  once the subscription ends, before the broker closes a connection that
-  keeps it.
+  SUBSCRIBED, which admits it. The reader goes live after eight publications
+  in a row, each within `refresh` of the one before. A partition with rarer
+  records keeps its replay and gets every record on both paths. To cancel the
+  replay for each record, and to open another after the silence, took more
+  messages.
+- Going live cancels only the replay stream, so the grant and the SUBSCRIBE
+  stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,
+  which the broker may have refused or revoked meanwhile; a replay that
+  repairs a gap keeps it. The SUB cancels the topic once the subscription
+  ends, before the broker closes a connection that keeps it.
 - `TopicReaderConfig::refresh` sets how long a quiet partition waits before
-  it checks for a lost final record.
+  it checks for a lost final record, and how often one without a leader asks
+  for its route. Brokers report a new leader on their own, and refuse requests
+  for partitions they do not lead. So a partition that a broker serves asks
+  only after 64 of these intervals without a record.
 - SUBSCRIBED reports the confirmed end. A replay that stays quiet short of
   it, or of a held publication, lost its final frame, as when the data
   connection was still reconnecting. The reader subscribes again from its
@@ -372,6 +379,10 @@ On the SDK:
   a reader nobody reads cannot hold up the others.
 - PUB owns separate backing and drops under pressure, so a slow consumer
   cannot pin writer memory.
+- The partitions of a shard write messages for readers to one buffer. Up to
+  64 KiB leave as a copy of their size. A larger message takes the buffer
+  along, up to eight at a time, and more leave as copies. So a partition with
+  little traffic does not cost a buffer for the largest message.
 
 ## Partition scheduling
 
@@ -396,6 +407,8 @@ On the SDK:
   storage lane completes any job, also one of another partition.
 - The shard finds marked partitions in a bit set and due timers in an
   ordered set, so a turn costs what it visits, not what the shard holds.
+  After a turn it looks only at the partitions it visited for a new leader, a
+  route to tell clients, or progress that needs a first start.
 - A periodic safety sweep visits the next sixteen partitions, so a shard
   with more takes several intervals to see each once. Work that only the
   sweep finds counts as `partition_sweep_progress`; a nonzero value means a

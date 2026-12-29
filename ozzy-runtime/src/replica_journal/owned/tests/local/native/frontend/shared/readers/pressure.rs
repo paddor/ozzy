@@ -52,10 +52,16 @@ async fn paused_reader_control_replies_do_not_block_producer_attachment() {
     }
     // Duplicate confirmed publications switch replay to live without adding
     // any new records. All four cursors must retire their replay subscriptions.
-    while let Some(publication) = harness.publications.pop_front() {
-        links
-            .inject_reader_publication(harness.local, &publication)
-            .await;
+    let publications = std::mem::take(&mut harness.publications);
+    for _ in 0..ozzy_core::live::LIVE_RUN {
+        for publication in &publications {
+            links
+                .inject_reader_publication(harness.local, publication)
+                .await;
+        }
+        for reader in &mut readers {
+            assert!(reader.try_next().unwrap().is_none(), "a duplicate");
+        }
     }
     pause_controls(&mut harness, &mut readers, Opcode::Unsubscribe).await;
     let identity = writer.identity();

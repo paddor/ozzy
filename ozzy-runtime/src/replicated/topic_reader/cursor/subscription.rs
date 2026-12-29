@@ -141,6 +141,7 @@ impl Cursor {
                 self.selected = Some(selected);
                 self.accepted = Some(selected);
                 self.renew = false;
+                self.wait_from(now);
                 Ok(())
             }
             Err(error) => {
@@ -207,9 +208,10 @@ impl Cursor {
         match canceling.as_mut().poll(cx) {
             Poll::Ready(Ok(())) => {
                 self.canceling = None;
-                if self.live.is_paused() {
-                    // A held publication may have found its gap while the
-                    // old replay subscription was still closing.
+                if self.live.replay().is_some() {
+                    // A held publication may have found its gap, or live
+                    // delivery fallen silent, while the old replay
+                    // subscription was still closing.
                     self.due = Duration::ZERO;
                 }
                 cx.waker().wake_by_ref();

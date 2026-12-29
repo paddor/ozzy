@@ -227,6 +227,10 @@
 - A broker holds many more partitions. An idle one takes about 100 KB of memory
   instead of 1.7 MB, so one broker serves 10,000 of them with 1 GB. Buffers for
   requests and readers come with their first use.
+- A broker with thousands of busy partitions needs far less for them. With 10,000
+  partitions that got one record per second each, it took 23 GB of memory and
+  eight cores, and now 5.4 GB and 3.5 cores. Records reached readers within 8 ms
+  in 99 of 100 cases, and before within 260 ms.
 - An empty partition of a configured topic takes one segment on disk instead of
   two. The next one is allocated once the first is a quarter full, as created
   topics already did.
@@ -270,6 +274,9 @@
 - A client can use as many partitions as its limits say. The SDK and the Kafka
   gateway stopped at about 2,040 with `invalid SDK broker link configuration`. A
   topic beyond the limit is refused with both numbers.
+- A client that reads thousands of partitions no longer asks the brokers without
+  pause who leads them. It asked for each partition every 100 ms, and could fall
+  behind for good when a broker had much to do.
 - The warning `index staging stopped` names the reason when records arrive faster
   than their index rows are written. It said one operation was too large.
 - A Kafka client cannot create the topic `kafka-groups`, in which the gateways
