@@ -229,8 +229,13 @@
   requests and readers come with their first use.
 - A broker with thousands of busy partitions needs far less for them. With 10,000
   partitions that got one record per second each, it took 23 GB of memory and
-  eight cores, and now 5.4 GB and 3.5 cores. Records reached readers within 8 ms
-  in 99 of 100 cases, and before within 260 ms.
+  eight cores, and now three cores and 3 to 5 GB, more the fuller the active
+  segments are. Records reached readers within 8 ms in 99 of 100 cases, and before
+  within 260 ms.
+- A reader that catches up on small batches needs less than half the disk reads. A
+  broker loaded up to 1,024 records for a reply that carried a few.
+- A broker with hundreds of clients that each send few records at a time answers
+  sooner. It spent 40% of its time on looking up which clients are connected.
 - An empty partition of a configured topic takes one segment on disk instead of
   two. The next one is allocated once the first is a quarter full, as created
   topics already did.
@@ -270,6 +275,16 @@
 
 ### Fixed
 
+- Readers of a partition no longer stop until its next record comes. All of them
+  could, when one of them caught up while the partition's journal was busy. It was
+  seen with 50 readers of the same partitions.
+- A client that reads many partitions slower than a broker sends no longer keeps
+  the broker's shards at 100% CPU.
+- Opening readers of thousands of partitions no longer fails with `SDK broker
+  request timed out` because the application does not read another reader at the
+  time.
+- A broker starts with every `max_clients` that the configuration allows. With
+  more than about 440 it said `invalid native partition intake configuration`.
 - A broker with eight or more shards on one storage controller starts with the
   default `workers` settings. It said `APPEND framing and backend staging exceed the
   device or segment budget`, or that the controller must reserve jobs for every
