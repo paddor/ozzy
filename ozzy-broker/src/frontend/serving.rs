@@ -337,12 +337,9 @@ fn fatal(error: &ReceiveError) -> bool {
         error,
         ReceiveError::Setup(_)
             | ReceiveError::DirectoryReply(_)
-            | ReceiveError::Dispatch(
-                Rejection::Charge
-                    | Rejection::Data(
-                        DataPressure::Closed | DataPressure::Charge | DataPressure::Invalid
-                    )
-            )
+            | ReceiveError::Dispatch(Rejection::Data(
+                DataPressure::Closed | DataPressure::Charge | DataPressure::Invalid
+            ))
     )
 }
 

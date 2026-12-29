@@ -301,9 +301,6 @@ pub enum Rejection {
     /// No current independently established binding for this connection.
     #[error("unknown dispatcher peer")]
     Peer,
-    /// Supplied charge does not cover even the visible message footprint.
-    #[error("insufficient dispatcher backing charge")]
-    Charge,
     /// OMQ inproc destination is full, closed, or rejected the frame.
     #[error("producer shard queue unavailable: {0:?}")]
     Data(DataPressure),

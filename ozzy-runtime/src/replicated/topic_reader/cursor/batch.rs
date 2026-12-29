@@ -50,7 +50,7 @@ impl Batch {
         &mut self,
         decoder: &mut Decoder,
         limits: DataLimits,
-    ) -> Result<Option<OwnedRecord>, crate::replicated::ReaderError> {
+    ) -> Result<Option<OwnedRecord>, crate::replicated::TopicReaderError> {
         let Some(record) = self.records.next() else {
             return Ok(None);
         };

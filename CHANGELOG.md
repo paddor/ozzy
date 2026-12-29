@@ -41,6 +41,8 @@
 - `ozzy_proto::append::encode_append` writes only the metadata of an APPEND and
   takes the encoding of its payload. `validate_append` replaces the other
   decoders.
+- `TopicReaderError::Response` replaces `ReaderError`, whose other variants never
+  occurred.
 
 ### Added
 
