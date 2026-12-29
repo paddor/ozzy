@@ -11,13 +11,11 @@ use crate::{
 use ozzy_journal::operation::{OperationKind, decode_operation_body};
 use std::{collections::VecDeque, path::PathBuf};
 
-/// Most bytes read at once to serve several small operations.
-const RUN_BYTES: u64 = 64 * 1024;
-/// Operations up to this size are read together with those before them. A
-/// larger one may end the selection, which would read it for nothing.
-const SMALL_ENTRY_BYTES: u64 = 8 * 1024;
+/// Bytes read at once to serve several operations. A partition with room for
+/// the most reads that far, one of many with little memory the least.
+const RUN_BYTES: std::ops::RangeInclusive<u64> = 64 * 1024..=256 * 1024;
 
-/// Loads the operations of one selection, in file order. Small ones near each
+/// Loads the operations of one selection, in file order. Those near each
 /// other come from one file read, not two for each: its own and the header's.
 pub(crate) struct Extents<'a> {
     reader: ExtentReader<'a>,
@@ -26,6 +24,8 @@ pub(crate) struct Extents<'a> {
     run: Option<Run>,
     /// Where the last operation loaded from `run` ends.
     loaded: u64,
+    /// Most bytes one read may cover to serve several operations.
+    run_bytes: u64,
 }
 
 /// One file read: the segment's header and the operations from `start` on.
@@ -64,22 +64,25 @@ impl Run {
 }
 
 impl<'a> Extents<'a> {
-    /// Load from `run` first, which an earlier selection left.
+    /// Load from `run` first, which an earlier selection left. `memory` is
+    /// what the caller may keep between selections.
     pub(crate) fn new(
         reader: ExtentReader<'a>,
         ahead: impl Iterator<Item = OperationLocation>,
         run: Option<Run>,
+        memory: usize,
     ) -> Self {
         Self {
             reader,
             ahead: ahead.collect(),
             run,
             loaded: 0,
+            run_bytes: (memory as u64).clamp(*RUN_BYTES.start(), *RUN_BYTES.end()),
         }
     }
 
     /// The last read, if it holds more than was loaded from it. Selections of
-    /// small compressed batches end after each, so the next one goes on here.
+    /// compressed batches may end after each, so the next one goes on here.
     pub(crate) fn rest(self) -> Option<Run> {
         let loaded = self.loaded;
         self.run.filter(|run| loaded < run.end())
@@ -121,13 +124,16 @@ impl<'a> Extents<'a> {
         ))
     }
 
-    /// Read `first` and the small operations close behind it.
+    /// Read `first` and the operations close behind it. One larger than a
+    /// quarter of a read is read alone: joining it would save little.
     async fn fill(&mut self, first: OperationLocation) -> Result<(), IndexedReadError> {
         let mut end = first.entry_offset + first.entry_bytes;
         for next in &self.ahead {
             let next = validate_operation_location(self.reader.source, *next, self.reader.decode)?;
             let next_end = next.entry_offset + next.entry_bytes;
-            if next.entry_bytes > SMALL_ENTRY_BYTES || next_end - first.entry_offset > RUN_BYTES {
+            if next.entry_bytes > self.run_bytes / 4
+                || next_end - first.entry_offset > self.run_bytes
+            {
                 break;
             }
             end = end.max(next_end);

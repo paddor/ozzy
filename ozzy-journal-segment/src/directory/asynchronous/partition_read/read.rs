@@ -268,10 +268,12 @@ impl Read {
             .root
             .join("segments")
             .join(source.reference.file_name());
+        let mut cold = self.cold.borrow_mut();
         Extents::new(
             extent_reader(&self.scope.access, path, source.index, self.scope.limits),
             entries.operations(),
-            self.cold.borrow_mut().take_run(),
+            cold.take_run(),
+            cold.budget(),
         )
     }
 }

@@ -20,7 +20,8 @@ pub(super) struct Cache {
     bytes: usize,
     budget: usize,
     slots: usize,
-    /// What the last read of small operations read too far, at most 64 KiB.
+    /// What the last read of several operations read too far, at most 64 KiB
+    /// or the budget, and never over 256 KiB.
     run: Option<Run>,
 }
 
@@ -68,6 +69,10 @@ impl Cache {
 
     pub(super) fn keep_run(&mut self, run: Option<Run>) {
         self.run = run;
+    }
+
+    pub(super) const fn budget(&self) -> usize {
+        self.budget
     }
 
     pub(super) fn take_run(&mut self) -> Option<Run> {
