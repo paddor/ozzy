@@ -64,6 +64,59 @@ async fn links_survive_an_owner_stall_during_reconnects() {
     .expect("links stalled after an owner stall");
 }
 
+/// Requests that expire in the driver's queue time out like sent ones. A
+/// caller takes any other error for the end of its links.
+#[tokio::test]
+async fn requests_that_expire_unsent_time_out() {
+    const REQUESTS: usize = 32;
+    let runtime = WriterRuntime::new().unwrap();
+    let mut config = unanswered();
+    // The brokers share the slots evenly.
+    config.requests = 3 * REQUESTS;
+    config.control_bytes = config.control_reservation_bytes().unwrap();
+    config.clock = SdkClock::manual();
+    let (clock, broker) = (config.clock.clone(), config.brokers[0].node);
+    let deadline = clock.now() + config.request_timeout;
+    let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+    let open = producer::Open {
+        authority: ozzy_proto::append::Authority {
+            group_id: ozzy_proto::GroupId::from_bytes([1; 16]),
+            config_epoch: 1,
+            view: 0,
+        },
+        partition: ozzy_proto::PartitionIncarnation::from_bytes([2; 16]),
+        producer: ozzy_proto::ProducerId::from_bytes([3; 16]),
+        mode: producer::Mode::Resume,
+        expected_epoch: None,
+        operation: ozzy_proto::OperationId::from_bytes([4; 16]),
+    };
+    let mut requests: Vec<_> = (0..REQUESTS)
+        .map(|_| Box::pin(links.request(broker, driver::Body::Open(open))))
+        .collect();
+    for request in &mut requests {
+        assert!(futures::poll!(request.as_mut()).is_pending());
+    }
+    let slots = &links.0.peers[&broker].slots;
+    assert_eq!(slots.available_permits(), 0);
+    clock.advance(deadline).unwrap();
+    // The driver ends every request before any caller looks at its own clock.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while slots.available_permits() < REQUESTS {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the driver kept an expired request");
+    for request in requests {
+        let result = request.await.map(|_| ());
+        assert!(
+            matches!(result, Err(BrokerLinkError::Timeout)),
+            "{result:?}"
+        );
+    }
+    links.shutdown().await.unwrap();
+}
+
 /// A partition writer that starts while a link is down refuses what the broker
 /// would, by the limits of the last link.
 #[tokio::test]
