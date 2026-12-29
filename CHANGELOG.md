@@ -213,6 +213,12 @@
   did not start and said `operation would block`. The lock file that each
   partition keeps open no longer counts against `open_handles`. The start check
   of the process's open file limit counts them.
+- A consumer that accepts too little metadata for a group plan of its topic no
+  longer stops the broker. A plan takes 45 bytes per partition, and the broker
+  refuses to let such a consumer join. The `ozzy` SDK accepts enough for every
+  topic.
+- A broker that stops because of a failed partition says so. With thousands of
+  partitions it said `producer shard queue unavailable: Closed`.
 - A topic with too many partitions for consumer groups is refused, with the most
   it may have: 1,024, or fewer with small appends. Before, `format` made such a
   topic and `serve` did not start. One created on running brokers was

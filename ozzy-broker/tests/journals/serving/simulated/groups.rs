@@ -8,6 +8,7 @@ use ozzy_proto::{
 use ozzy_runtime::replicated::{BrokerLinkError, ProgressError, TopicRoutes};
 use ozzy_sim::broker::Cluster;
 
+mod bounds;
 mod churn;
 mod deletion;
 mod reader;

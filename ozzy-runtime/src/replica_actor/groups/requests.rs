@@ -123,6 +123,11 @@ impl GroupCoordinator {
             return self.reply_joined(requester, &reply);
         }
         let topology = self.config.topology.clone();
+        // A member may own every partition, also after the others left. One
+        // that cannot take a reply that long never becomes a member.
+        if group::joined_bytes(topology.partitions.len())? > requester.send.max_metadata_bytes {
+            return self.reject(requester, (code::MALFORMED, RetryClass::Permanent));
+        }
         let targeting = Targeting {
             number: &|partition| topology.number(partition),
             drain_deadline: self.config.drain_deadline,

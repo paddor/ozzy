@@ -514,6 +514,9 @@ Rules:
 - A coordinator tracks at most 65,536 groups at once and commits at most
   as many. A GROUP_JOIN that would start another fails with code 10, retry
   after backoff.
+- A member may own every partition of the topic. A GROUP_JOIN from a client whose
+  metadata limit cannot hold a GROUP_JOINED with all of them fails with code 1,
+  permanently.
 
 ### Live reader publication
 
