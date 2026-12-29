@@ -34,7 +34,7 @@ impl External {
         cpus: &[Vec<usize>],
     ) -> Result<Self> {
         match implementation {
-            "iggy" => Ok(Self::Iggy(Iggy::start(root, mode, cpus, "info")?)),
+            "iggy" => Ok(Self::Iggy(Iggy::start(root, mode, cpus)?)),
             "redpanda" => Ok(Self::Redpanda(Redpanda::start(root, mode, cpus)?)),
             _ => Err("unknown external implementation".into()),
         }
