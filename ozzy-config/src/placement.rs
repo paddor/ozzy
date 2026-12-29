@@ -13,6 +13,8 @@ const CLIENT_FILES: u64 = 4;
 /// Files of the process itself: threads, listeners, links to other brokers,
 /// and connections that wait for their handshake.
 const OWN_FILES: u64 = 256;
+/// Room in a shard's device share for what a write adds to its records.
+const WRITE_FRAMING_BYTES: u64 = 512 * 1024;
 
 /// Effective resources available to this process, not the machine's full CPU set.
 /// The caller supplies OS discovery or a deterministic simulator fixture.
@@ -340,19 +342,18 @@ impl ValidatedDeployment {
             let count = pool.shards.len();
             let w = &mut pool.workers;
             require(
-                w.queued_jobs >= count && w.progress_jobs >= count && w.open_handles >= count,
+                w.open_handles >= count && w.progress_bytes / count as u64 > 0,
                 name,
-                "controller must reserve jobs and handles for every assigned shard",
+                "controller must reserve handles and progress bytes for every assigned shard",
             )?;
             // One job may keep its result while it asks for the next.
             w.queued_jobs = w.queued_jobs.max(2 * count);
             w.progress_jobs = w.progress_jobs.max(2 * count);
-            let max_append = self.deployment.max_append_bytes();
-            require(
-                w.queued_bytes / count as u64 >= max_append && w.progress_bytes / count as u64 > 0,
-                name,
-                "controller byte shares must hold work for every assigned shard",
-            )?;
+            // A write keeps its records and a direct I/O image of them.
+            let share = (self.deployment.max_append_bytes())
+                .saturating_mul(2)
+                .saturating_add(WRITE_FRAMING_BYTES);
+            w.queued_bytes = w.queued_bytes.max(share.saturating_mul(count as u64));
             require(
                 usize::try_from(w.queued_bytes).is_ok()
                     && usize::try_from(w.progress_bytes).is_ok(),

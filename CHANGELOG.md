@@ -263,6 +263,10 @@
 
 ### Fixed
 
+- A broker with eight or more shards on one storage controller starts with the
+  default `workers` settings. It said `APPEND framing and backend staging exceed the
+  device or segment budget`, or that the controller must reserve jobs for every
+  shard. `queued_jobs`, `queued_bytes`, and `progress_jobs` grow with the shards.
 - The warning `index staging stopped` names the reason when records arrive faster
   than their index rows are written. It said one operation was too large.
 - A Kafka client cannot create the topic `kafka-groups`, in which the gateways

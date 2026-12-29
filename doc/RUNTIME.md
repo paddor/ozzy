@@ -794,8 +794,8 @@ the broker plan. Startup rejects conflicting active contexts.
 | `cpus`, `progress_cpu`, `aio_cpu` | Worker CPU pinning; empty `cpus` means none |
 | `aio_depth` | Kernel-outstanding direct writes |
 | `max_inflight` | Ordinary physical jobs in execution |
-| `queued_jobs`, `queued_bytes` | Retained ordinary jobs and bytes |
-| `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes |
+| `queued_jobs`, `queued_bytes` | Retained ordinary jobs and bytes, 256 and 128 MiB unless set. More where many shards share the controller: each takes at least two jobs, and room for twice the largest APPEND |
+| `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes; at least two jobs per shard |
 | `open_handles` | Open file and directory descriptors besides locks; idle handles give theirs up |
 
 `[brokers.NAME.devices.DEV.check]` turns on the

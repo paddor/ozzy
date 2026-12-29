@@ -442,6 +442,7 @@ fn checkpoint_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn checkpoint_bound_covers_every_retry_span() {
@@ -452,6 +453,36 @@ mod tests {
             core_checkpoint_bytes().unwrap(),
             CORE_CHECKPOINT_BYTES + spans
         );
+    }
+
+    /// The shards of a disk split its job budget. The default one must hold
+    /// each shard's largest write, however many there are.
+    #[test]
+    fn any_number_of_shards_fits_the_default_device_budget() {
+        for shards in [1, 2, 8, 9, 16, 64] {
+            let shard =
+                |id| format!("[[brokers.b.topology.shards]]\nid = {id}\ndevice = \"ssd\"\n");
+            let shard_tables = (0..shards).map(shard).collect::<Vec<_>>().concat();
+            let config = format!(
+                "[cluster]\nmode = \"single\"\n\
+                 [brokers.b.endpoints]\npeer = \"inproc://peer\"\n\
+                 data_peer = \"inproc://data\"\nreader_pub = \"inproc://pub\"\n\
+                 [brokers.b.devices.ssd]\nroot = \"/data\"\ncontroller = \"ssd\"\n\
+                 {shard_tables}[topics.orders]\npartitions = {shards}\n"
+            );
+            let deployment = ozzy_config::Deployment::parse(&config).unwrap();
+            let deployment = deployment.validate().unwrap();
+            let host = ozzy_config::HostResources {
+                cpus: (0..64).map(|cpu| (cpu, None)).collect(),
+                memory_nodes: BTreeSet::new(),
+                memory_bytes: 256 << 30,
+                open_files: 1 << 20,
+                linux_aio: true,
+            };
+            let plan = deployment.broker_plan("b", &host).unwrap();
+            check_partition_limits(&deployment, &plan)
+                .unwrap_or_else(|error| panic!("{shards} shards: {error}"));
+        }
     }
 
     #[test]
