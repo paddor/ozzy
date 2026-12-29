@@ -28,6 +28,7 @@ mod partition;
 mod producer_dedup;
 mod producer_session;
 mod progress;
+mod reader_cursor;
 mod retention;
 mod schedule;
 

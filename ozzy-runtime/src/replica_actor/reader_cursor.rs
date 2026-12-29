@@ -13,11 +13,11 @@ use ozzy_replication::driver::ValidationTicket;
 use crate::reader_service::{Failure, ReadState};
 use crate::replica_journal::{
     JournalCompletion, JournalError, PartitionReadBuffer, PartitionReadCursor, PartitionReadError,
-    PartitionReadLease, PartitionReadLimits, ReadDelivery, ReplicaJournal, SubmitError,
+    PartitionReadLimits, ReadDelivery, ReplicaJournal, SubmitError,
 };
 
 #[derive(Debug)]
-pub(super) struct Cursor {
+pub(crate) struct Cursor {
     pool: PartitionReadBuffer,
     /// None starts at the applied end: only later records are read.
     from: Option<Offset>,
@@ -26,11 +26,10 @@ pub(super) struct Cursor {
     position: Option<PartitionReadCursor>,
     reading: Option<JournalCompletion<ReadDelivery>>,
     read_started: Option<std::time::Instant>,
-    buffer: Option<PartitionReadLease>,
 }
 
 impl Cursor {
-    pub(super) const fn new(pool: PartitionReadBuffer, from: Option<Offset>) -> Self {
+    pub(crate) const fn new(pool: PartitionReadBuffer, from: Option<Offset>) -> Self {
         Self {
             pool,
             from,
@@ -39,7 +38,6 @@ impl Cursor {
             position: None,
             reading: None,
             read_started: None,
-            buffer: None,
         }
     }
 
@@ -117,7 +115,7 @@ impl Cursor {
     }
 
     /// Read the next records of the log `output` carries, within its limits.
-    pub(super) fn poll(
+    pub(crate) fn poll(
         &mut self,
         ticket: ValidationTicket,
         journal: &mut ReplicaJournal,
@@ -128,7 +126,7 @@ impl Cursor {
         let reading = if let Some(reading) = &mut self.reading {
             reading
         } else {
-            let Some(buffer) = self.buffer.take().or_else(|| self.pool.try_lease()) else {
+            let Some(buffer) = self.pool.try_lease() else {
                 return Poll::Pending;
             };
             let limits = output.remaining();
@@ -145,8 +143,10 @@ impl Cursor {
                     self.read_started = crate::profiling::start();
                     self.reading.insert(completion)
                 }
+                // The arena goes back to the pool. All readers of the partition
+                // share it, and this one may find that it is at the end by now
+                // and wait for the next record.
                 Err(rejected) => {
-                    self.buffer = Some(rejected.value);
                     return if rejected.reason == SubmitError::Full {
                         Poll::Pending
                     } else {
