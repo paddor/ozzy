@@ -184,14 +184,14 @@ fn a_closing_journal_does_not_wait_for_room() {
                 body: &[15; 16],
             })
             .unwrap();
+        let validation = replica.journal.validate_append(ticket, buffer);
+        let validated = drive(&mut controller, validation).unwrap();
         let clock = std::rc::Rc::new(std::cell::Cell::new(0));
         let now = clock.clone();
         let mut journal = replica
             .journal
             .into_shard_journal(ShardJournalConfig::default(), move || now.get())
             .unwrap();
-        let validation = journal.validate_append(ticket, buffer).unwrap();
-        let validated = shard::complete(&mut controller, &mut journal, validation).unwrap();
         let primary = NodeId::from_bytes([1; 16]);
         let Admission::Write { ticket, .. } = replica
             .driver

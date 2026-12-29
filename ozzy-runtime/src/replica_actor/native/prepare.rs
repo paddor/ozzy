@@ -94,7 +94,7 @@ impl NativeIntake {
             policy: append.policy,
         };
         buffer
-            .prepare_stream_wire_append(append)
+            .prepare_wire_append(append)
             .map_err(|error| prepare_failure(&error))?;
         Ok(Command::Append(confirmed))
     }

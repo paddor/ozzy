@@ -219,15 +219,6 @@ fn immutable_index_round_trips_and_binary_searches_without_entry_allocation() {
         Some(image.schedules()[0])
     );
     assert_eq!(
-        view.last_schedule(partition(0x20)),
-        Some(ReleaseKey {
-            millis: 950,
-            schedule: 0
-        })
-    );
-    assert_eq!(view.last_schedule(partition(0x1f)), None);
-    assert_eq!(view.last_schedule(partition(0x22)), None);
-    assert_eq!(
         view.last_schedules(),
         [
             (

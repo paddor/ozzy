@@ -15,14 +15,6 @@ pub struct RecordSpan<'a> {
 }
 
 impl<'a> RecordSpan<'a> {
-    /// Whole LZ4 producer block when this span covers its full batch.
-    pub fn prepared_backing(&self, maximum: usize) -> Option<PreparedBlock<'a>> {
-        self.prepared_payload(maximum)
-            .and_then(|(encoding, block)| {
-                (encoding == ozzy_proto::append::PayloadEncoding::Lz4).then_some(block)
-            })
-    }
-
     /// Whole producer payload and its canonical codec.
     pub fn prepared_payload(
         &self,

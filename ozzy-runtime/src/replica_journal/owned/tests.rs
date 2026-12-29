@@ -28,6 +28,7 @@ use ozzy_replication::{
     ConfigurationRecord, ConfiguredVoter, NormalReplica, PipelineLimits,
     driver::{Timing, ValidationTicket},
 };
+use proposal::{PrepareAppend as _, ProducerAppend};
 use std::{
     future::Future,
     path::PathBuf,

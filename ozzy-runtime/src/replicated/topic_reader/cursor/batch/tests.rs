@@ -97,7 +97,8 @@ fn message(encoding: WirePayload, limits: DataLimits, dropped: Arc<AtomicBool>) 
             output.allow_shared_payload();
             assert!(
                 output
-                    .extend_shared_prepared_lz4(
+                    .extend_shared_prepared(
+                        ozzy_proto::append::PayloadEncoding::Lz4,
                         PreparedBlock {
                             descriptors: &descriptor,
                             decoded_bytes: 64,

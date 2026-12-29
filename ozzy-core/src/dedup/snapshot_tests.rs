@@ -160,7 +160,6 @@ fn foreign_stale_incomplete_and_zero_budget_cursors_cannot_advance_or_release_ca
         index.write_snapshot_rows(&mut snapshot, &mut output[..31], 1),
         Err(Error::Snapshot)
     );
-    assert_eq!(snapshot.written_rows(), 0);
     assert_eq!(output, [0xaa; SNAPSHOT_ROW_BYTES]);
     index.abort_snapshot(&snapshot).unwrap();
     let replacement = index.begin_snapshot().unwrap();

@@ -35,14 +35,14 @@ fn produce(
     controller: &mut Controller,
     journal: &mut OwnedJournal,
     driver: &Driver,
-    request: crate::replica_journal::ProducerAppend<'static>,
+    request: ProducerAppend<'static>,
     due: Option<&[u64]>,
     timestamp: u64,
 ) -> ProposalValidation {
     let ticket = driver.begin_validation().unwrap();
     let mut buffer = journal.lease_proposal_buffer().unwrap();
     buffer
-        .prepare_stream_append(
+        .prepare_authorized(
             ozzy_proto::append::Authority {
                 group_id: ticket.scope().group_id,
                 config_epoch: ticket.scope().configuration_epoch,

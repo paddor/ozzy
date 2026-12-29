@@ -286,29 +286,6 @@ impl ReplicaJournal {
         self.arenas.reserve(count, self.append_memory.clone())
     }
 
-    /// Validate a fresh contiguous suffix against an exact driver image on the owner.
-    /// No write or application mutation occurs. Recheck the returned ticket with
-    /// `ReplicaDriver::prepare_validated` before sending PREPARE or submitting a write.
-    /// Rejected validation drops its arena and releases its lease; queue rejection
-    /// returns the arena unchanged. Decoding and hashing never run on this caller.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return arena ownership without allocating on backpressure"
-    )]
-    pub fn validate_append(
-        &mut self,
-        ticket: ValidationTicket,
-        buffer: AppendBuffer,
-    ) -> Result<JournalCompletion<ValidatedAppend>, Rejected<AppendBuffer>> {
-        self.submit(
-            buffer,
-            |buffer| Gate::Validate(buffer),
-            async move |state, (buffer, done), _| {
-                done.finish_read(state.owner.validate_append(ticket, buffer).await)
-            },
-        )
-    }
-
     /// Group barrier covering a core-captured written prefix. Later queued writes
     /// may also reach disk, but completion acknowledges only the supplied ticket.
     pub fn sync(

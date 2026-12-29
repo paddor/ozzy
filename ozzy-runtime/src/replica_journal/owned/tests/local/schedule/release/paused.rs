@@ -66,7 +66,7 @@ fn a_paused_clock_refuses_schedules_so_no_stamp_keys_a_record_ahead() {
     let ticket = driver.begin_validation().unwrap();
     let mut buffer = journal.lease_proposal_buffer().unwrap();
     buffer
-        .prepare_stream_append(
+        .prepare_authorized(
             ozzy_proto::append::Authority {
                 group_id: ticket.scope().group_id,
                 config_epoch: ticket.scope().configuration_epoch,

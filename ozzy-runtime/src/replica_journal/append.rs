@@ -61,7 +61,6 @@ struct Descriptor {
 #[derive(Debug)]
 pub struct AppendBuffer {
     pub(super) request: Request,
-    pub(super) producer_stream: bool,
     /// Exact results for a single streaming retry, including a fresh suffix.
     /// At most one range per admitted record. Fresh-only proposals use headers.
     pub(super) retry_results: Option<Box<ProducerRetryResults>>,
@@ -199,7 +198,6 @@ impl AppendBuffer {
     ) -> Self {
         Self {
             request: Request::Canonical,
-            producer_stream: false,
             dedup_original: None,
             dedup_charge: None,
             retry_results: None,
@@ -266,7 +264,6 @@ impl AppendBuffer {
         self.dedup_original = None;
         self.dedup_charge = None;
         self.request = Request::Canonical;
-        self.producer_stream = false;
         self.retry_results = None;
         self.schedule = None;
         self.validated = false;

@@ -19,7 +19,7 @@ fn native_large_proposal_yields_before_admission_and_keeps_local_durability() {
     initialize(&mut controller, &mut journal, &mut driver);
     let payload = vec![91; 128 * 1024];
     let template = request(12, 0, 1);
-    let request = crate::replica_journal::ProducerAppend {
+    let request = ProducerAppend {
         partition: template.partition,
         owner_epoch: template.owner_epoch,
         producer_id: template.producer_id,

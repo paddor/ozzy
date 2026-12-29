@@ -133,7 +133,8 @@ fn publication_forwards_one_exact_prepared_lz4_group() {
     .unwrap();
     output.allow_shared_payload();
     assert_eq!(
-        output.extend_shared_prepared_lz4(
+        output.extend_shared_prepared(
+            ozzy_proto::append::PayloadEncoding::Lz4,
             PreparedBlock {
                 descriptors: &descriptors,
                 decoded_bytes: decoded.len(),

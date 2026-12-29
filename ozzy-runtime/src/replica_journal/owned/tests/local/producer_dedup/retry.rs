@@ -19,7 +19,7 @@ fn stored_batch(
 }
 
 /// A second producer's copy of the record at offset `first`, at `sequence`.
-fn copy(sequence: u64, first: u64) -> crate::replica_journal::ProducerAppend<'static> {
+fn copy(sequence: u64, first: u64) -> ProducerAppend<'static> {
     let mut copy = request(30, sequence, 1);
     copy.records[0] = request(12, first, 1).records[0].clone();
     copy
@@ -61,7 +61,7 @@ fn resend(
     let ticket = driver.begin_validation().unwrap();
     let mut buffer = journal.lease_proposal_buffer().unwrap();
     buffer
-        .prepare_stream_append(
+        .prepare_authorized(
             ozzy_proto::append::Authority {
                 group_id: ticket.scope().group_id,
                 config_epoch: ticket.scope().configuration_epoch,

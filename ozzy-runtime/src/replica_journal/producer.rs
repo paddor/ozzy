@@ -173,14 +173,6 @@ pub(super) fn plan(
     if batch.first_sequence.get() == next_sequence {
         return Ok(Plan::Fresh(next_offset));
     }
-    let end = batch
-        .first_sequence
-        .get()
-        .checked_add(batch.record_count as u64)
-        .ok_or(AppendAdmissionError::Sequence)?;
-    if end > producer.next_producer_sequence.get() && !buffer.producer_stream {
-        return Err(AppendAdmissionError::Sequence.into());
-    }
     let retained =
         usize::try_from(producer.next_producer_sequence.get() - batch.first_sequence.get())
             .unwrap_or(usize::MAX)
@@ -190,9 +182,6 @@ pub(super) fn plan(
         span.source == ProducerResultSource::Stored && span.first_offset < state.retained_from
     }) {
         return Err(AppendAdmissionError::RetryHistoryExpired.into());
-    }
-    if retained == batch.record_count && !buffer.producer_stream && results.len() != 1 {
-        return Err(AppendAdmissionError::Sequence.into());
     }
     Ok(Plan::Retry(Retry {
         batch,

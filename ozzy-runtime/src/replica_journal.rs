@@ -58,8 +58,7 @@ pub use commands::Rejected;
 pub use history::{FetchedHistory, HistoryPosition, ReplicationPositions};
 pub use install::{InstallationConfig, InstalledChunk, InstalledJournal};
 pub use proposal::{
-    AppendAdmissionError, OwnerAppendError, ProducerAppend, ProposalBuffer, ProposalDeferral,
-    ProposalValidation,
+    AppendAdmissionError, OwnerAppendError, ProposalBuffer, ProposalDeferral, ProposalValidation,
 };
 pub(crate) use read::PartitionReadBuffer;
 pub(crate) use read::delivery::ReadDelivery;

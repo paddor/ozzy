@@ -52,22 +52,6 @@ where
         })
     }
 
-    /// Validate consecutive typed bodies without an encode/decode round trip.
-    pub fn prepare_consecutive_group(
-        &self,
-        first_op_number: u64,
-        bodies: &[OperationBody<'_>],
-    ) -> Result<PreparedCanonicalGroup, CanonicalImagesError> {
-        let bodies = bodies.iter().enumerate();
-        self.prepare_group_with(bodies, |(index, body), candidate, identities| {
-            let delta = u64::try_from(index).map_err(|_| StateError::RevisionExhausted)?;
-            let number = first_op_number
-                .checked_add(delta)
-                .ok_or(StateError::RevisionExhausted)?;
-            candidate.prepare(number, body, identities)
-        })
-    }
-
     fn prepare_group_with<T>(
         &self,
         items: impl ExactSizeIterator<Item = T>,
@@ -123,36 +107,6 @@ where
         for plan in prepared.plans {
             self.speculative.install_prepared_copy(&plan)?;
             self.pending.push_back(plan);
-        }
-        Ok(())
-    }
-
-    /// Install one prepared group directly at the committed boundary.
-    ///
-    /// Local journals have no accepted-only suffix: their write or sync is the
-    /// commit decision. One identity image therefore represents both views.
-    pub fn install_committed_prepared_group(
-        &mut self,
-        prepared: PreparedCanonicalGroup,
-    ) -> Result<(), CanonicalImagesError> {
-        if self.speculative.revision() != prepared.expected_revision
-            || self.committed.revision() != prepared.expected_revision
-            || !self.pending.is_empty()
-            || self.speculative_identities.is_some()
-        {
-            return Err(CanonicalImagesError::StalePreparedGroup);
-        }
-        let claims = prepared
-            .plans
-            .iter()
-            .flat_map(|plan| plan.identity_claims().iter().copied())
-            .collect::<Vec<_>>();
-        self.committed_identities
-            .reserve_validated(&claims)
-            .map_err(StateError::from)?;
-        for plan in prepared.plans {
-            self.speculative.install_prepared_copy(&plan)?;
-            self.committed.install_prepared(plan)?;
         }
         Ok(())
     }

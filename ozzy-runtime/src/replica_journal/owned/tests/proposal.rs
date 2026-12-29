@@ -3,8 +3,7 @@ use super::writeback::{
 };
 use super::*;
 use crate::replica_journal::{
-    AppendAdmissionError, JournalCompletion, ProducerAppend, ProposalBuffer, ProposalValidation,
-    ValidatedAppend,
+    AppendAdmissionError, JournalCompletion, ProposalBuffer, ProposalValidation, ValidatedAppend,
 };
 use ozzy_journal::operation::{
     AppendRecord, OpenProducer, OperationBody, decode_operation_body, encode_operation_body,
@@ -15,6 +14,8 @@ use ozzy_proto::{
 };
 use ozzy_replication::{Admission, WriteTicket};
 pub(super) mod dedup;
+mod request;
+pub(super) use request::{PrepareAppend, ProducerAppend, prepare_wire};
 
 pub(super) fn request(writer: u8, first: u64, count: usize) -> ProducerAppend<'static> {
     ProducerAppend {
@@ -41,7 +42,7 @@ fn proposal(
     let scope = replica.driver.scope();
     for request in requests {
         buffer
-            .prepare_stream_append(
+            .prepare_authorized(
                 ozzy_proto::append::Authority {
                     group_id: scope.group_id,
                     config_epoch: scope.configuration_epoch,
