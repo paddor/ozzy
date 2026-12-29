@@ -71,7 +71,10 @@ fn routing_byte_refusal_does_not_consume_another_topics_capacity() {
     let mut registry = Registry::new(4, 20479);
     assert!(matches!(
         registry.topic(topic(1, 2, 7)),
-        Err(BrokerLinkError::Partitions { .. })
+        Err(BrokerLinkError::Partitions {
+            partitions: 2,
+            maximum: 1,
+        })
     ));
     assert_eq!((registry.used, registry.partitions), (0, 0));
     registry.topic(topic(2, 1, 7)).unwrap();

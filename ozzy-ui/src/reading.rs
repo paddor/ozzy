@@ -87,10 +87,9 @@ impl Reader {
             inflight_appends: None,
             pending_bytes: None,
         };
-        let mut config = Config::new(target, BOUNDS, [1, 1, 1, QUEUE], TIMEOUT, batching)?;
         // It reads one partition, of a topic that may have many.
-        config.links.maximum_partitions = PARTITIONS;
-        Ok(config)
+        Config::new(target, BOUNDS, [1, 1, 1, QUEUE], TIMEOUT, batching)?
+            .with_partitions_of_topics(PARTITIONS)
     }
 }
 

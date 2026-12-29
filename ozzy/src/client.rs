@@ -133,10 +133,7 @@ impl Config {
             parameters,
             requests: 64,
             control_bytes: 0,
-            // Room for every partition, each in a topic of its own.
-            routing_bytes: TopicRoutes::reservation_bytes(1)
-                .and_then(|bytes| bytes.checked_mul(partitions))
-                .ok_or_else(invalid)?,
+            routing_bytes: routing_bytes(partitions)?,
             append: Some(append),
             reader: Some(reader),
             maximum_partitions: partitions,
@@ -152,6 +149,16 @@ impl Config {
             compression,
             owner_threads: NonZeroUsize::MIN,
         })
+    }
+
+    /// Allow topics with `partitions` partitions in all, for a client that writes
+    /// or reads only some of them. The capacity given to [`Self::new`] is what it
+    /// has room to use at a time.
+    pub fn with_partitions_of_topics(mut self, partitions: usize) -> Result<Self, String> {
+        self.links.maximum_partitions = partitions;
+        self.links.routing_bytes = routing_bytes(partitions)?;
+        self.links.validate().map_err(|error| error.to_string())?;
+        Ok(self)
     }
 
     /// Use `threads` SDK owner threads, 1 to [`Self::MAX_OWNER_THREADS`].
@@ -176,6 +183,14 @@ impl Config {
 fn invalid() -> String {
     "invalid or overflowing client limits".into()
 }
+
+/// Room for the routes of every partition, each in a topic of its own.
+fn routing_bytes(partitions: usize) -> Result<usize, String> {
+    TopicRoutes::reservation_bytes(1)
+        .and_then(|bytes| bytes.checked_mul(partitions))
+        .ok_or_else(invalid)
+}
+
 fn append_limits(
     writer: &SharedTopicWriterConfig,
     partitions: usize,

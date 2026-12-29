@@ -273,7 +273,9 @@
   shard. `queued_jobs`, `queued_bytes`, and `progress_jobs` grow with the shards.
 - A client can use as many partitions as its limits say. The SDK and the Kafka
   gateway stopped at about 2,040 with `invalid SDK broker link configuration`. A
-  topic beyond the limit is refused with both numbers.
+  topic beyond the limit is refused with both numbers. A client that uses few
+  partitions of large topics can say so with
+  `client::Config::with_partitions_of_topics`.
 - A client that reads thousands of partitions no longer asks the brokers without
   pause who leads them. It asked for each partition every 100 ms, and could fall
   behind for good when a broker had much to do.
