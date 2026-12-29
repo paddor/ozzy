@@ -143,6 +143,7 @@ pub(super) async fn run(
         serve(&shard, &mut state, &mut binding, &standing).await
     }
     .await;
+    let result = shard.stopping(result);
     // Services and bootstraps go before their actors.
     drop(state.partitions);
     drop(state.outbound);

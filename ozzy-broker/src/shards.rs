@@ -39,6 +39,7 @@ pub struct ShardContext {
     /// Shared shutdown request and observation handle.
     pub shutdown: CloseSignal,
     ready: Option<Ready<()>>,
+    state: Arc<State>,
 }
 
 impl ShardContext {
@@ -57,6 +58,16 @@ impl ShardContext {
                 shard: self.plan.id,
                 reason: "shard startup observer disappeared".into(),
             })
+    }
+
+    /// Tell the broker why this shard stops, before it takes its partitions
+    /// down. With many of them that takes a while, and the frontend would
+    /// report the queues it finds closed instead.
+    pub(crate) fn stopping(&self, result: Result<(), StartupError>) -> Result<(), StartupError> {
+        result.or_else(|error| {
+            self.state.fail(error);
+            self.state.result()
+        })
     }
 }
 
@@ -242,7 +253,7 @@ where
     let factory = factory.clone();
     let spawned = ozzy_io::spawn_ready(format!("ozzy/shard/{id}"), move |ready| {
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            run(assignment, ready, &worker.stop, &*factory)
+            run(assignment, ready, &worker, &*factory)
         }))
         .unwrap_or_else(|_| {
             Err(StartupError::Shard {
@@ -292,7 +303,7 @@ async fn observe_readiness(
 fn run<B, F, Fut>(
     assignment: Assignment<B>,
     ready: Ready<()>,
-    shutdown: &CloseSignal,
+    state: &Arc<State>,
     factory: &F,
 ) -> Result<(), StartupError>
 where
@@ -321,8 +332,9 @@ where
         plan,
         partitions,
         io: Local::new(lane.client),
-        shutdown: shutdown.clone(),
+        shutdown: state.stop.clone(),
         ready: Some(ready),
+        state: state.clone(),
     };
     runtime.block_on(local.run_until(async { factory(context).await }))
 }
