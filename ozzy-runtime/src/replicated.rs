@@ -15,7 +15,6 @@ mod group_admin;
 pub use group_admin::GroupInspection;
 mod group_reader;
 pub use group_reader::{GroupReader, GroupReaderConfig, GroupReaderError, GroupRecord, GroupStart};
-pub(crate) mod payload;
 pub(crate) mod processing;
 pub use processing::{
     PendingProgress, ProcessingIdentity, ProcessingToken, ProgressError, ProgressReceipt,

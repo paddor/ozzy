@@ -1,5 +1,6 @@
 //! Bounded subscriptions on established shared broker links. No sockets or tasks.
 
+mod buffers;
 mod grants;
 mod outgoing;
 mod output;
@@ -7,17 +8,17 @@ mod publication;
 mod receive;
 
 use super::{ActorError, NativeReceive, PartitionActor, reader_cursor::Cursor};
-use crate::scratch::Scratch;
 use crate::transport::Frames;
 use crate::{
     frontend::{Kind, Link, Links, ShardGrants},
-    reader_service::{Delivery, Failure, reader_frame},
+    reader_service::{Delivery, Failure},
     replica_journal::{PartitionReadBuffer, PartitionReadLimits, ReplicaJournal},
-    replicated::payload::Payload,
 };
+pub(super) use buffers::Buffers;
 use bytes::Bytes;
 use futures::task::AtomicWaker;
 use omq_tokio::{Message, TrySendError};
+use outgoing::Outgoing;
 use ozzy_proto::{
     Envelope, LinkSessionId, NodeId, Opcode, PartitionIncarnation, SubscriptionId,
     data::DataLimits, decode_packet, nack::AuthorityHint, reader,
@@ -58,7 +59,7 @@ struct Client {
 #[derive(Debug)]
 struct Slot {
     peer: NodeId,
-    payload: Payload,
+    outgoing: Outgoing,
     delivery: Delivery<Cursor>,
     pending: Option<Message>,
     /// The resolved start and the confirmed end when it resolved.
@@ -99,7 +100,8 @@ pub(super) struct SharedReaders {
     slots: Vec<Slot>,
     live: Vec<LiveReader>,
     pool: PartitionReadBuffer,
-    metadata: Scratch,
+    /// The shard's, where each message is written.
+    buffers: Buffers,
     rejection: Option<Message>,
     next: usize,
     observed: Option<(Scope, JournalGeneration, Prefix)>,
@@ -126,6 +128,7 @@ impl SharedReaders {
         config: SharedReaderConfig,
         links: Links,
         grants: Option<ShardGrants>,
+        buffers: Buffers,
     ) -> Result<Self, ActorError> {
         let (group, local, _) = actor.native_identity();
         let (_, journal) = actor.read_access().ok_or(ActorError::StartupMismatch)?;
@@ -154,7 +157,8 @@ impl SharedReaders {
             },
             wake.clone(),
         );
-        let publication = publication::Publication::new(journal, config, wake.clone())?;
+        let publication =
+            publication::Publication::new(journal, config, buffers.clone(), wake.clone())?;
         Ok(Self {
             local,
             config,
@@ -162,7 +166,7 @@ impl SharedReaders {
             slots: Vec::new(),
             live: Vec::new(),
             pool,
-            metadata: Scratch::new(config.limits.envelope.max_metadata_bytes),
+            buffers,
             rejection: None,
             next: 0,
             observed: None,

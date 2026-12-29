@@ -278,18 +278,13 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
         step(&mut shards, None);
         settle(&mut controller, &[]);
     }
-    let quiet: Vec<_> = shards.iter().map(PartitionActors::turns).collect();
     for _ in 0..50 {
         step(&mut shards, None);
+        assert!(
+            shards.iter().all(|shard| shard.visited().is_empty()),
+            "settled session changes keep idle actors runnable"
+        );
     }
-    assert_eq!(
-        shards
-            .iter()
-            .map(PartitionActors::turns)
-            .collect::<Vec<_>>(),
-        quiet,
-        "settled session changes keep idle actors runnable"
-    );
     close_set(&mut controller, shards);
 }
 
@@ -307,7 +302,7 @@ fn a_sweep_interval_visits_no_more_partitions_than_one_turn_may() {
 
 /// Three groups per shard confirm a proposal and fall quiet. One sweep
 /// interval later, each shard visits `swept` of its three partitions.
-fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
+fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: usize) {
     let (mut controller, io) = setup();
     let mut assigned: [Vec<_>; 3] = std::array::from_fn(|_| Vec::new());
     let mut replies = Vec::new();
@@ -363,21 +358,14 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: u64) {
         settle(&mut controller, &[]);
     }
     // Nothing happens and no time passes: no partition is visited.
-    let quiet: Vec<_> = shards.iter().map(PartitionActors::turns).collect();
     for _ in 0..50 {
         budgeted_step(&mut shards, now, usize::MAX);
+        assert!(shards.iter().all(|shard| shard.visited().is_empty()));
     }
-    assert_eq!(
-        shards
-            .iter()
-            .map(PartitionActors::turns)
-            .collect::<Vec<_>>(),
-        quiet
-    );
     now += interval;
     budgeted_step(&mut shards, now, 0);
-    for (shard, quiet) in shards.iter().zip(&quiet) {
-        assert_eq!(shard.turns() - quiet, swept);
+    for shard in &shards {
+        assert_eq!(shard.visited().len(), swept);
     }
     close_set(&mut controller, shards);
 }
@@ -419,16 +407,15 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
         .min()
         .unwrap();
     assert!(deadline > now && deadline < now + sweep, "{deadline:?}");
-    let turns = |shards: &[PartitionActors]| shards.iter().map(PartitionActors::turns).sum::<u64>();
-    let quiet = turns(&shards);
+    let visited = |shards: &[PartitionActors]| shards.iter().any(|it| !it.visited().is_empty());
     budgeted_step(
         &mut shards,
         deadline.saturating_sub(Duration::from_micros(1)),
         usize::MAX,
     );
-    assert_eq!(turns(&shards), quiet, "visited before any timer was due");
+    assert!(!visited(&shards), "visited before any timer was due");
     budgeted_step(&mut shards, deadline, usize::MAX);
-    assert!(turns(&shards) > quiet, "the due timer was not visited");
+    assert!(visited(&shards), "the due timer was not visited");
     close_set(&mut controller, shards);
 }
 

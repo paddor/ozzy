@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::catch_up::Turns;
-use super::shared_readers::SharedReaders;
+use super::shared_readers::{Buffers, SharedReaders};
 use super::{
     ActorError, GroupCoordinator, HandoverError, NativeIntake, NativeIntakeError, ScheduleError,
 };
@@ -47,12 +47,13 @@ pub struct PartitionActors {
     now: Duration,
     stopped: bool,
     wakeups: Box<Wakeups>,
-    turns: u64,
     /// Partitions the last poll visited.
     visited: Vec<GroupId>,
     beats: Option<resting::ShardBeats>,
     /// Shared by the copies that need a checkpoint.
     checkpoint_turns: Turns,
+    /// Shared by the readers of all partitions.
+    reader_buffers: Buffers,
 }
 
 /// One partition's actor and the services attached to it.
@@ -126,16 +127,11 @@ impl PartitionActors {
             turn_actors,
             now: Duration::ZERO,
             stopped: false,
-            turns: 0,
             visited: Vec::new(),
             beats: None,
             checkpoint_turns,
+            reader_buffers: Buffers::default(),
         })
-    }
-
-    /// Partition visits since creation. A scheduling diagnostic.
-    pub fn turns(&self) -> u64 {
-        self.turns
     }
 
     /// The partitions the last [`Self::poll_progress`] visited. What a
@@ -280,7 +276,6 @@ impl PartitionActors {
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, PartitionError> {
-        self.turns = self.turns.wrapping_add(1);
         let recovering = matches!(self.slots[slot].actor, PartitionActor::Recovering(_));
         let result =
             poll_actor(&mut self.slots[slot].actor, cx, now, &mut *try_send).and_then(|changed| {

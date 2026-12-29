@@ -1,27 +1,8 @@
-//! Shared reader cursor outcomes, bounded delivery storage, and response payloads.
+//! Shared reader cursor outcomes and bounded delivery storage.
 
-use bytes::Bytes;
 pub(crate) use ozzy_core::reader::ReadOutcome as ReadState;
 pub(crate) use ozzy_core::reader::ReadScheduler;
 use ozzy_proto::nack::{RetryClass, code};
-
-pub(crate) fn reader_frame(
-    payload: crate::replicated::payload::Lease,
-    shared: Option<Bytes>,
-) -> Bytes {
-    crate::profiling::count(
-        if shared.is_some() {
-            crate::profiling::Event::SharedReaderBytes
-        } else {
-            crate::profiling::Event::CopiedReaderBytes
-        },
-        shared.as_ref().map_or(payload.body.len(), Bytes::len) as u64,
-    );
-    match shared {
-        Some(bytes) => payload.freeze_shared(bytes),
-        None => payload.freeze(),
-    }
-}
 
 mod delivery;
 pub(crate) use delivery::Delivery;

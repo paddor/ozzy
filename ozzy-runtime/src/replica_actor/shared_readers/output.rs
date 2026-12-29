@@ -1,6 +1,6 @@
 use super::{
     ActorError, Client, Context, Cursor, DataLimits, Delivery, Envelope, Failure, Message, NodeId,
-    Opcode, PartitionActor, Poll, SharedReaders, Slot, TrySendError, Visit, reader_frame,
+    Opcode, PartitionActor, Poll, SharedReaders, Slot, TrySendError, Visit, buffers::Pair,
 };
 use ozzy_core::reader::ReadOutcome;
 use ozzy_proto::nack::code;
@@ -44,7 +44,10 @@ impl SharedReaders {
                 && let Some(link) = self.links.get(slot.peer)
             {
                 let limits = self.config.limits.intersection(link.send);
-                match output(slot, &mut visit, limits, self.metadata.room(), cx) {
+                let mut buffers = self.buffers.take(self.config.limits.envelope);
+                let answered = output(slot, &mut visit, limits, &mut buffers, cx);
+                drop(buffers);
+                match answered {
                     Ok(changed) => served |= changed,
                     Err(error) => {
                         let slot = self.slots.remove(index);
@@ -120,11 +123,11 @@ fn output(
     slot: &mut Slot,
     visit: &mut Visit<'_>,
     limits: DataLimits,
-    metadata: &mut Vec<u8>,
+    buffers: &mut Pair,
     cx: &mut Context<'_>,
 ) -> Result<bool, Failure> {
     if slot.reply_due {
-        return open_reply(slot, visit, limits, metadata, cx);
+        return open_reply(slot, visit, limits, &mut buffers.metadata, cx);
     }
     let delivery = &mut slot.delivery;
     if !delivery.schedule.is_runnable() {
@@ -143,11 +146,12 @@ fn output(
             .complete(ReadOutcome::CaughtUp)
             .map_err(|_| Failure::new(code::UNCERTAIN));
     }
-    let Some(mut payload) = slot.payload.try_take() else {
+    if !slot.outgoing.ready() {
         return Ok(false);
-    };
+    }
     let (envelope, header) = records_header(delivery, visit.local);
-    let mut output = RecordsEncoder::new(envelope, header, metadata, &mut payload.body, limits)
+    let (metadata, payload) = (&mut buffers.metadata, &mut buffers.payload);
+    let mut output = RecordsEncoder::new(envelope, header, metadata, payload, limits)
         .map_err(|_| Failure::new(code::MALFORMED))?;
     output.allow_shared_payload();
     assert!(delivery.schedule.begin_poll());
@@ -170,11 +174,12 @@ fn output(
         .next
         .checked_add(records)
         .ok_or_else(|| Failure::new(code::UNCERTAIN))?;
+    let payload = slot.outgoing.reply(buffers, shared);
     slot.pending = Some(crate::native_frames::message(
         slot.peer.as_bytes(),
         header,
-        metadata,
-        reader_frame(payload, shared),
+        &buffers.metadata,
+        payload,
     ));
     Ok(true)
 }

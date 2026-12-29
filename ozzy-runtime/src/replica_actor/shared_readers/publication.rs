@@ -1,7 +1,8 @@
 //! Leader-only, applied-record publication without a partition-owned socket.
 
-use super::{ActorError, Cursor, SharedReaderConfig, Visit, outgoing::Outgoing, output::flush};
-use crate::scratch::Scratch;
+use super::{
+    ActorError, Buffers, Cursor, SharedReaderConfig, Visit, outgoing::Outgoing, output::flush,
+};
 use crate::{
     replica_actor::response,
     replica_journal::{PartitionReadBuffer, PartitionReadLimits, ReplicaJournal},
@@ -31,7 +32,7 @@ pub(super) struct Publication {
     cursor: Cursor,
     schedule: ReadScheduler,
     outgoing: Outgoing,
-    metadata: Scratch,
+    buffers: Buffers,
     pending: Option<Message>,
 }
 
@@ -39,6 +40,7 @@ impl Publication {
     pub(super) fn new(
         journal: &mut ReplicaJournal,
         config: SharedReaderConfig,
+        buffers: Buffers,
         wake: Arc<AtomicWaker>,
     ) -> Result<Self, ActorError> {
         let buffer = journal.lease_append_buffer_with_limits(PipelineLimits {
@@ -58,8 +60,8 @@ impl Publication {
             cursor: Cursor::new(pool.clone(), None),
             pool,
             schedule: ReadScheduler::new(),
-            outgoing: Outgoing::new(config.limits.envelope.max_payload_bytes, wake),
-            metadata: Scratch::new(config.limits.envelope.max_metadata_bytes),
+            outgoing: Outgoing::publications(wake),
+            buffers,
             pending: None,
         })
     }
@@ -166,9 +168,11 @@ impl Publication {
                 .complete(ReadOutcome::CaughtUp)
                 .unwrap_or(false));
         }
-        let Some(mut payload) = self.outgoing.try_take() else {
+        if !self.outgoing.ready() {
             return Ok(false);
-        };
+        }
+        let buffers = self.buffers.clone();
+        let buffers = &mut *buffers.take(config.limits.envelope);
         let source = header.source;
         let mut output = RecordsEncoder::publication(
             Envelope {
@@ -179,8 +183,8 @@ impl Publication {
                 session: None,
             },
             header,
-            self.metadata.room(),
-            &mut payload.body,
+            &mut buffers.metadata,
+            &mut buffers.payload,
             config.limits,
         )
         .map_err(|_| ActorError::Limits)?;
@@ -202,12 +206,12 @@ impl Publication {
         let (header, shared) = output
             .finish_with_payload()
             .map_err(|_| ActorError::Limits)?;
-        let prefix = reader::publication_topic(source);
+        let payload = self.outgoing.publish(buffers, shared, decoded);
         self.pending = Some(crate::native_frames::message(
-            &prefix,
+            &reader::publication_topic(source),
             header,
-            &self.metadata,
-            (self.outgoing.frame(payload, shared, decoded)).ok_or(ActorError::Limits)?,
+            &buffers.metadata,
+            payload,
         ));
         Ok(true)
     }
