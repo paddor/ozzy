@@ -27,14 +27,11 @@ pyo3 = { version = "0.29.3", features = ["abi3-py312", "experimental-async"] }
 sync_wrapper = "1.0.2"
 
 [dev-dependencies]
-pyo3 = { version = "0.29.3", features = ["auto-initialize"] }
 ozzy-config.workspace = true
 ozzy-broker = { workspace = true, features = ["lz4-transport"] }
 ozzy-sim = { workspace = true, features = ["broker"] }
 tokio.workspace = true
 serde_json.workspace = true
-clap.workspace = true
-ozzy-telemetry.workspace = true
 tempfile.workspace = true
 
 [[test]]
