@@ -1,9 +1,6 @@
 //! Explicit events through the production nonvoting recovery actor.
 
-use super::{
-    ActorError, ActorStatus, Duration, Outcome, RecoveryActor, RecoveryStorage, ReplicaActor,
-    ShardRecoveringJournal, Transition,
-};
+use super::{ActorError, ActorStatus, Duration, Outcome, RecoveryActor, ReplicaActor, Transition};
 use crate::replica_actor::simulation::SimulationError;
 use crate::replica_transport::FlushProgress;
 use omq_tokio::{Message, TrySendError};
@@ -12,8 +9,8 @@ use omq_tokio::{Message, TrySendError};
 /// Times are relative to this attempt's start; a returned retry starts at zero.
 /// No event can bypass full-history publication or grant same-view voting.
 #[derive(Debug)]
-pub struct ControlledRecovery<J: RecoveryStorage = ShardRecoveringJournal> {
-    actor: Box<RecoveryActor<J>>,
+pub struct ControlledRecovery {
+    actor: Box<RecoveryActor>,
     outcome: Option<Outcome>,
     now: Duration,
     active: bool,
@@ -21,17 +18,17 @@ pub struct ControlledRecovery<J: RecoveryStorage = ShardRecoveringJournal> {
 
 /// Result of the same owned lifecycle transition used by the OMQ actor loop.
 #[derive(Debug)]
-pub enum RecoveryTransition<J: RecoveryStorage = ShardRecoveringJournal> {
+pub enum RecoveryTransition {
     /// Fresh nonce/worker attempt. Relative protocol time starts again at zero.
-    Retry(Box<ControlledRecovery<J>>),
+    Retry(Box<ControlledRecovery>),
     /// Fully published replica, still fenced and requiring election/activation.
     /// Configure client admission before placing it in `ControlledReplica` or OMQ.
     Normal(Box<ReplicaActor>),
 }
 
-impl<J: RecoveryStorage> ControlledRecovery<J> {
+impl ControlledRecovery {
     /// Take a prepared nonvoting actor without running timers or network I/O.
-    pub fn new(actor: RecoveryActor<J>) -> Self {
+    pub fn new(actor: RecoveryActor) -> Self {
         Self {
             actor: Box::new(actor),
             outcome: None,
@@ -102,7 +99,7 @@ impl<J: RecoveryStorage> ControlledRecovery<J> {
     /// Consume a completed boundary through production shutdown/reopen/handoff.
     /// Cancellation drops the owned actor while worker I/O remains owned until
     /// exit, never leaving a half-transitioned controller that can resume votes.
-    pub async fn transition(mut self) -> Result<RecoveryTransition<J>, SimulationError> {
+    pub async fn transition(mut self) -> Result<RecoveryTransition, SimulationError> {
         if !self.active {
             return Err(SimulationError::Stopped);
         }

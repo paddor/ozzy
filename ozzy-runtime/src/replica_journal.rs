@@ -68,7 +68,7 @@ pub use read::{
 };
 pub use receiving::{
     CheckpointProgress, PublishedRecovery, ReceivedChunk, RecoveryPlan, RecoveryStartup,
-    RecoveryStorage, ShardRecoveringJournal,
+    ShardRecoveringJournal,
 };
 pub use recovery::{PinnedRecovery, RecoveryCheckpointRead};
 pub use sync::ReadyJournalSync;

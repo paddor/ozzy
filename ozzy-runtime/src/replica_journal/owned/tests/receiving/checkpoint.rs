@@ -1,5 +1,5 @@
 use super::*;
-use crate::replica_journal::{RecoveryStorage, ShardJournalConfig, ShardRecoveringJournal};
+use crate::replica_journal::{ShardJournalConfig, ShardRecoveringJournal};
 
 #[cfg(feature = "simulation")]
 mod dedup;

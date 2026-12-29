@@ -2,14 +2,9 @@
 
 mod sessions;
 
-use super::{
-    ActorError, ActorStatus, Outcome, RecoveryActor, RecoveryStorage, SharedStatus, Transition,
-};
+use super::{ActorError, ActorStatus, Outcome, RecoveryActor, SharedStatus, Transition};
 use crate::replica_actor::HistoryReason;
-use crate::{
-    replica_actor::{ScheduleError, ScheduledReplica},
-    replica_journal::ShardRecoveringJournal,
-};
+use crate::replica_actor::{ScheduleError, ScheduledReplica};
 use futures::{FutureExt, future::LocalBoxFuture};
 use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{LinkSessionId, NodeId, PartitionIncarnation, directory::RouteState};
@@ -20,9 +15,9 @@ use std::{
     time::Duration,
 };
 
-enum Phase<J: RecoveryStorage> {
-    Active(Box<RecoveryActor<J>>),
-    Changing(LocalBoxFuture<'static, Result<Transition<J>, ActorError>>),
+enum Phase {
+    Active(Box<RecoveryActor>),
+    Changing(LocalBoxFuture<'static, Result<Transition, ActorError>>),
     Ready(ScheduledReplica),
     Stopped,
 }
@@ -30,8 +25,8 @@ enum Phase<J: RecoveryStorage> {
 /// One explicit nonvoting replacement on an application shard. Storage waits,
 /// attempt restart, and publication/handoff suspend only this partition. The
 /// broker must install normal services before polling the returned replica.
-pub struct ScheduledRecovery<J: RecoveryStorage = ShardRecoveringJournal> {
-    phase: Phase<J>,
+pub struct ScheduledRecovery {
+    phase: Phase,
     configuration: Configuration,
     local: NodeId,
     sessions: [LinkSessionId; 3],
@@ -42,7 +37,7 @@ pub struct ScheduledRecovery<J: RecoveryStorage = ShardRecoveringJournal> {
     active: bool,
 }
 
-impl<J: RecoveryStorage> std::fmt::Debug for ScheduledRecovery<J> {
+impl std::fmt::Debug for ScheduledRecovery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScheduledRecovery")
             .field("configuration", &self.configuration)
@@ -52,10 +47,10 @@ impl<J: RecoveryStorage> std::fmt::Debug for ScheduledRecovery<J> {
     }
 }
 
-impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
+impl ScheduledRecovery {
     /// Shared scheduling hands off without remotely granted follower capacity.
     /// Bind the empty transfer arena to a destination allowance before polling.
-    pub fn new(actor: RecoveryActor<J>) -> Self {
+    pub fn new(actor: RecoveryActor) -> Self {
         Self {
             configuration: actor.configuration,
             local: actor.local,
@@ -322,8 +317,8 @@ impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
     }
 }
 
-fn poll_work<J: RecoveryStorage>(
-    actor: &mut RecoveryActor<J>,
+fn poll_work(
+    actor: &mut RecoveryActor,
     cx: &mut Context<'_>,
     now: Duration,
 ) -> Poll<Result<Option<Outcome>, ActorError>> {
@@ -350,7 +345,7 @@ fn schedule_actor(error: ScheduleError) -> ActorError {
     }
 }
 
-impl<J: RecoveryStorage> ScheduledRecovery<J> {
+impl ScheduledRecovery {
     /// The active attempt's timers, or the succeeding replica's. A transition
     /// in flight wakes through its own future. An attempt counts time from
     /// its origin.

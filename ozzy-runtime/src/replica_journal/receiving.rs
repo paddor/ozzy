@@ -1,9 +1,9 @@
 //! Recovery-only ownership of a marker-backed replacement journal.
 
 pub(super) mod driver;
-pub use driver::{RecoveryStorage, ShardRecoveringJournal};
+pub use driver::ShardRecoveringJournal;
 
-use super::{AppendBuffer, InstallationConfig, JournalError};
+use super::AppendBuffer;
 use ozzy_proto::{NodeId, RequestId};
 use ozzy_replication::recovery::{Recovery, RecoveryError, RecoveryTicket};
 use ozzy_replication::{

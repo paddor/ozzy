@@ -1,15 +1,12 @@
 //! Peer session changes, applied to the active attempt or its successor.
 
 use super::{Phase, ScheduledRecovery};
-use crate::{
-    replica_actor::{ActorError, RecoveryActor, ScheduleError, ScheduledReplica},
-    replica_journal::RecoveryStorage,
-};
+use crate::replica_actor::{ActorError, RecoveryActor, ScheduleError, ScheduledReplica};
 use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_replication::wire::PeerBinding;
 use std::time::Duration;
 
-impl<J: RecoveryStorage + 'static> ScheduledRecovery<J> {
+impl ScheduledRecovery {
     /// Session comes from the frontend's independently established link table.
     pub fn replace_session(
         &mut self,
@@ -95,8 +92,8 @@ pub(super) fn switch_session(
     }
 }
 
-pub(super) fn set_session<J: RecoveryStorage>(
-    actor: &mut RecoveryActor<J>,
+pub(super) fn set_session(
+    actor: &mut RecoveryActor,
     slot: usize,
     session: LinkSessionId,
     now: Duration,

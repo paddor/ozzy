@@ -395,11 +395,12 @@ impl ReplicaJournal {
         gate: Gate<'static>,
         work: impl AsyncFnOnce(&mut State, Done<R>, ClockReading) -> O + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        let permit = self.slots.take(&self.execution)?;
-        let admitted = self.execution.admit(gate)?;
-        let (done, completion) = Done::bind(permit);
-        admitted.start(done, work);
-        Ok(completion)
+        self.submit(
+            (),
+            |()| gate,
+            async move |state, ((), done), now| work(state, done, now).await,
+        )
+        .map_err(|rejected| rejected.reason)
     }
 
     /// Start transfer work on a nonvoting recovery owner. Rejection returns
@@ -428,10 +429,7 @@ impl ReplicaJournal {
         &mut self,
         work: impl AsyncFnOnce(&mut OwnedRecoveringJournal, Done<R>) -> bool + 'static,
     ) -> Result<JournalCompletion<R>, SubmitError> {
-        let permit = self.slots.take(&self.execution)?;
-        let admitted = self.execution.admit_receive()?;
-        let (done, completion) = Done::bind(permit);
-        admitted.start(done, work);
-        Ok(completion)
+        self.submit_receive((), async move |owner, ((), done)| work(owner, done).await)
+            .map_err(|rejected| rejected.reason)
     }
 }

@@ -12,7 +12,7 @@ use ozzy_replication::{
     wire::{Control, encode_control},
 };
 
-type Recovering = ControlledRecovery<ShardRecoveringJournal>;
+type Recovering = ControlledRecovery;
 mod busy;
 mod scheduled;
 
@@ -32,7 +32,7 @@ pub(super) fn recovery_actor(
     controller: &mut Controller,
     io: Local,
     sessions: [LinkSessionId; 3],
-) -> (RecoveryActor<ShardRecoveringJournal>, crate::memory::Owner) {
+) -> (RecoveryActor, crate::memory::Owner) {
     let memory = payload_owner(1024 * 1024);
     let mode = OwnedRecoveryOpen::FormatNew {
         segment_capacity: 32768,
@@ -49,7 +49,7 @@ pub(super) fn recovery_of(
     (config, mode): (OwnedConfig, OwnedRecoveryOpen),
     sessions: [LinkSessionId; 3],
     memory: Option<&crate::memory::Owner>,
-) -> RecoveryActor<ShardRecoveringJournal> {
+) -> RecoveryActor {
     let generations = OwnedRecoveryGenerations {
         attempt: JournalGeneration(900),
         temporary: JournalGeneration(901),

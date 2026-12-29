@@ -1,10 +1,10 @@
 //! The next instant at which a recovery round acts on time alone.
 
-use super::{Duration, RecoveryActor, RecoveryStorage};
+use super::{Duration, RecoveryActor};
 use crate::replica_actor::deadline::Earliest;
 use crate::replica_actor::fetching::{CheckpointFetch, Repeated};
 
-impl<J: RecoveryStorage> RecoveryActor<J> {
+impl RecoveryActor {
     /// Request and fetch retries, and the stall that abandons this attempt.
     pub(super) fn next_deadline(&self, now: Duration) -> Option<Duration> {
         // What the journal works on already is asked for no more.
