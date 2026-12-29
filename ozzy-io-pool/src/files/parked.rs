@@ -8,9 +8,10 @@
 //! not count against the budget.
 
 use super::handles::{OwnedFile, Reservation};
+use super::reading::ReadAhead;
 use super::{Files, Target, open_file};
 use crate::Shared;
-use ozzy_io::{HandleToken, Outcome, lock_unpoisoned};
+use ozzy_io::{HandleToken, OpenMode, Outcome, lock_unpoisoned};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ struct State {
 pub(super) struct Opened {
     pub(super) token: HandleToken,
     pub(super) direct: bool,
+    /// Set for a scan, which reads ahead.
+    pub(super) ahead: Option<ReadAhead>,
     shard: usize,
     /// The pool's number of the last use.
     used: AtomicU64,
@@ -81,6 +84,7 @@ impl Opened {
         Self {
             token,
             direct: origin.target.direct,
+            ahead: (origin.target.mode == Some(OpenMode::Scan)).then(ReadAhead::default),
             shard,
             used: AtomicU64::new(now),
             state: Mutex::new(State {

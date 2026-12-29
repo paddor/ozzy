@@ -183,6 +183,19 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
         .await
         .unwrap();
     }
+    let scan = open(backend, &path, OpenMode::Scan).await;
+    for (offset, bytes) in [(0, &b"abcd"[..]), (4, b"ef\0\0"), (8, b"\0\0\0\0")] {
+        let read = Operation::Read {
+            handle: scan.clone(),
+            offset,
+            length: 4,
+        };
+        let read = run(backend, read).await.unwrap();
+        assert!(matches!(&*read, Outcome::Read(read) if read.as_slice() == bytes));
+    }
+    run(backend, Operation::Close { handle: scan })
+        .await
+        .unwrap();
     let stored = run(
         backend,
         Operation::ReadStored {

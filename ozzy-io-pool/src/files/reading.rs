@@ -1,11 +1,36 @@
 //! Reads, through the page cache or past it.
 
-use super::{OwnedFile, get};
+use super::{OwnedFile, find, get};
 use crate::Shared;
 use ozzy_io::{Operation, Outcome, ReadBuffer};
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// How far the kernel reads ahead of a scan. By itself it reads 128 KiB ahead,
+/// and a fast device then waits for the next request most of the time.
+const AHEAD: u64 = 1024 * 1024;
+/// How much it is asked for at a time. It cuts off what the device does not take
+/// in one request.
+const STEP: u64 = 128 * 1024;
+
+/// Where the bytes end that the kernel was asked to read ahead of a scan.
+#[derive(Debug, Default)]
+pub(super) struct ReadAhead(AtomicU64);
+
+impl ReadAhead {
+    /// A scan reads up to `end` now. Ask for what follows, without waiting.
+    fn from(&self, file: &File, end: u64) {
+        let mut asked = self.0.load(Ordering::Relaxed).max(end);
+        let until = end.saturating_add(AHEAD);
+        while until.saturating_sub(asked) >= STEP {
+            fetch(file, asked, STEP);
+            asked += STEP;
+        }
+        self.0.store(asked, Ordering::Relaxed);
+    }
+}
 
 pub(super) fn run(shared: &Arc<Shared>, operation: Operation) -> io::Result<Outcome> {
     match operation {
@@ -13,7 +38,13 @@ pub(super) fn run(shared: &Arc<Shared>, operation: Operation) -> io::Result<Outc
             handle,
             offset,
             length,
-        } => buffered(get(shared, &handle)?, offset, length),
+        } => {
+            let (file, opened) = find(shared, &handle)?;
+            if let Some(ahead) = &opened.ahead {
+                ahead.from(&file, offset.saturating_add(length as u64));
+            }
+            buffered((file, opened.direct), offset, length)
+        }
         Operation::ReadStored {
             handle,
             offset,
@@ -81,6 +112,23 @@ fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
     }
 }
 
+/// Start reading `[offset, offset + length)` of `file` into the page cache. It
+/// is a hint: the read that needs these bytes reports what is wrong with them.
+#[cfg(target_os = "linux")]
+fn fetch(file: &File, offset: u64, length: u64) {
+    use rustix::fs::{Advice, fadvise};
+    let _ = fadvise(
+        file,
+        offset,
+        std::num::NonZeroU64::new(length),
+        Advice::WillNeed,
+    );
+}
+
+/// Without cache control the kernel reads ahead as it sees fit.
+#[cfg(not(target_os = "linux"))]
+const fn fetch(_: &File, _: u64, _: u64) {}
+
 /// Tell the kernel to read `[offset, offset + length)` of `file` from the
 /// device, and nothing ahead of it. Call it again after the read: these bytes
 /// are not worth what they would push out of the page cache.
@@ -101,4 +149,27 @@ fn uncache(file: &File, offset: u64, length: usize) -> io::Result<()> {
 fn uncache(file: &File, offset: u64, length: usize) -> io::Result<()> {
     let _ = (file, offset, length);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_asks_once_for_each_range_ahead_of_it() {
+        let file = tempfile::tempfile().unwrap();
+        let ahead = ReadAhead::default();
+        let asked = || ahead.0.load(Ordering::Relaxed);
+        let chunk = STEP / 2;
+        ahead.from(&file, chunk);
+        assert_eq!(asked(), chunk + AHEAD);
+        ahead.from(&file, 2 * chunk);
+        assert_eq!(asked(), chunk + AHEAD, "less than a step is missing");
+        ahead.from(&file, 3 * chunk);
+        assert_eq!(asked(), chunk + AHEAD + STEP);
+        ahead.from(&file, chunk);
+        assert_eq!(asked(), chunk + AHEAD + STEP, "going back asks for nothing");
+        ahead.from(&file, u64::MAX);
+        assert_eq!(asked(), u64::MAX);
+    }
 }

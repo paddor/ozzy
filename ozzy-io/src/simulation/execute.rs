@@ -406,7 +406,7 @@ impl Execution<'_> {
                 inode,
                 origin,
                 token,
-                writable: options.mode != OpenMode::Read,
+                writable: matches!(options.mode, OpenMode::ReadWrite | OpenMode::CreateNew),
                 direct: options.direct,
                 data_sync: options.data_sync,
             },

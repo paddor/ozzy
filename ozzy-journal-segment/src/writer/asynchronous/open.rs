@@ -112,8 +112,13 @@ impl Writer {
                 limit: options.max_segment_bytes,
             });
         }
-        let image = FileImage::new(&access, &buffered, length, options.chunk_bytes);
-        let recovered = recovery::prepare_async(image, start, limits, requirements).await?;
+        let scan = access
+            .open(path.clone(), OpenMode::Scan, false, false)
+            .await?;
+        let image = FileImage::new(&access, &scan, length, options.chunk_bytes);
+        let recovered = recovery::prepare_async(image, start, limits, requirements).await;
+        access.done(Operation::Close { handle: scan }).await?;
+        let recovered = recovered?;
         if recovered.writer.header().capacity() > options.max_segment_bytes {
             return Err(WriterError::RecoveryLimit {
                 actual: recovered.writer.header().capacity(),

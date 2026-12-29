@@ -74,6 +74,9 @@ impl WriteBuffer {
 pub enum OpenMode {
     /// Open an existing file for reads.
     Read,
+    /// As `Read`, for one pass over the file from front to back. A backend may
+    /// read ahead of the caller.
+    Scan,
     /// Open an existing file for reads and writes.
     ReadWrite,
     /// Create a new file, refusing an existing path.

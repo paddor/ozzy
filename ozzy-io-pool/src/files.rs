@@ -105,12 +105,16 @@ fn foreign_handle() -> io::Error {
 /// The descriptor of an open handle, and whether it does direct I/O. A
 /// parked handle opens its file again here.
 fn get(shared: &Shared, handle: &Handle) -> io::Result<(Arc<OwnedFile>, bool)> {
+    find(shared, handle).map(|(file, opened)| (file, opened.direct))
+}
+
+fn find(shared: &Shared, handle: &Handle) -> io::Result<(Arc<OwnedFile>, Arc<Opened>)> {
     let owner = &shared.table.handles;
     let key = owner.key(handle).ok_or_else(foreign_handle)?;
     let opened = owner
         .resource::<Opened>(handle)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "closed file handle"))?;
-    Ok((parked::file(shared, key, &opened)?, opened.direct))
+    Ok((parked::file(shared, key, &opened)?, opened))
 }
 
 pub(super) fn direct_file(
