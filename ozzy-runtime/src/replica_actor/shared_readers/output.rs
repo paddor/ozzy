@@ -2,8 +2,9 @@ use super::{
     ActorError, Client, Context, Cursor, DataLimits, Delivery, Envelope, Failure, Message, NodeId,
     Opcode, PartitionActor, Poll, SharedReaders, Slot, TrySendError, Visit, reader_frame,
 };
+use ozzy_core::reader::ReadOutcome;
 use ozzy_proto::nack::code;
-use ozzy_proto::reader::{RecordHeader, RecordsEncoder};
+use ozzy_proto::reader::{RecordHeader, RecordsEncoder, Source};
 use ozzy_replication::driver::ValidationTicket;
 
 impl SharedReaders {
@@ -132,6 +133,15 @@ fn output(
     let Some(ticket) = visit.ticket else {
         return Err(Failure::new(code::NOT_ADMITTED));
     };
+    if let Source::Group { partition, .. } = delivery.source
+        && delivery.cursor.caught_up(partition, ticket, visit.journal)
+    {
+        assert!(delivery.schedule.begin_poll());
+        return delivery
+            .schedule
+            .complete(ReadOutcome::CaughtUp)
+            .map_err(|_| Failure::new(code::UNCERTAIN));
+    }
     let Some(mut payload) = slot.payload.try_take() else {
         return Ok(false);
     };

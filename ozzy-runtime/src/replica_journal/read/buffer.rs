@@ -48,13 +48,14 @@ impl Arena {
     }
 }
 
-/// The pool a leased arena returns to. A standalone arena has none.
-type Pooled = Option<LentSlot<Arena, AtomicWaker>>;
+/// The pool a leased arena returns to. A standalone arena has none. Boxed: the
+/// return lane has places for many.
+type Pooled = Option<LentSlot<Box<Arena>, AtomicWaker>>;
 
 /// Shared handle to exactly one startup-reserved read arena. Cloning the handle
 /// does not create another arena or permit concurrent use of its mutable bytes.
 #[derive(Debug, Clone)]
-pub(crate) struct PartitionReadBuffer(Rc<RefCell<Lent<Arena, AtomicWaker>>>);
+pub(crate) struct PartitionReadBuffer(Rc<RefCell<Lent<Box<Arena>, AtomicWaker>>>);
 
 impl PartitionReadBuffer {
     /// The first read reserves the descriptors.
@@ -63,7 +64,7 @@ impl PartitionReadBuffer {
         limits: PartitionReadLimits,
         wake: Arc<AtomicWaker>,
     ) -> Self {
-        let mut arena = Arena::new(buffer);
+        let mut arena = Box::new(Arena::new(buffer));
         arena.bounds = Some((limits.max_records, limits.max_parts));
         Self(Rc::new(RefCell::new(Lent::new(arena, wake))))
     }
@@ -84,11 +85,11 @@ impl PartitionReadBuffer {
 /// standalone lease converted from an `AppendBuffer` reserves descriptors on its
 /// first read and retains them across subsequent `ReadPartition::into_buffer` calls.
 #[derive(Debug)]
-pub struct PartitionReadLease(Returning<Arena, Pooled>);
+pub struct PartitionReadLease(Returning<Box<Arena>, Pooled>);
 
 impl From<AppendBuffer> for PartitionReadLease {
     fn from(buffer: AppendBuffer) -> Self {
-        Self(Returning::new(Arena::new(buffer), None))
+        Self(Returning::new(Box::new(Arena::new(buffer)), None))
     }
 }
 

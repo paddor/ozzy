@@ -9,7 +9,7 @@ use crate::{
 };
 use futures::task::AtomicWaker;
 use omq_tokio::{Message, TrySendError};
-use ozzy_core::reader::ReadScheduler;
+use ozzy_core::reader::{ReadOutcome, ReadScheduler};
 use ozzy_proto::{
     Envelope, Opcode, PartitionIncarnation,
     reader::{self, PublicationHeader, RecordsEncoder, Source},
@@ -145,6 +145,13 @@ impl Publication {
         let Some((ticket, header)) = self.start(visit, config.partition, cx) else {
             return Ok(false);
         };
+        if (self.cursor).caught_up(config.partition, ticket, visit.journal) {
+            assert!(self.schedule.begin_poll());
+            return Ok(self
+                .schedule
+                .complete(ReadOutcome::CaughtUp)
+                .unwrap_or(false));
+        }
         let Some(mut payload) = self.payload.try_take() else {
             return Ok(false);
         };
