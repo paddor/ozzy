@@ -24,51 +24,52 @@ pub struct PreparedOperationRecords {
 }
 
 impl PreparedOperationRecords {
-    /// Resolve retained ID/time metadata without decoding or copying payloads.
-    pub async fn observe_seek(
+    /// The visible batches of this operation and their visible offsets.
+    fn visible(
         &self,
         query: crate::SeekQuery,
-        result: &mut ozzy_core::reader::seek::Selection,
-    ) {
-        if self.header.op_number > query.through {
-            return;
-        }
-        let mut budget = crate::cooperative::Budget::default();
-        for batch in self
-            .batches
+    ) -> impl Iterator<Item = (&CachedBatch, std::ops::Range<u64>)> {
+        let seen = self.header.op_number <= query.through;
+        self.batches
             .iter()
-            .filter(|batch| batch.summary.partition == query.partition)
-        {
-            let first = batch
-                .summary
-                .first_offset
-                .get()
-                .max(query.retained_from.get());
-            let end = (batch.summary.first_offset.get() + batch.summary.record_count as u64)
-                .min(query.confirmed_end.get());
-            match query.start {
-                ozzy_proto::reader::Start::Timestamp(timestamp)
-                    if batch.timestamp_millis >= timestamp && first < end =>
-                {
-                    result.observe_match(Offset::new(first));
+            .filter(move |batch| seen && batch.summary.partition == query.partition)
+            .map(move |batch| {
+                let summary = &batch.summary;
+                let records = summary.record_count as u64;
+                (batch, query.visible(summary.first_offset, records))
+            })
+            .filter(|(_, offsets)| !offsets.is_empty())
+    }
+
+    /// The oldest and newest visible record with `id`, without decoding or
+    /// copying payloads.
+    pub async fn find_id(
+        &self,
+        query: crate::SeekQuery,
+        id: ozzy_proto::MessageId,
+    ) -> Option<(Offset, Offset)> {
+        let mut budget = crate::cooperative::Budget::default();
+        let mut found: Option<(Offset, Offset)> = None;
+        for (batch, offsets) in self.visible(query) {
+            for offset in offsets {
+                let index = (offset - batch.summary.first_offset.get()) as usize;
+                let record = batch.records.get(index, &self.body);
+                if record.is_some_and(|record| record.message_id == id) {
+                    let offset = Offset::new(offset);
+                    found = Some(found.map_or((offset, offset), |(first, _)| (first, offset)));
                 }
-                ozzy_proto::reader::Start::RecordId { id, .. } => {
-                    for offset in first..end {
-                        let index = (offset - batch.summary.first_offset.get()) as usize;
-                        if batch
-                            .records
-                            .get(index, &self.body)
-                            .is_some_and(|record| record.message_id == id)
-                        {
-                            result.observe_match(Offset::new(offset));
-                        }
-                        budget.charge(64).await;
-                    }
-                }
-                _ => {}
+                budget.charge_row(size_of::<ozzy_proto::MessageId>()).await;
             }
-            budget.charge(64).await;
         }
+        found
+    }
+
+    /// The first visible record of the first batch appended at `timestamp` or
+    /// later.
+    pub fn find_time(&self, query: crate::SeekQuery, timestamp: u64) -> Option<Offset> {
+        self.visible(query)
+            .find(|(batch, _)| batch.timestamp_millis >= timestamp)
+            .map(|(_, offsets)| Offset::new(offsets.start))
     }
 
     pub(crate) fn matches_location(

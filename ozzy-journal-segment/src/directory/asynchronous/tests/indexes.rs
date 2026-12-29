@@ -22,7 +22,6 @@ pub(super) fn build_limits() -> IndexBuildLimits {
         file: IndexLimits {
             max_file_bytes: 65536,
             max_batch_entries: 64,
-            max_message_entries: 64,
             max_operation_entries: 64,
             max_schedule_entries: 64,
         },
@@ -33,6 +32,14 @@ pub(super) fn partition() -> PartitionIncarnation {
     PartitionIncarnation::from_bytes([0x20; 16])
 }
 pub(super) fn append_body(number: u8) -> Vec<u8> {
+    batch_body(
+        u64::from(number),
+        &[MessageId::from_bytes([0x40 + number % 2; 16])],
+    )
+}
+
+/// One batch with a record per ID, from offset `first` on.
+pub(super) fn batch_body(first: u64, ids: &[MessageId]) -> Vec<u8> {
     encode_operation_body(
         &OperationBody::Append(Append {
             batches: vec![AppendBatch {
@@ -40,20 +47,32 @@ pub(super) fn append_body(number: u8) -> Vec<u8> {
                 owner_epoch: OwnerEpoch::new(1),
                 producer_id: ProducerId::from_bytes([0x30; 16]),
                 producer_epoch: ProducerEpoch::INITIAL,
-                first_sequence: ProducerSequence::new(u64::from(number)),
-                first_offset: Offset::new(u64::from(number)),
+                first_sequence: ProducerSequence::new(first),
+                first_offset: Offset::new(first),
                 append_timestamp_millis: 100,
-                records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
-                    message_id: MessageId::from_bytes([0x40 + number % 2; 16]),
-                    parts: vec![b"payload".as_slice()].into(),
-                }]
-                .into(),
+                records: ids
+                    .iter()
+                    .map(|id| AppendRecord {
+                        encoding: ozzy_proto::data::Encoding::Raw,
+                        message_id: *id,
+                        parts: vec![b"payload".as_slice()].into(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
             }],
         }),
         OperationLimits::default(),
     )
     .unwrap()
+}
+
+async fn append_barrier(journal: &mut Journal, id: [u8; 16]) {
+    let barrier = CanonicalOperation {
+        body: &id,
+        ..operation(journal)
+    };
+    let written = journal.append(&[barrier]).await.unwrap();
+    journal.sync_through(written).await.unwrap();
 }
 
 /// Two records at `first` and `first + 1`, packed into one LZ4 block as the
@@ -109,7 +128,6 @@ pub(super) async fn populate(journal: &mut Journal) {
 
 fn check_index(index: &SegmentIndex) {
     assert_eq!(index.batch_count(), 6);
-    assert_eq!(index.message_count(), 6);
     assert_eq!(index.operation_count(), 1);
     assert_eq!(index.location_count(), 7);
     for number in 1..=7 {
@@ -122,16 +140,6 @@ fn check_index(index: &SegmentIndex) {
         let entry = index.find_offset(partition(), Offset::new(number)).unwrap();
         assert_eq!(entry.location.operation.op_number, number + 1);
     }
-    // Repeated message IDs remain ordered by their first offset across runs.
-    assert_eq!(
-        index.view().message_offsets(
-            partition(),
-            MessageId::from_bytes([0x41; 16]),
-            Offset::new(0),
-            Offset::new(6)
-        ),
-        Some((Offset::new(1), Offset::new(5)))
-    );
     assert_eq!(
         index
             .find_operation(OperationId::from_bytes([1; 16]), u64::MAX)
@@ -211,7 +219,6 @@ fn one_pass(
             crate::derive_index_entries(&scan.header, operation, limits().operations).unwrap();
         entries.partition = entries.partition.or(derived.partition);
         entries.batches.extend(derived.batches);
-        entries.messages.extend(derived.messages);
         entries.operations.extend(derived.operation);
         entries.locations.push(derived.location);
         entries.schedules.extend(derived.schedules);
@@ -624,7 +631,19 @@ fn sort_and_workspace_limits_bound_failed_builds_without_touching_history() {
             ),
         )
         .unwrap();
-        drive(&mut controller, populate(&mut journal));
+        drive(&mut controller, async {
+            for id in 2..=3 {
+                append_barrier(&mut journal, [id; 16]).await;
+            }
+            let append = CanonicalOperation {
+                kind: OperationKind::Append,
+                body: &append_body(0),
+                ..operation(&journal)
+            };
+            journal.append(&[append]).await.unwrap();
+            append_confirmed(&mut journal).await;
+            journal.roll_active(32768, 4).await.unwrap();
+        });
         let before = journal.committed_position().unwrap();
         let mut limits = build_limits();
         if workspace_limit {
@@ -645,8 +664,8 @@ fn sort_and_workspace_limits_bound_failed_builds_without_touching_history() {
 }
 
 #[test]
-fn a_dense_segment_indexes_within_a_small_workspace() {
-    const RECORDS: u8 = 48;
+fn many_control_operations_index_within_a_small_workspace() {
+    const OPERATIONS: u8 = 48;
     let (mut controller, io) = setup(Image::default());
     let capacity = 256 * 1024;
     let format = Format {
@@ -661,32 +680,25 @@ fn a_dense_segment_indexes_within_a_small_workspace() {
         Journal::format("/group".into(), io, format, JournalGeneration(1), roomy),
     )
     .unwrap();
+    let id = |number: u8| [0xff - number; 16];
     drive(&mut controller, async {
-        for number in 0..RECORDS {
-            let body = append_body(number);
-            let template = operation(&journal);
-            let op = CanonicalOperation {
-                kind: OperationKind::Append,
-                body: &body,
-                ..template
-            };
-            journal.append(&[op]).await.unwrap();
+        for number in 1..=OPERATIONS {
+            append_barrier(&mut journal, id(number)).await;
         }
-        append_confirmed(&mut journal).await;
         journal.roll_active(32768, 4).await.unwrap();
     });
-    // The small entry buffer writes a message run per two records.
+    // The small entry buffer writes a run per operation.
     journal.limits.directory_entries = 32;
-    let index = drive(
-        &mut controller,
-        journal.build_sealed_index(1, build_limits()),
-    )
-    .unwrap();
-    assert_eq!(index.batch_count(), usize::from(RECORDS));
-    assert_eq!(index.message_count(), usize::from(RECORDS));
-    for number in 0..u64::from(RECORDS) {
-        let entry = index.find_offset(partition(), Offset::new(number)).unwrap();
-        assert_eq!(entry.location.operation.op_number, number + 1);
+    let limits = IndexBuildLimits {
+        max_run_files: 64,
+        ..build_limits()
+    };
+    let index = drive(&mut controller, journal.build_sealed_index(1, limits)).unwrap();
+    assert_eq!(index.operation_count(), usize::from(OPERATIONS));
+    for number in 1..=OPERATIONS {
+        let id = OperationId::from_bytes(id(number));
+        let entry = index.find_operation(id, u64::MAX).unwrap();
+        assert_eq!(entry.location.op_number, u64::from(number));
     }
 }
 

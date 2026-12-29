@@ -140,7 +140,7 @@ fn image(
     controller: &mut Controller,
     actor: &mut Actor,
     now: Duration,
-) -> Option<Arc<CoordinatorGroup>> {
+) -> Option<std::sync::Arc<CoordinatorGroup>> {
     for _ in 0..10000 {
         let (ticket, journal) = actor.read_access();
         match journal.coordinator_group(ticket.unwrap(), partition(), "workers") {

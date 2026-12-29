@@ -546,13 +546,14 @@ impl Harness {
         }
     }
 
-    /// Complete every outstanding I/O job, such as trailing durable evidence,
-    /// before a step that freezes I/O.
+    /// Complete every outstanding I/O job but the held ones, such as trailing
+    /// durable evidence, before a step that freezes I/O.
     async fn quiesce(&mut self) {
         let deadline = std::time::Instant::now() + SETTLE;
         loop {
             self.pump(true);
-            if self.controller.jobs().is_empty()
+            let jobs = self.controller.jobs();
+            if jobs.iter().all(|(id, _)| self.held_io.contains(id))
                 && self
                     .groups
                     .iter()

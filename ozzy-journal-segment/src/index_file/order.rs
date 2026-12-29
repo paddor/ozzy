@@ -1,9 +1,7 @@
 //! Row order: sort keys, comparisons, section searches, and order checks.
 
 use super::{IndexFileError, SCHEDULE_INDEX_ENTRY_BYTES};
-use crate::{
-    BatchIndexEntry, MessageRow, OperationIndexEntry, OperationLocation, ScheduleIndexEntry,
-};
+use crate::{BatchIndexEntry, OperationIndexEntry, OperationLocation, ScheduleIndexEntry};
 use ozzy_journal::operation::ReleaseKey;
 use ozzy_proto::layout::Fixed;
 use ozzy_proto::{OperationId, PartitionIncarnation};
@@ -15,13 +13,6 @@ pub(crate) fn compare_locations(left: &OperationLocation, right: &OperationLocat
 
 pub(crate) fn compare_batch_entries(left: &BatchIndexEntry, right: &BatchIndexEntry) -> Ordering {
     left.first_offset.cmp(&right.first_offset)
-}
-
-pub(crate) fn compare_message_rows(left: &MessageRow, right: &MessageRow) -> Ordering {
-    left.message_id
-        .as_bytes()
-        .cmp(right.message_id.as_bytes())
-        .then_with(|| left.offset.cmp(&right.offset))
 }
 
 pub(crate) fn compare_operation_entries(

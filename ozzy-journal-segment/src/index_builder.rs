@@ -16,9 +16,9 @@ use crate::index_file::{
 };
 use crate::{
     BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, INDEX_HEADER_BYTES, IndexError, IndexFileError,
-    IndexLimits, IndexSource, MESSAGE_INDEX_ENTRY_BYTES, MessageRow, OPERATION_INDEX_ENTRY_BYTES,
-    OPERATION_LOCATION_BYTES, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
-    SCHEDULE_INDEX_ENTRY_BYTES, ScheduleIndexEntry, SegmentIndexView, derive_index_entries,
+    IndexLimits, IndexSource, OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES,
+    OffsetIndexEntry, OperationIndexEntry, OperationLocation, SCHEDULE_INDEX_ENTRY_BYTES,
+    ScheduleIndexEntry, SegmentIndexView, derive_index_entries,
 };
 
 /// Resource bounds for one external index build.
@@ -85,7 +85,6 @@ impl SegmentIndex {
         }
         let counts = IndexCounts {
             batches: view.batch_count(),
-            messages: view.message_count(),
             operations: view.operation_count(),
             locations: view.location_count(),
             schedules: view.schedule_count(),
@@ -109,11 +108,6 @@ impl SegmentIndex {
     /// Number of batch rows.
     pub fn batch_count(&self) -> usize {
         self.view().batch_count()
-    }
-
-    /// Number of message rows, one per record.
-    pub fn message_count(&self) -> usize {
-        self.view().message_count()
     }
 
     /// Number of canonical operation-identity selectors.
@@ -263,7 +257,6 @@ impl StagedBytes {
 struct StagedRows {
     bytes: StagedBytes,
     batches: Vec<BatchIndexEntry>,
-    messages: Vec<MessageRow>,
     operations: Vec<OperationIndexEntry>,
     locations: Vec<OperationLocation>,
     schedules: Vec<ScheduleIndexEntry>,
@@ -274,7 +267,6 @@ impl StagedRows {
         Self {
             bytes,
             batches: Vec::new(),
-            messages: Vec::new(),
             operations: Vec::new(),
             locations: Vec::new(),
             schedules: Vec::new(),
@@ -289,7 +281,6 @@ impl StagedRows {
     ) -> Result<(), IndexBuildError> {
         self.bytes.add(bytes)?;
         self.batches.extend(derived.batches);
-        self.messages.extend(derived.messages);
         self.operations.extend(derived.operation);
         self.locations.push(derived.location);
         self.schedules.extend(derived.schedules);
@@ -306,7 +297,6 @@ struct PendingRuns {
     counts: IndexCounts,
     base: RowBase,
     batch_run: OrderedRun,
-    message_runs: SectionRuns,
     operation_runs: SectionRuns,
     location_run: OrderedRun,
     schedule_runs: SectionRuns,
@@ -327,45 +317,19 @@ impl PendingRuns {
             file_limits,
             counts: IndexCounts {
                 batches: 0,
-                messages: 0,
                 operations: 0,
                 locations: 0,
                 schedules: 0,
             },
             base: RowBase {
                 partition: None,
-                first_offset: 0,
                 first_op_number,
             },
             batch_run: OrderedRun::default(),
-            message_runs: SectionRuns::default(),
             operation_runs: SectionRuns::default(),
             location_run: OrderedRun::default(),
             schedule_runs: SectionRuns::default(),
         }
-    }
-
-    /// Adopt the first record's partition and offset, and check that `derived`
-    /// fits them. Every later row counts from these.
-    fn observe_records(
-        &mut self,
-        derived: &crate::DerivedIndexEntries,
-    ) -> Result<(), IndexBuildError> {
-        if let Some(partition) = derived.partition {
-            if *self.base.partition.get_or_insert(partition) != partition {
-                return Err(IndexFileError::MixedPartitions.into());
-            }
-            if let (0, Some(first)) = (self.counts.batches, derived.batches.first()) {
-                self.base.first_offset = first.first_offset.get();
-            }
-        }
-        for message in &derived.messages {
-            let delta = message.offset.get().checked_sub(self.base.first_offset);
-            if delta.and_then(|delta| u32::try_from(delta).ok()).is_none() {
-                return Err(IndexFileError::LengthOverflow.into());
-            }
-        }
-        Ok(())
     }
 
     fn requires_flush(
@@ -382,11 +346,14 @@ impl PendingRuns {
         if self.staged.bytes.requires_flush(derived_bytes)? {
             return Err(IndexBuildError::InvalidBuildLimits);
         }
-        self.observe_records(&derived)?;
+        if let Some(partition) = derived.partition
+            && *self.base.partition.get_or_insert(partition) != partition
+        {
+            return Err(IndexFileError::MixedPartitions.into());
+        }
         let next_counts = IndexCounts {
             locations: checked_add(self.counts.locations, 1)?,
             batches: checked_add(self.counts.batches, derived.batches.len())?,
-            messages: checked_add(self.counts.messages, derived.messages.len())?,
             operations: checked_add(
                 self.counts.operations,
                 usize::from(derived.operation.is_some()),
@@ -402,7 +369,6 @@ impl PendingRuns {
 #[derive(Debug, Clone, Copy)]
 enum RunKind {
     Batch,
-    Message,
     Operation,
     Location,
     Schedule,
@@ -412,7 +378,6 @@ impl RunKind {
     const fn width(self) -> usize {
         match self {
             Self::Batch => BATCH_INDEX_ENTRY_BYTES,
-            Self::Message => MESSAGE_INDEX_ENTRY_BYTES,
             Self::Operation => OPERATION_INDEX_ENTRY_BYTES,
             Self::Location => OPERATION_LOCATION_BYTES,
             Self::Schedule => SCHEDULE_INDEX_ENTRY_BYTES,
@@ -422,7 +387,6 @@ impl RunKind {
     const fn key_bytes(self) -> usize {
         match self {
             Self::Batch | Self::Location => 8,
-            Self::Message => MESSAGE_INDEX_ENTRY_BYTES,
             // Operation ID, then operation number.
             Self::Operation => 24,
             Self::Schedule => 44,
@@ -432,7 +396,6 @@ impl RunKind {
     const fn name(self) -> &'static str {
         match self {
             Self::Batch => "batch",
-            Self::Message => "message",
             Self::Operation => "operation",
             Self::Location => "location",
             Self::Schedule => "schedule",
@@ -445,13 +408,6 @@ fn derived_entry_bytes(entries: &crate::DerivedIndexEntries) -> Result<usize, In
         .batches
         .len()
         .checked_mul(size_of::<BatchIndexEntry>())
-        .and_then(|total| {
-            entries
-                .messages
-                .len()
-                .checked_mul(size_of::<MessageRow>())
-                .and_then(|bytes| total.checked_add(bytes))
-        })
         .and_then(|total| {
             total.checked_add(
                 usize::from(entries.operation.is_some()) * size_of::<OperationIndexEntry>(),
@@ -469,8 +425,7 @@ fn derived_entry_bytes(entries: &crate::DerivedIndexEntries) -> Result<usize, In
 }
 
 fn validate_build_limits(limits: IndexBuildLimits) -> Result<(), IndexBuildError> {
-    let minimum =
-        size_of::<BatchIndexEntry>() + size_of::<MessageRow>() + size_of::<OperationLocation>();
+    let minimum = size_of::<BatchIndexEntry>() + size_of::<OperationLocation>();
     if limits.max_entry_buffer_bytes < minimum
         || limits.max_merge_fan_in < 2
         || limits.max_run_files == 0
@@ -480,7 +435,6 @@ fn validate_build_limits(limits: IndexBuildLimits) -> Result<(), IndexBuildError
     calculate_index_layout(
         IndexCounts {
             batches: 0,
-            messages: 0,
             operations: 0,
             locations: 0,
             schedules: 0,

@@ -205,18 +205,17 @@ impl SharedReaders {
             if let Some(index) = live {
                 self.live.swap_remove(index);
             }
+            let start = subscribe.start;
+            let cursor = old
+                .and_then(|index| self.slots[index].next_cursor(source, start))
+                .unwrap_or_else(|| Cursor::select(self.pool.clone(), start));
             let slot = Slot {
                 peer,
                 payload: Payload::waking(
                     self.config.limits.envelope.max_payload_bytes,
                     self.wake.clone(),
                 ),
-                delivery: Delivery::new(
-                    envelope,
-                    subscribe.clone(),
-                    source,
-                    Cursor::select(self.pool.clone(), subscribe.start),
-                ),
+                delivery: Delivery::new(envelope, subscribe.clone(), source, cursor),
                 pending: None,
                 resolved: None,
                 reply_due: true,

@@ -65,6 +65,20 @@ struct Slot {
     reply_due: bool,
 }
 
+impl Slot {
+    /// The cursor for a SUBSCRIBE that replaces this slot's. A client that gives
+    /// up waiting sends its start again in a new subscription. A search for a
+    /// message ID can take longer than that, so the client gets its result, not
+    /// another search from the beginning.
+    fn next_cursor(&mut self, source: reader::Source, start: reader::Start) -> Option<Cursor> {
+        let old = &mut self.delivery;
+        let repeated = matches!(start, reader::Start::RecordId { .. })
+            && old.subscribe.start == start
+            && old.source == source;
+        repeated.then(|| old.cursor.repeat(self.resolved.map(|(offset, _)| offset)))
+    }
+}
+
 /// A reader that canceled its replay stream to go live. Its node keeps the
 /// live topic grant until it cancels the subscription, its link session
 /// ends, or the journal view fences every subscription.

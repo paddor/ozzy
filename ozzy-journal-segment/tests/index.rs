@@ -13,7 +13,7 @@ use ozzy_journal::operation::{
     OperationLimits, encode_operation_body, logical_operation_digest,
 };
 use ozzy_journal_segment::{
-    BatchIndexEntry, DecodeLimits, Digest, GroupStart, IndexError, MessageRow,
+    BatchIndexEntry, DecodeLimits, Digest, GroupStart, IndexError, MessageIdRange,
     SEGMENT_HEADER_BYTES, SegmentHeader, decode_group, derive_index_entries, encode_group,
 };
 use ozzy_proto::{
@@ -23,6 +23,13 @@ use ozzy_proto::{
 
 fn partition(byte: u8) -> PartitionIncarnation {
     PartitionIncarnation::from_bytes([byte; 16])
+}
+
+fn ids(lowest: u8, highest: u8) -> MessageIdRange {
+    MessageIdRange {
+        lowest: MessageId::from_bytes([lowest; 16]),
+        highest: MessageId::from_bytes([highest; 16]),
+    }
 }
 
 /// An APPEND of two batches, the second addressed to `second`.
@@ -130,6 +137,7 @@ fn validated_operations_yield_exact_record_and_retry_entries() {
                 op_number: 1,
                 batch_index: 0,
                 records: 2,
+                message_ids: ids(0x40, 0x41),
             },
             BatchIndexEntry {
                 first_offset: Offset::new(80),
@@ -137,15 +145,9 @@ fn validated_operations_yield_exact_record_and_retry_entries() {
                 op_number: 1,
                 batch_index: 1,
                 records: 1,
+                message_ids: ids(0x42, 0x42),
             },
         ]
-    );
-    assert_eq!(
-        entries.messages,
-        [(0x40, 40), (0x41, 41), (0x42, 80)].map(|(id, offset)| MessageRow {
-            message_id: MessageId::from_bytes([id; 16]),
-            offset: Offset::new(offset),
-        })
     );
     assert!(entries.operation.is_none());
     assert_eq!(entries.location.segment_id, 7);
@@ -182,7 +184,6 @@ fn validated_operations_yield_exact_record_and_retry_entries() {
     );
     assert_eq!(entries.partition, None);
     assert_eq!(entries.batches.len(), 0);
-    assert_eq!(entries.messages.len(), 0);
 }
 
 #[test]

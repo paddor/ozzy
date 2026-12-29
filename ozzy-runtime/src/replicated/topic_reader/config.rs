@@ -39,7 +39,9 @@ pub enum ReaderStart {
     Checkpoint(TopicCheckpoint),
     /// First retained offset whose broker append time is at least Unix milliseconds.
     Timestamp(u64),
-    /// Select exactly one partition by application record ID.
+    /// Select exactly one partition by application record ID. Brokers find a
+    /// generated ID quickly. For an ID picked at random they read the retained
+    /// records of the partition until they find it.
     RecordId {
         /// Numeric topic partition.
         partition: u32,

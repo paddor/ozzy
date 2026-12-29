@@ -16,6 +16,7 @@ mod prepared_roll;
 mod recovery;
 mod repair;
 mod retention;
+mod search;
 mod snapshots;
 mod spare;
 mod stage;

@@ -10,8 +10,8 @@ use thiserror::Error;
 
 use crate::{
     ActiveSegmentIndex, BATCH_INDEX_ENTRY_BYTES, BatchIndexEntry, INDEX_HEADER_BYTES, IndexLimits,
-    IndexSource, MESSAGE_INDEX_ENTRY_BYTES, OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES,
-    OffsetIndexEntry, OperationLocation, RecordLocation,
+    IndexSource, OPERATION_INDEX_ENTRY_BYTES, OPERATION_LOCATION_BYTES, OffsetIndexEntry,
+    OperationLocation, RecordLocation,
 };
 
 mod capture;
@@ -76,7 +76,6 @@ pub(crate) struct ActiveReadIndex {
     /// Operations no run names, in number order: control operations and
     /// appends of only duplicates.
     recordless: Vec<OperationLocation>,
-    records: usize,
     operations: usize,
     locations: usize,
 }
@@ -148,7 +147,6 @@ impl ActiveReadIndex {
             source: persisted.source(),
             partitions: HashMap::new(),
             recordless: Vec::new(),
-            records: 0,
             operations: persisted.operation_count(),
             locations: persisted.location_count(),
         };
@@ -192,7 +190,6 @@ impl ActiveReadIndex {
             source: active.source(),
             partitions: HashMap::new(),
             recordless: Vec::new(),
-            records: 0,
             operations: active.operation_count(),
             locations: active.location_count(),
         };
@@ -220,7 +217,6 @@ impl ActiveReadIndex {
             source,
             partitions: HashMap::new(),
             recordless: Vec::new(),
-            records: 0,
             operations: 0,
             locations: 0,
         };
@@ -320,7 +316,6 @@ impl ActiveReadIndex {
             source: self.source,
             partitions,
             recordless: Vec::new(),
-            records: 0,
             operations: 0,
             locations: 0,
         };
@@ -330,7 +325,6 @@ impl ActiveReadIndex {
             return None;
         }
         let runs = runs[..count].to_vec();
-        window.records = runs.iter().map(|run| run.records as usize).sum();
         window.partitions.insert(partition, runs);
         Some(window)
     }
@@ -394,19 +388,7 @@ impl ActiveReadIndex {
         previous: Option<&Self>,
         bodies: &[impl ReadIndexBody],
         limits: IndexLimits,
-    ) -> Result<(usize, usize, usize), ActiveReadIndexError> {
-        let additional = bodies.iter().try_fold(0_usize, |count, body| {
-            body.batches()
-                .try_fold(count, |count, batch| count.checked_add(batch.records))
-        });
-        let actual = additional.and_then(|additional| {
-            previous
-                .map_or(0, |index| index.records)
-                .checked_add(additional)
-        });
-        let Some(actual) = actual else {
-            return Err(ActiveReadIndexError::PositionOverflow);
-        };
+    ) -> Result<(usize, usize), ActiveReadIndexError> {
         let additional_operations = bodies
             .iter()
             .filter(|body| {
@@ -431,11 +413,6 @@ impl ActiveReadIndex {
         let footprint = locations
             .checked_mul(BATCH_INDEX_ENTRY_BYTES)
             .and_then(|bytes| {
-                actual
-                    .checked_mul(MESSAGE_INDEX_ENTRY_BYTES)
-                    .and_then(|section| bytes.checked_add(section))
-            })
-            .and_then(|bytes| {
                 operations
                     .checked_mul(OPERATION_INDEX_ENTRY_BYTES)
                     .and_then(|section| bytes.checked_add(section))
@@ -448,14 +425,13 @@ impl ActiveReadIndex {
             .and_then(|bytes| bytes.checked_add(INDEX_HEADER_BYTES))
             .ok_or(ActiveReadIndexError::PositionOverflow)?;
         if locations > limits.max_batch_entries
-            || actual > limits.max_message_entries
             || operations > limits.max_operation_entries
             || locations > limits.max_operation_entries
             || footprint > limits.max_file_bytes
         {
             return Err(ActiveReadIndexError::LimitExceeded);
         }
-        Ok((actual, operations, locations))
+        Ok((operations, locations))
     }
 
     fn extend_bodies(
@@ -464,8 +440,7 @@ impl ActiveReadIndex {
         bodies: &[impl ReadIndexBody],
         limits: IndexLimits,
     ) -> Result<(), ActiveReadIndexError> {
-        let (actual, operations, operation_count) =
-            Self::capacity_after(Some(self), bodies, limits)?;
+        let (operations, operation_count) = Self::capacity_after(Some(self), bodies, limits)?;
         for (location, body) in locations.iter().zip(bodies) {
             let mut batches = body.batches().enumerate().peekable();
             if batches.peek().is_none() {
@@ -489,7 +464,6 @@ impl ActiveReadIndex {
                 )?;
             }
         }
-        self.records = actual;
         self.operations = operations;
         self.locations = operation_count;
         Ok(())
@@ -512,12 +486,7 @@ impl ActiveReadIndex {
                 first_record_index: 0,
                 append_timestamp_millis: batch.append_timestamp_millis,
             },
-        )?;
-        self.records = self
-            .records
-            .checked_add(batch.records as usize)
-            .ok_or(ActiveReadIndexError::PositionOverflow)?;
-        Ok(())
+        )
     }
 
     fn push_run(

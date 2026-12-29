@@ -49,7 +49,8 @@ fn append_body(first: u64, records: usize) -> OperationBody<'static> {
 }
 
 #[test]
-fn packed_segment_can_exceed_default_index_file_limit() {
+fn growth_past_the_index_file_limit_is_refused() {
+    const HELD: usize = 1000;
     let body = append_body(0, 1);
     let mut index = ActiveReadIndex::from_group(
         source(1, 8192),
@@ -58,9 +59,7 @@ fn packed_segment_can_exceed_default_index_file_limit() {
         IndexLimits::default(),
     )
     .unwrap();
-    // A 256 MiB canonical body can hold roughly eight million 16-byte
-    // records. Compact RAM runs do not shrink their persisted message rows.
-    index.records = 256 * 1024 * 1024 / (16 + 17);
+    index.locations = HELD;
     let with_file_bytes = |max_file_bytes| {
         ActiveReadIndex::capacity_after(
             Some(&index),
@@ -72,7 +71,7 @@ fn packed_segment_can_exceed_default_index_file_limit() {
         )
     };
     assert_eq!(
-        with_file_bytes(index.records * crate::MESSAGE_INDEX_ENTRY_BYTES),
+        with_file_bytes(HELD * (BATCH_INDEX_ENTRY_BYTES + OPERATION_LOCATION_BYTES)),
         Err(ActiveReadIndexError::LimitExceeded),
     );
     assert!(with_file_bytes(IndexLimits::default().max_file_bytes).is_ok());

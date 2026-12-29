@@ -8,6 +8,7 @@ use ozzy_proto::{MessageId, Offset, reader};
 
 mod closing;
 mod errors;
+mod id_search;
 mod pressure;
 mod source;
 mod wake;

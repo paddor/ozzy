@@ -49,6 +49,19 @@ impl Cursor {
         cursor
     }
 
+    /// A new cursor for the same start: one at the `resolved` offset, or one
+    /// that goes on with this cursor's search.
+    pub(super) fn repeat(&mut self, resolved: Option<u64>) -> Self {
+        if let Some(offset) = resolved {
+            return Self::select(self.pool.clone(), ozzy_proto::reader::Start::Offset(offset));
+        }
+        Self {
+            selector: self.selector,
+            seeking: self.seeking.take(),
+            ..Self::new(self.pool.clone(), self.from)
+        }
+    }
+
     /// Resolve the start once. The position names the next offset and owner epoch.
     pub(super) fn poll_open(
         &mut self,

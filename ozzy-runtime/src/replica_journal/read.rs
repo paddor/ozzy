@@ -3,15 +3,16 @@
 
 use std::ops::Range;
 
-use ozzy_proto::{MessageId, Offset, OwnerEpoch, PartitionIncarnation};
+use ozzy_proto::{MessageId, Offset, OwnerEpoch, PartitionIncarnation, reader::Start};
 use ozzy_replication::driver::ValidationTicket;
 use ozzy_replication::{JournalGeneration, Prefix, Scope};
 
 use super::commands::Gate;
 use super::shard::{jobs, work};
-use super::{JournalCompletion, Rejected, ReplicaJournal};
+use super::{JournalCompletion, Rejected, ReplicaJournal, SubmitError};
 
 mod buffer;
+pub(super) mod capacity;
 pub(crate) mod delivery;
 pub(crate) use buffer::PartitionReadBuffer;
 pub use buffer::PartitionReadLease;
@@ -175,15 +176,23 @@ impl ReadPartition {
 
 impl ReplicaJournal {
     /// Resolve a confirmed history selector through detached bounded file jobs.
+    /// Dropping the completion ends a search for a message ID.
     pub fn seek_reader(
         &mut self,
         ticket: ValidationTicket,
         partition: PartitionIncarnation,
-        start: ozzy_proto::reader::Start,
-    ) -> Result<JournalCompletion<PartitionReadCursor>, super::SubmitError> {
+        start: Start,
+    ) -> Result<JournalCompletion<PartitionReadCursor>, SubmitError> {
+        let permit = match start {
+            Start::RecordId { .. } => Some(self.read_capacity.search()?),
+            _ => None,
+        };
         self.command(Gate::Free, async move |state, done, _| {
             let prepared = state.owner.prepare_seek(ticket, partition, start).await;
-            work::detach(prepared, done, jobs::seek)
+            work::detach(prepared, done, |prepared, done| match permit {
+                Some(permit) => jobs::search(prepared, done, permit),
+                None => jobs::seek(prepared, done),
+            })
         })
     }
 
@@ -289,15 +298,11 @@ impl ReplicaJournal {
         ) -> delivery::ReadReply
         + 'static,
     ) -> Result<JournalCompletion<T>, Rejected<PartitionReadLease>> {
-        let read_permit = match self.read_capacity.clone().try_acquire_owned() {
+        let read_permit = match self.read_capacity.read() {
             Ok(permit) => permit,
-            Err(error) => {
+            Err(reason) => {
                 return Err(Rejected {
-                    reason: if matches!(error, tokio::sync::TryAcquireError::Closed) {
-                        super::SubmitError::Stopped
-                    } else {
-                        super::SubmitError::Full
-                    },
+                    reason,
                     value: buffer,
                 });
             }

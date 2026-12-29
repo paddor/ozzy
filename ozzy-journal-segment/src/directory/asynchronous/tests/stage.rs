@@ -10,22 +10,26 @@ fn stage_limits() -> IndexBuildLimits {
     }
 }
 
-/// Write APPENDs `numbers` as one group through a pipeline, as the owner
-/// does, and stage their rows unless `stages` is `None`. Returns why staging
-/// stopped, if it did.
+/// Write APPENDs `numbers` and a barrier as one group through a pipeline, as
+/// the owner does, and stage their rows unless `stages` is `None`. Barrier IDs
+/// descend, so their runs need sorting. Returns why staging stopped, if it did.
 fn write(
     controller: &mut Controller,
     journal: Journal,
     stages: Option<&mut IndexStages>,
     numbers: std::ops::RangeInclusive<u8>,
 ) -> (Journal, Option<crate::IndexBuildError>) {
-    let bodies: Vec<_> = numbers.map(indexes::append_body).collect();
+    let barrier = vec![0xff - numbers.end(); 16];
+    let bodies: Vec<_> = numbers
+        .map(|number| (OperationKind::Append, indexes::append_body(number)))
+        .chain([(OperationKind::Barrier, barrier)])
+        .collect();
     let mut chain = journal.writer.written_position().next_chain();
     let mut records = Vec::new();
     let mut operations = Vec::new();
-    for bytes in &bodies {
+    for (kind, bytes) in &bodies {
         let operation = CanonicalOperation {
-            kind: OperationKind::Append,
+            kind: *kind,
             body: bytes,
             op_number: chain.next_op_number(),
             previous_digest: chain.previous_digest(),
@@ -49,7 +53,7 @@ fn write(
             body: bytes.clone().into(),
         });
     }
-    let backing = bodies.iter().map(Vec::len).sum();
+    let backing = bodies.iter().map(|(_, bytes)| bytes.len()).sum();
     let mut pipeline = Pipeline::begin(Box::new(journal), 1).unwrap();
     let group = pipeline
         .begin_group_encoding()
@@ -159,7 +163,7 @@ fn staged_indexes_match_ones_built_from_the_sealed_segments_without_reading_them
             journal.build_sealed_index(segment, stage_limits()),
         )
         .unwrap();
-        assert_eq!(read.message_count(), 20);
+        assert_eq!((read.batch_count(), read.operation_count()), (20, 4));
         assert_eq!(read.as_bytes(), published);
     }
 }

@@ -8,48 +8,38 @@
     reason = "test code"
 )]
 
-use ozzy_core::reader::seek::Selection;
+use ozzy_core::reader::seek::{SeekError, resolve};
 use ozzy_proto::{
     MessageId, Offset,
     reader::{IdPolicy, Start},
 };
 
+const FLOOR: Offset = Offset::new(2);
+const END: Offset = Offset::new(5);
+
 #[test]
-fn timestamp_selection_uses_lowest_offset_even_when_clock_moves_backwards() {
-    let mut selection = Selection::new(Start::Timestamp(50), Offset::new(2), Offset::new(5));
-    for (offset, timestamp) in [(4, 90), (3, 100), (2, 60)] {
-        selection.observe(
-            Offset::new(offset),
-            MessageId::from_bytes([1; 16]),
-            timestamp,
-        );
-    }
-    assert_eq!(selection.finish(), Ok(Offset::new(2)));
+fn a_timestamp_past_every_record_starts_at_the_end() {
+    let start = Start::Timestamp(50);
+    let matched = Some((Offset::new(3), Offset::new(4)));
+    assert_eq!(resolve(start, FLOOR, END, matched), Ok(Offset::new(3)));
+    assert_eq!(resolve(start, FLOOR, END, None), Ok(END));
 }
 
 #[test]
 fn duplicate_ids_require_an_explicit_retained_match_policy() {
-    let id = MessageId::from_bytes([1; 16]);
-    for (policy, expected) in [
-        (IdPolicy::RequireUnique, None),
-        (IdPolicy::FirstRetained, Some(2)),
-        (IdPolicy::LastRetained, Some(4)),
+    let (first, last) = (Offset::new(2), Offset::new(4));
+    for (policy, repeated) in [
+        (
+            IdPolicy::RequireUnique,
+            Err(SeekError::Ambiguous { first, last }),
+        ),
+        (IdPolicy::FirstRetained, Ok(first)),
+        (IdPolicy::LastRetained, Ok(last)),
     ] {
-        let mut selection = Selection::new(
-            Start::RecordId { id, policy },
-            Offset::new(2),
-            Offset::new(5),
-        );
-        for offset in [4, 1, 2, 5] {
-            selection.observe(Offset::new(offset), id, 0);
-        }
-        if let Some(expected) = expected {
-            assert_eq!(selection.finish(), Ok(Offset::new(expected)));
-        } else {
-            assert!(
-                matches!(selection.finish(), Err(ozzy_core::reader::seek::SeekError::Ambiguous { first, last })
-            if first == Offset::new(2) && last == Offset::new(4))
-            );
-        }
+        let id = MessageId::from_bytes([1; 16]);
+        let resolve = |matched| resolve(Start::RecordId { id, policy }, FLOOR, END, matched);
+        assert_eq!(resolve(Some((first, last))), repeated);
+        assert_eq!(resolve(Some((last, last))), Ok(last));
+        assert_eq!(resolve(None), Err(SeekError::NotFound { earliest: FLOOR }));
     }
 }

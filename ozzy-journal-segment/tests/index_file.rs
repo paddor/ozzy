@@ -12,7 +12,7 @@ use ozzy_core::state::PendingSchedule;
 use ozzy_journal::operation::ReleaseKey;
 use ozzy_journal_segment::{
     BatchIndexEntry, Digest, INDEX_HEADER_BYTES, IndexEntries, IndexFileError, IndexLimits,
-    IndexSource, MessageRow, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
+    IndexSource, MessageIdRange, OffsetIndexEntry, OperationIndexEntry, OperationLocation,
     RecordLocation, ScheduleIndexEntry, SegmentIndexImage, decode_segment_index,
     encode_segment_index,
 };
@@ -46,10 +46,10 @@ fn schedule(byte: u8, millis: u64, schedule: u64) -> ScheduleIndexEntry {
     }
 }
 
-fn message(id: u8, offset: u64) -> MessageRow {
-    MessageRow {
-        message_id: MessageId::from_bytes([id; 16]),
-        offset: Offset::new(offset),
+fn ids(lowest: u8, highest: u8) -> MessageIdRange {
+    MessageIdRange {
+        lowest: MessageId::from_bytes([lowest; 16]),
+        highest: MessageId::from_bytes([highest; 16]),
     }
 }
 
@@ -77,6 +77,7 @@ fn image() -> SegmentIndexImage {
                     op_number: 1,
                     batch_index: 1,
                     records: 1,
+                    message_ids: ids(0x41, 0x41),
                 },
                 BatchIndexEntry {
                     first_offset: Offset::new(4),
@@ -84,9 +85,9 @@ fn image() -> SegmentIndexImage {
                     op_number: 1,
                     batch_index: 0,
                     records: 2,
+                    message_ids: ids(0x40, 0x41),
                 },
             ],
-            messages: vec![message(0x41, 6), message(0x40, 4), message(0x41, 5)],
             operations: vec![OperationIndexEntry {
                 operation_id: OperationId::from_bytes([0x30; 16]),
                 location: last_location,
@@ -113,7 +114,7 @@ fn immutable_index_round_trips_and_binary_searches_without_entry_allocation() {
     let image = image();
     let encoded = encode_segment_index(&image, IndexLimits::default()).unwrap();
     assert_eq!(&encoded[..8], b"OZYIDX01");
-    assert_eq!(u16::from_be_bytes(encoded[8..10].try_into().unwrap()), 5);
+    assert_eq!(u16::from_be_bytes(encoded[8..10].try_into().unwrap()), 6);
     assert_eq!(
         u16::from_be_bytes(encoded[10..12].try_into().unwrap()),
         INDEX_HEADER_BYTES as u16
@@ -124,7 +125,6 @@ fn immutable_index_round_trips_and_binary_searches_without_entry_allocation() {
     assert_eq!(view.build_memory_limit(), 64 * 1024);
     assert_eq!(view.partition(), Some(partition(0x20)));
     assert_eq!(view.batch_count(), 2);
-    assert_eq!(view.message_count(), 3);
     assert_eq!(view.operation_count(), 1);
     assert_eq!(view.location_count(), 3);
     for location in image.locations() {
@@ -171,26 +171,6 @@ fn immutable_index_round_trips_and_binary_searches_without_entry_allocation() {
     }
     assert!(view.find_offset(partition(0x21), Offset::new(4)).is_none());
 
-    let repeated = MessageId::from_bytes([0x41; 16]);
-    let missing = |partition, id| {
-        let (floor, end) = (Offset::ZERO, Offset::new(u64::MAX));
-        view.message_offsets(partition, id, floor, end).is_none()
-    };
-    assert!(missing(partition(0x21), repeated));
-    assert!(missing(partition(0x20), MessageId::from_bytes([0x3f; 16])));
-    let matches = |floor, end| {
-        view.message_offsets(
-            partition(0x20),
-            repeated,
-            Offset::new(floor),
-            Offset::new(end),
-        )
-    };
-    let offsets = |first, last| Some((Offset::new(first), Offset::new(last)));
-    assert_eq!(matches(0, 100), offsets(5, 6));
-    assert_eq!(matches(6, 100), offsets(6, 6));
-    assert_eq!(matches(0, 6), offsets(5, 5));
-    assert_eq!(matches(7, 100), None);
     assert_eq!(
         view.find_operation(OperationId::from_bytes([0x30; 16]), u64::MAX),
         Some(image.operations()[0])
@@ -279,7 +259,6 @@ fn construction_rejects_duplicate_keys_and_invalid_locations() {
             IndexEntries {
                 partition,
                 batches,
-                messages: image.messages().to_vec(),
                 operations: image.operations().to_vec(),
                 locations: image.locations().to_vec(),
                 schedules: image.schedules().to_vec(),
@@ -337,52 +316,36 @@ fn construction_rejects_duplicate_keys_and_invalid_locations() {
         ),
         IndexFileError::InvalidLocation
     );
-    assert_eq!(
-        with_batches(
-            records,
-            vec![
-                first,
-                BatchIndexEntry {
-                    records: 2,
-                    ..second
-                }
-            ]
-        ),
-        IndexFileError::RecordIndexCountMismatch
-    );
+    // One record has one ID, and the lowest is not above the highest.
+    for (records_held, message_ids) in [(1, ids(0x40, 0x41)), (2, ids(0x41, 0x40))] {
+        assert_eq!(
+            with_batches(
+                records,
+                vec![
+                    first,
+                    BatchIndexEntry {
+                        records: records_held,
+                        message_ids,
+                        ..second
+                    }
+                ]
+            ),
+            IndexFileError::InvalidMessageIds
+        );
+    }
     assert_eq!(
         with_batches(None, vec![first, second]),
-        IndexFileError::InvalidRecordRange
+        IndexFileError::InvalidPartition
     );
     assert_eq!(
         with_batches(records, Vec::new()),
-        IndexFileError::InvalidRecordRange
-    );
-
-    let mut messages = image.messages().to_vec();
-    messages[2].offset = Offset::new(7);
-    assert_eq!(
-        SegmentIndexImage::new(
-            image.source(),
-            image.build_memory_limit(),
-            IndexEntries {
-                partition: records,
-                batches: image.batches().to_vec(),
-                messages,
-                operations: image.operations().to_vec(),
-                locations: image.locations().to_vec(),
-                schedules: image.schedules().to_vec(),
-            }
-        )
-        .unwrap_err(),
-        IndexFileError::MissingBatchEntry
+        IndexFileError::InvalidPartition
     );
 
     let held = image.schedules()[0];
     let entries = |schedules| IndexEntries {
         partition: image.partition(),
         batches: image.batches().to_vec(),
-        messages: image.messages().to_vec(),
         operations: image.operations().to_vec(),
         locations: image.locations().to_vec(),
         schedules,
@@ -432,7 +395,6 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
         IndexEntries {
             partition: None,
             batches: Vec::new(),
-            messages: Vec::new(),
             operations: Vec::new(),
             locations: locations.clone(),
             schedules: Vec::new(),
@@ -441,14 +403,7 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
     .unwrap();
     let bytes = encode_segment_index(&image, IndexLimits::default()).unwrap();
     let view = decode_segment_index(&bytes, IndexLimits::default()).unwrap();
-    assert_eq!(
-        (
-            view.batch_count(),
-            view.message_count(),
-            view.operation_count()
-        ),
-        (0, 0, 0)
-    );
+    assert_eq!((view.batch_count(), view.operation_count()), (0, 0));
     for location in &locations {
         assert_eq!(
             view.find_operation_number(location.op_number),
@@ -476,7 +431,6 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
             IndexEntries {
                 partition: None,
                 batches: Vec::new(),
-                messages: Vec::new(),
                 operations: Vec::new(),
                 locations: locations[..2].to_vec(),
                 schedules: Vec::new(),
@@ -494,7 +448,6 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
             IndexEntries {
                 partition: None,
                 batches: Vec::new(),
-                messages: Vec::new(),
                 operations: Vec::new(),
                 locations: gap,
                 schedules: Vec::new(),
@@ -512,7 +465,6 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
             IndexEntries {
                 partition: None,
                 batches: Vec::new(),
-                messages: Vec::new(),
                 operations: Vec::new(),
                 locations: overlap,
                 schedules: Vec::new(),

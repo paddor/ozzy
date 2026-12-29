@@ -217,7 +217,7 @@ async fn pressure() {
     harness.shutdown().await;
 }
 
-async fn append(harness: &mut Harness, writer: &mut SharedTopicWriter, n: u8) {
+pub(super) async fn append(harness: &mut Harness, writer: &mut SharedTopicWriter, n: u8) {
     // Record n lands on partition n modulo the partition count.
     let partition = usize::from(n) % writer.metadata().partition_count();
     let pending = writer

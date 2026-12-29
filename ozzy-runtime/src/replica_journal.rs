@@ -75,7 +75,6 @@ pub use turn::{ReceivedValidation, Turn, TurnResult};
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -86,7 +85,7 @@ use ozzy_replication::{
     Configuration, JournalGeneration, NormalReplica, PipelineLimits, PromiseTicket, RecoveredState,
     ViewChange,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::completion;
 
@@ -252,7 +251,7 @@ pub struct ReplicaJournal {
     unapplied: usize,
     dedup_window_millis: Option<u64>,
     slots: commands::CommandSlots,
-    read_capacity: Arc<Semaphore>,
+    read_capacity: read::capacity::ReadCapacity,
     arenas: arenas::Arenas,
     append_memory: Option<crate::memory::Allocator>,
     operations: OperationLimits,

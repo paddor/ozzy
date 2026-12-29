@@ -1,7 +1,7 @@
-//! Order-independent history selection; adapters supply validated retained metadata.
+//! Where a reader starts; adapters supply validated retained matches.
 
 use ozzy_proto::{
-    MessageId, Offset,
+    Offset,
     reader::{IdPolicy, Start},
 };
 
@@ -24,67 +24,28 @@ pub enum SeekError {
     },
 }
 
-/// Constant-memory resolution over any order of index/cache/storage results.
-#[derive(Clone, Copy, Debug)]
-pub struct Selection {
+/// Resolve `start` once, over the confirmed records from `floor` up to `end`.
+/// `matched` is the first and the last of them that match a timestamp or an ID.
+/// Later deliveries advance ordinary offsets, with no filter.
+pub fn resolve(
     start: Start,
     floor: Offset,
     end: Offset,
-    /// First and last matching offsets.
     matched: Option<(Offset, Offset)>,
-}
-
-impl Selection {
-    /// Capture confirmed retention and end boundaries before lookup.
-    pub const fn new(start: Start, floor: Offset, end: Offset) -> Self {
-        Self {
-            start,
-            floor,
-            end,
-            matched: None,
-        }
-    }
-
-    /// Observe one validated record; unconfirmed and expired coordinates vanish.
-    pub fn observe(&mut self, offset: Offset, id: MessageId, timestamp: u64) {
-        let matched = match self.start {
-            Start::Timestamp(target) => timestamp >= target,
-            Start::RecordId { id: wanted, .. } => id == wanted,
-            _ => false,
-        };
-        if matched {
-            self.observe_match(offset);
-        }
-    }
-
-    /// Merge an index match already filtered by the adapter's ID/time query.
-    pub fn observe_match(&mut self, offset: Offset) {
-        if offset < self.floor || offset >= self.end {
-            return;
-        }
-        self.matched = Some(self.matched.map_or((offset, offset), |(first, last)| {
-            (first.min(offset), last.max(offset))
-        }));
-    }
-
-    /// Resolve once. Future deliveries advance ordinary offsets, with no filter.
-    pub fn finish(self) -> Result<Offset, SeekError> {
-        match self.start {
-            Start::Earliest => Ok(self.floor),
-            Start::Latest => Ok(self.end),
-            Start::Offset(offset) => Ok(Offset::new(offset)),
-            Start::Timestamp(_) => Ok(self.matched.map_or(self.end, |(first, _)| first)),
-            Start::RecordId { policy, .. } => {
-                let (first, last) = self.matched.ok_or(SeekError::NotFound {
-                    earliest: self.floor,
-                })?;
-                match policy {
-                    IdPolicy::RequireUnique if first != last => {
-                        Err(SeekError::Ambiguous { first, last })
-                    }
-                    IdPolicy::RequireUnique | IdPolicy::FirstRetained => Ok(first),
-                    IdPolicy::LastRetained => Ok(last),
+) -> Result<Offset, SeekError> {
+    match start {
+        Start::Earliest => Ok(floor),
+        Start::Latest => Ok(end),
+        Start::Offset(offset) => Ok(Offset::new(offset)),
+        Start::Timestamp(_) => Ok(matched.map_or(end, |(first, _)| first)),
+        Start::RecordId { policy, .. } => {
+            let (first, last) = matched.ok_or(SeekError::NotFound { earliest: floor })?;
+            match policy {
+                IdPolicy::RequireUnique if first != last => {
+                    Err(SeekError::Ambiguous { first, last })
                 }
+                IdPolicy::RequireUnique | IdPolicy::FirstRetained => Ok(first),
+                IdPolicy::LastRetained => Ok(last),
             }
         }
     }

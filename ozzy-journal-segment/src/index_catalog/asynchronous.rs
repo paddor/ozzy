@@ -62,24 +62,9 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(crate) async fn seek(
-        &self,
-        query: crate::SeekQuery,
-        result: &mut ozzy_core::reader::seek::Selection,
-    ) -> Result<(), Error> {
-        let mut budget = crate::cooperative::Budget::default();
-        for source in self.sources.iter() {
-            if source.first_op_number > query.through {
-                continue;
-            }
-            self.with_source(*source, |index| {
-                query.observe_index(index.view(), result);
-                Ok(Some(()))
-            })
-            .await?;
-            budget.charge(4096).await;
-        }
-        Ok(())
+    /// Every sealed source, oldest first.
+    pub(crate) fn sources(&self) -> &[IndexSource] {
+        &self.sources
     }
 
     pub(crate) async fn open(
@@ -469,7 +454,9 @@ impl Catalog {
             .collect()
     }
 
-    async fn with_source<T>(
+    /// Look something up in the index of `source`, which is read if it is not
+    /// one of the hot ones. An index with an answer stays hot.
+    pub(crate) async fn with_source<T>(
         &self,
         source: IndexSource,
         lookup: impl FnOnce(&SegmentIndex) -> Result<Option<T>, Error>,

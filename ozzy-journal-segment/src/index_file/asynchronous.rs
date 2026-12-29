@@ -1,8 +1,7 @@
 use super::{
     Digest, Hasher, INDEX_DIGEST_START, INDEX_HASH_CONTEXT, IndexEntries, IndexFileError,
     IndexLimits, IndexSource, SegmentIndexImage, SegmentIndexView, compare_batch_entries,
-    compare_locations, compare_message_rows, compare_operation_entries, compare_schedule_entries,
-    decode_sections,
+    compare_locations, compare_operation_entries, compare_schedule_entries, decode_sections,
     validate::{image_checks, section_checks, validate_image_header},
     validate_header,
 };
@@ -12,7 +11,6 @@ impl IndexEntries {
     /// Sort each section, yielding between bounded steps.
     async fn sort_async(&mut self) {
         sort_by(&mut self.batches, compare_batch_entries).await;
-        sort_by(&mut self.messages, compare_message_rows).await;
         sort_by(&mut self.operations, compare_operation_entries).await;
         sort_by(&mut self.locations, compare_locations).await;
         sort_by(&mut self.schedules, compare_schedule_entries).await;
@@ -51,7 +49,6 @@ impl SegmentIndexImage {
         let entries = IndexEntries {
             partition,
             batches: merge(&old.batches, entries.batches, compare_batch_entries).await,
-            messages: merge(&old.messages, entries.messages, compare_message_rows).await,
             operations: merge(
                 &old.operations,
                 entries.operations,
