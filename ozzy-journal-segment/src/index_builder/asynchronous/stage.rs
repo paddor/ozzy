@@ -139,10 +139,7 @@ impl Stage {
             .waiting_bytes
             .checked_add(bytes)
             .filter(|total| *total <= max_waiting)
-            .ok_or(IndexBuildError::OperationExceedsBuffer {
-                actual: self.waiting_bytes.saturating_add(bytes),
-                limit: max_waiting,
-            })?;
+            .ok_or(IndexBuildError::StagingBehind { limit: max_waiting })?;
         self.waiting_bytes = waiting;
         self.waiting.push_back(derived);
         Ok(())

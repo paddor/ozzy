@@ -231,6 +231,8 @@
 
 ### Fixed
 
+- The warning `index staging stopped` names the reason when records arrive faster
+  than their index rows are written. It said one operation was too large.
 - A Kafka client cannot create the topic `kafka-groups`, in which the gateways
   keep consumer groups.
 - `Reclaimed` in the TUI and `reclaimed_bytes` in a partition's status show the
