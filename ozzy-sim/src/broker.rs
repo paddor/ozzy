@@ -22,6 +22,8 @@ mod cluster;
 pub use cluster::Cluster;
 mod lost;
 pub use lost::lose;
+mod sample;
+pub use sample::Sample;
 pub mod network;
 
 /// Backend owner joining admitted memory-file work during broker shutdown.

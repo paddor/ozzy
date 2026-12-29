@@ -145,6 +145,48 @@ impl Default for Image {
 }
 
 impl Image {
+    /// Every path in the dirty image or on durable media: a file with its bytes,
+    /// a directory without.
+    pub fn tree(&self, durable: bool) -> io::Result<BTreeMap<PathBuf, Option<&[u8]>>> {
+        let mut tree = BTreeMap::new();
+        let mut pending = vec![(PathBuf::from("/"), 0)];
+        while let Some((path, inode)) = pending.pop() {
+            let bytes = match self.contents(inode, durable)? {
+                Contents::File(bytes) => Some(bytes.as_slice()),
+                Contents::Directory(entries) => {
+                    let children = entries.iter();
+                    pending.extend(children.map(|(name, inode)| (path.join(name), *inode)));
+                    None
+                }
+            };
+            if inode != 0 {
+                tree.insert(path, bytes);
+            }
+        }
+        Ok(tree)
+    }
+
+    /// An image that holds `tree` on durable media: a file with its bytes, a
+    /// directory without, each directory before what it holds.
+    pub fn from_tree(
+        tree: impl IntoIterator<Item = (PathBuf, Option<Vec<u8>>)>,
+        limits: ImageLimits,
+    ) -> io::Result<Self> {
+        let mut image = Self::default();
+        for (path, bytes) in tree {
+            let inode = image.create(&path, bytes.is_none(), limits)?;
+            if let (Some(bytes), Some(node)) = (bytes, image.nodes.get_mut(&inode)) {
+                node.allocated = bytes.len();
+                node.dirty = Contents::File(bytes);
+            }
+        }
+        for node in image.nodes.values_mut() {
+            node.durable.clone_from(&node.dirty);
+        }
+        image.validate(limits)?;
+        Ok(image)
+    }
+
     /// Borrow file bytes from either the dirty image or durable media.
     pub fn bytes(&self, path: &Path, durable: bool) -> io::Result<&[u8]> {
         self.file(self.resolve(path, durable)?, durable)

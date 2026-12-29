@@ -38,6 +38,7 @@ mod runtime_topic_faults;
 mod runtime_topic_groups;
 mod runtime_topic_retention;
 mod runtime_topics;
+mod samples;
 mod small_memory;
 mod stop_early;
 mod storage_check;
