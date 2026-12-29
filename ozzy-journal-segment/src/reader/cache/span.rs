@@ -231,9 +231,14 @@ mod tests {
                 id: ozzy_proto::SubscriptionId::from_bytes([3; 16]),
                 generation: 1,
             },
-            source: Source::Local {
-                producer: ProducerId::from_bytes([4; 16]),
-                partition: ozzy_proto::PartitionId::new(0),
+            source: Source {
+                authority: ozzy_proto::data::Authority {
+                    group_id: ozzy_proto::GroupId::from_bytes([4; 16]),
+                    config_epoch: 1,
+                    view: 1,
+                },
+                partition: ozzy_proto::PartitionIncarnation::from_bytes([5; 16]),
+                owner_epoch: 1,
             },
             first_offset: 0,
         };
@@ -451,7 +456,7 @@ mod tests {
             max_records: 1024,
             ..DataLimits::default()
         };
-        let source = ozzy_proto::reader::Source::Group {
+        let source = ozzy_proto::reader::Source {
             authority: ozzy_proto::data::Authority {
                 group_id: ozzy_proto::GroupId::from_bytes([11; 16]),
                 config_epoch: 1,
@@ -494,8 +499,7 @@ mod tests {
         let packet =
             ozzy_proto::decode_packet(&[&header, &metadata, &forwarded], limits.envelope).unwrap();
         let publication =
-            ozzy_proto::reader::decode_owned_publication(packet, &metadata, &forwarded, limits)
-                .unwrap();
+            ozzy_proto::reader::decode_publication(packet, &metadata, &forwarded, limits).unwrap();
         assert_eq!(publication.payload_encoding, codec);
         assert_eq!(publication.records.len(), 1024);
     }

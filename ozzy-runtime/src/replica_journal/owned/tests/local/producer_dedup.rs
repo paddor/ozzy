@@ -444,7 +444,7 @@ fn compressed(
 ) -> (ProposalBuffer, Vec<u8>) {
     use ozzy_proto::append::{
         Append, AppendKey, Authority, DataLimits, PayloadEncoding, Policy, PreparedPayload, Record,
-        encode_prepared_append_metadata, validate_append,
+        encode_append, validate_append,
     };
     for record in &mut request.records {
         record.parts = vec![b"".as_slice(), PAYLOAD, b"end".as_slice()].into();
@@ -473,7 +473,7 @@ fn compressed(
     };
     let mut metadata = Vec::with_capacity(4096);
     let limits = DataLimits::default();
-    let header = encode_prepared_append_metadata(
+    let header = encode_append(
         envelope,
         Append {
             authority: Authority {

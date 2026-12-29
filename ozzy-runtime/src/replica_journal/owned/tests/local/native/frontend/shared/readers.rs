@@ -267,7 +267,7 @@ async fn overlap() {
     }
     assert_eq!(harness.readers.records.len(), 2);
     assert_eq!(reader.checkpoint(), checkpoint);
-    let source = |number| reader::Source::Group {
+    let source = |number| reader::Source {
         authority: Authority {
             group_id: harness.groups[number],
             ..authority.authority
@@ -277,16 +277,13 @@ async fn overlap() {
     };
     let actual = source(0);
     let session = links.session(authority.primary);
-    let reader::Source::Group {
+    let reader::Source {
         authority: group,
         partition,
         owner_epoch,
-    } = actual
-    else {
-        unreachable!()
-    };
+    } = actual;
     for wrong in [
-        reader::Source::Group {
+        reader::Source {
             authority: Authority {
                 view: group.view + 1,
                 ..group
@@ -294,7 +291,7 @@ async fn overlap() {
             partition,
             owner_epoch,
         },
-        reader::Source::Group {
+        reader::Source {
             authority: Authority {
                 config_epoch: group.config_epoch + 1,
                 ..group
@@ -302,7 +299,7 @@ async fn overlap() {
             partition,
             owner_epoch,
         },
-        reader::Source::Group {
+        reader::Source {
             authority: group,
             partition,
             owner_epoch: owner_epoch + 1,
@@ -426,7 +423,7 @@ fn publication(
     }
     let header = output.finish().unwrap();
     crate::native_frames::message(
-        &reader::publication_topic(source).unwrap(),
+        &reader::publication_topic(source),
         header,
         &metadata,
         Bytes::from(payload),

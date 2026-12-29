@@ -9,42 +9,37 @@ mod subscription;
 pub use start::{IdPolicy, Start};
 
 pub use delivery::{
-    Delivery, OwnedDelivery, Publication, PublicationHeader, RecordHeader,
-    decode_owned_publication, decode_owned_records, decode_publication, decode_records,
-    encode_records, encode_records_from, publication_topic,
+    Delivery, PublicationHeader, RecordHeader, decode_publication, decode_records, encode_records,
+    publication_topic,
 };
 pub use encoder::{PreparedBlock, RecordsEncoder};
 
 pub use subscription::{
-    Target, decode_unsubscribe, decode_unsubscribed, encode_unsubscribe, encode_unsubscribed,
+    decode_unsubscribe, decode_unsubscribed, encode_unsubscribe, encode_unsubscribed,
 };
 
 use crate::data::{self, Authority, CodecError, DataLimits, capacity};
 use crate::layout::Reader;
 use crate::{
-    ENVELOPE_BYTES, Envelope, EnvelopeLimits, GroupId, Opcode, Packet, PartitionId,
-    PartitionIncarnation, ProducerId, SubscriptionId, Topic,
+    ENVELOPE_BYTES, Envelope, EnvelopeLimits, GroupId, Opcode, Packet, PartitionIncarnation,
+    SubscriptionId,
 };
 
-/// Identity of one subscribed log. Local logs do not fabricate group authority.
+/// Bytes of an encoded [`Source`]: its tag, group and partition, view, and fences.
+const SOURCE_BYTES: usize = 57;
+/// Tag before every source.
+const SOURCE_TAG: u8 = 1;
+
+/// The confirmed partition log a reader reads. The runtime validates every
+/// authority field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// Embedded owner log; topic is fixed by the subscription.
-    Local {
-        /// Stable producer owning the log.
-        producer: ProducerId,
-        /// Producer-local partition number.
-        partition: PartitionId,
-    },
-    /// Confirmed group log; runtime must validate all authority fields.
-    Group {
-        /// Group and leader generation.
-        authority: Authority,
-        /// Immutable partition incarnation.
-        partition: PartitionIncarnation,
-        /// Nonzero ownership fence.
-        owner_epoch: u64,
-    },
+pub struct Source {
+    /// Group and leader generation.
+    pub authority: Authority,
+    /// Immutable partition incarnation.
+    pub partition: PartitionIncarnation,
+    /// Nonzero ownership fence.
+    pub owner_epoch: u64,
 }
 
 /// A subscription replacement must use a fresh generation, even on the same link.
@@ -56,24 +51,13 @@ pub struct Subscription {
     pub generation: u128,
 }
 
-/// Exact-offset, single-topic reader request.
+/// Request to read one partition from a start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subscribe {
     /// Session-scoped subscription generation.
     pub subscription: Subscription,
-    /// Validated logical stream and topic.
-    pub target: Target,
-    /// Initial selector, resolved once to an exact retained offset.
-    pub start: Start,
-}
-
-/// Decoded exact-offset subscription.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedSubscribe {
-    /// Session-scoped subscription generation.
-    pub subscription: Subscription,
-    /// Validated logical stream and topic.
-    pub target: Target,
+    /// The partition log to read.
+    pub source: Source,
     /// Initial selector, resolved once to an exact retained offset.
     pub start: Start,
 }
@@ -126,8 +110,7 @@ pub struct Ack {
 }
 
 /// Read a shared-partition command's fixed subscription/source prefix. This
-/// performs no record decoding or payload validation. Legacy local-log selectors
-/// are excluded; native broker partitions have explicit group/incarnation IDs.
+/// performs no record decoding or payload validation.
 /// The destination must still decode the complete command and enforce its source.
 pub fn route(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<Source, CodecError> {
     route_subscription(packet, limits).map(|(_, source)| source)
@@ -159,9 +142,6 @@ pub fn route_subscription(
     }
     let mut cursor = Reader::new(packet.metadata);
     let subscription = Subscription::decode(&mut cursor)?;
-    if cursor.rest().first() != Some(&1) {
-        return Err(CodecError::Profile);
-    }
     Source::decode(&mut cursor).map(|source| (subscription, source))
 }
 
@@ -172,9 +152,7 @@ pub fn route_publication(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<S
     packet
         .envelope
         .validate_frames(packet.metadata.len(), packet.payload.len(), limits)?;
-    let source = Source::decode(&mut Reader::new(packet.metadata))?;
-    publication_topic(source)?;
-    Ok(source)
+    Source::decode(&mut Reader::new(packet.metadata))
 }
 
 /// Encode SUBSCRIBE without growing storage; failure preserves its contents.
@@ -185,29 +163,26 @@ pub fn encode_subscribe(
     limits: EnvelopeLimits,
 ) -> Result<[u8; ENVELOPE_BYTES], CodecError> {
     v.subscription.validate()?;
-    v.target.validate()?;
+    v.source.validate()?;
     v.start.validate()?;
-    let size = data::sum(&[32, v.target.size(), v.start.size()])?;
+    let size = data::sum(&[32, SOURCE_BYTES, v.start.size()])?;
     let header = prepare(e, Opcode::Subscribe, size, out, limits)?;
     v.subscription.encode(out);
-    v.target.encode(out);
+    v.source.encode(out);
     v.start.encode(out);
     Ok(header)
 }
 
-/// Decode and bound both topic names before allocating their validated value.
-pub fn decode_subscribe(
-    p: Packet<'_>,
-    limits: EnvelopeLimits,
-) -> Result<DecodedSubscribe, CodecError> {
+/// Decode a subscription request.
+pub fn decode_subscribe(p: Packet<'_>, limits: EnvelopeLimits) -> Result<Subscribe, CodecError> {
     let mut c = control(p, Opcode::Subscribe, limits)?;
     let subscription = Subscription::decode(&mut c)?;
-    let target = Target::decode(&mut c)?;
+    let source = Source::decode(&mut c)?;
     let start = Start::decode(&mut c)?;
     end(c)?;
-    Ok(DecodedSubscribe {
+    Ok(Subscribe {
         subscription,
-        target,
+        source,
         start,
     })
 }
@@ -221,13 +196,7 @@ pub fn encode_subscribed(
 ) -> Result<[u8; ENVELOPE_BYTES], CodecError> {
     v.subscription.validate()?;
     v.source.validate()?;
-    let header = prepare(
-        e,
-        Opcode::Subscribed,
-        data::add(48, v.source.size())?,
-        out,
-        limits,
-    )?;
+    let header = prepare(e, Opcode::Subscribed, 48 + SOURCE_BYTES, out, limits)?;
     v.subscription.encode(out);
     v.source.encode(out);
     out.extend_from_slice(&v.resolved_offset.to_be_bytes());
@@ -258,7 +227,7 @@ pub fn encode_ack(
     v.validate()?;
     let size = data::sum(&[
         34,
-        v.source.size(),
+        SOURCE_BYTES,
         v.received.map_or(0, |_| 8),
         v.processed.map_or(0, |_| 8),
     ])?;
@@ -318,69 +287,36 @@ impl Subscription {
 }
 
 impl Source {
-    fn size(self) -> usize {
-        match self {
-            Self::Local { .. } => 21,
-            Self::Group { .. } => 57,
-        }
-    }
     fn validate(self) -> Result<(), CodecError> {
-        match self {
-            Self::Local { producer, .. } => nonzero(producer.as_bytes()),
-            Self::Group {
-                authority,
-                partition,
-                owner_epoch,
-            } => {
-                nonzero(authority.group_id.as_bytes())?;
-                nonzero(partition.as_bytes())?;
-                if authority.config_epoch == 0 || owner_epoch == 0 {
-                    return Err(CodecError::Identity);
-                }
-                Ok(())
-            }
+        nonzero(self.authority.group_id.as_bytes())?;
+        nonzero(self.partition.as_bytes())?;
+        if self.authority.config_epoch == 0 || self.owner_epoch == 0 {
+            return Err(CodecError::Identity);
         }
+        Ok(())
     }
+
     fn encode(self, out: &mut Vec<u8>) {
-        match self {
-            Self::Local {
-                producer,
-                partition,
-            } => {
-                out.push(0);
-                out.extend_from_slice(producer.as_bytes());
-                out.extend_from_slice(&partition.get().to_be_bytes());
-            }
-            Self::Group {
-                authority,
-                partition,
-                owner_epoch,
-            } => {
-                out.push(1);
-                out.extend_from_slice(authority.group_id.as_bytes());
-                out.extend_from_slice(&authority.config_epoch.to_be_bytes());
-                out.extend_from_slice(&authority.view.to_be_bytes());
-                out.extend_from_slice(partition.as_bytes());
-                out.extend_from_slice(&owner_epoch.to_be_bytes());
-            }
-        }
+        out.push(SOURCE_TAG);
+        out.extend_from_slice(self.authority.group_id.as_bytes());
+        out.extend_from_slice(&self.authority.config_epoch.to_be_bytes());
+        out.extend_from_slice(&self.authority.view.to_be_bytes());
+        out.extend_from_slice(self.partition.as_bytes());
+        out.extend_from_slice(&self.owner_epoch.to_be_bytes());
     }
+
     fn decode(c: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let v = match c.u8()? {
-            0 => Self::Local {
-                producer: ProducerId::from_bytes(c.array()?),
-                partition: PartitionId::new(c.u32()?),
+        if c.u8()? != SOURCE_TAG {
+            return Err(CodecError::Profile);
+        }
+        let v = Self {
+            authority: Authority {
+                group_id: GroupId::from_bytes(c.array()?),
+                config_epoch: c.u64()?,
+                view: c.u64()?,
             },
-            1 => Self::Group {
-                authority: Authority {
-                    group_id: GroupId::from_bytes(c.array()?),
-                    config_epoch: c.u64()?,
-                    view: c.u64()?,
-                },
-                partition: PartitionIncarnation::from_bytes(c.array()?),
-                owner_epoch: c.u64()?,
-            },
-            _ => return Err(CodecError::Profile),
+            partition: PartitionIncarnation::from_bytes(c.array()?),
+            owner_epoch: c.u64()?,
         };
         v.validate()?;
         Ok(v)
@@ -392,19 +328,6 @@ fn nonzero(id: &[u8; 16]) -> Result<(), CodecError> {
         return Err(CodecError::Identity);
     }
     Ok(())
-}
-
-fn text(out: &mut Vec<u8>, v: &str) {
-    out.extend_from_slice(&(v.len() as u32).to_be_bytes());
-    out.extend_from_slice(v.as_bytes());
-}
-
-fn read_text<'a>(c: &mut Reader<'a>) -> Result<&'a str, CodecError> {
-    let n = c.u32()? as usize;
-    if n == 0 || n > 255 {
-        return Err(CodecError::Profile);
-    }
-    std::str::from_utf8(c.take(n)?).map_err(|_| CodecError::Profile)
 }
 
 fn position(out: &mut Vec<u8>, v: Option<u64>) {

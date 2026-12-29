@@ -58,11 +58,6 @@ impl SharedReaders {
             Opcode::Subscribe => {
                 let subscribe = reader::decode_subscribe(packet, limits)
                     .map_err(|_| Failure::new(code::MALFORMED))?;
-                let subscribe = reader::Subscribe {
-                    subscription: subscribe.subscription,
-                    target: subscribe.target,
-                    start: subscribe.start,
-                };
                 self.subscribe(client.peer, packet.envelope, &subscribe, source)
             }
             Opcode::Ack => self.ack(client, packet),
@@ -73,14 +68,11 @@ impl SharedReaders {
 
     /// Serve only this partition's group source while this broker is its primary.
     fn check_source(&self, source: reader::Source, hint: AuthorityHint) -> Result<(), Failure> {
-        let reader::Source::Group {
+        let reader::Source {
             authority,
             partition,
             ..
-        } = source
-        else {
-            return Err(Failure::new(code::UNSUPPORTED));
-        };
+        } = source;
         if partition != self.config.partition
             || authority.group_id != hint.authority.group_id
             || authority.config_epoch != hint.authority.config_epoch

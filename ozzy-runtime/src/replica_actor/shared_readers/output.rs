@@ -4,7 +4,7 @@ use super::{
 };
 use ozzy_core::reader::ReadOutcome;
 use ozzy_proto::nack::code;
-use ozzy_proto::reader::{RecordHeader, RecordsEncoder, Source};
+use ozzy_proto::reader::{RecordHeader, RecordsEncoder};
 use ozzy_replication::driver::ValidationTicket;
 
 impl SharedReaders {
@@ -133,8 +133,9 @@ fn output(
     let Some(ticket) = visit.ticket else {
         return Err(Failure::new(code::NOT_ADMITTED));
     };
-    if let Source::Group { partition, .. } = delivery.source
-        && delivery.cursor.caught_up(partition, ticket, visit.journal)
+    if delivery
+        .cursor
+        .caught_up(delivery.source.partition, ticket, visit.journal)
     {
         assert!(delivery.schedule.begin_poll());
         return delivery
@@ -208,21 +209,21 @@ fn open_reply(
     let delivery = &mut slot.delivery;
     let (resolved, confirmed_end) = match slot.resolved {
         Some(resolved) => resolved,
-        None => match delivery.cursor.poll_open(
-            journal_partition(delivery.source)?,
-            ticket,
-            visit.journal,
-            cx,
-        ) {
-            Poll::Pending => return Ok(false),
-            Poll::Ready(result) => {
-                let cursor = result?;
-                let resolved = (cursor.next_offset().get(), cursor.committed_end().get());
-                slot.resolved = Some(resolved);
-                delivery.next = resolved.0;
-                resolved
+        None => {
+            match delivery
+                .cursor
+                .poll_open(delivery.source.partition, ticket, visit.journal, cx)
+            {
+                Poll::Pending => return Ok(false),
+                Poll::Ready(result) => {
+                    let cursor = result?;
+                    let resolved = (cursor.next_offset().get(), cursor.committed_end().get());
+                    slot.resolved = Some(resolved);
+                    delivery.next = resolved.0;
+                    resolved
+                }
             }
-        },
+        }
     };
     let header = ozzy_proto::reader::encode_subscribed(
         Envelope {
@@ -249,13 +250,4 @@ fn open_reply(
     ));
     slot.reply_due = false;
     Ok(true)
-}
-
-fn journal_partition(
-    source: ozzy_proto::reader::Source,
-) -> Result<ozzy_proto::PartitionIncarnation, Failure> {
-    match source {
-        ozzy_proto::reader::Source::Group { partition, .. } => Ok(partition),
-        ozzy_proto::reader::Source::Local { .. } => Err(Failure::new(code::UNSUPPORTED)),
-    }
 }

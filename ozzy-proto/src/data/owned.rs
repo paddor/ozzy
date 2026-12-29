@@ -68,15 +68,6 @@ impl OwnedRecords {
         self.count == 0
     }
 
-    /// Payload bytes charged after skipping an already received prefix.
-    pub fn payload_bytes_after(&self, skip: usize) -> usize {
-        let mut records = self.borrowed();
-        for _ in 0..skip.min(self.count) {
-            let _ = records.next();
-        }
-        records.payload.len()
-    }
-
     /// Retain the payload through one owner instead of one per record.
     /// `owner` must return the same bytes, such as a wrapper of its input.
     #[must_use]

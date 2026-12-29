@@ -348,7 +348,7 @@ fn append_request(actor: &Scheduled) -> Message {
 
 fn append_request_at(actor: &Scheduled, sequence: u8) -> Message {
     let mut metadata = Vec::with_capacity(1024);
-    let mut payload = Vec::with_capacity(1024);
+    let payload = b"opaque".as_slice();
     let header = append::encode_append(
         Envelope {
             request_id: Some(RequestId::from_bytes([sequence + 1; 16])),
@@ -368,11 +368,14 @@ fn append_request_at(actor: &Scheduled, sequence: u8) -> Message {
             records: &[append::Record {
                 encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: ozzy_proto::MessageId::from_bytes([45 + sequence; 16]),
-                parts: &[b"opaque"],
+                parts: &[payload],
             }],
         },
         &mut metadata,
-        &mut payload,
+        append::PreparedPayload {
+            encoding: append::PayloadEncoding::Raw,
+            encoded_bytes: payload.len(),
+        },
         limits(),
     )
     .unwrap();
@@ -380,7 +383,7 @@ fn append_request_at(actor: &Scheduled, sequence: u8) -> Message {
         link().binding.peer.as_bytes(),
         header,
         &metadata,
-        Bytes::from(payload),
+        Bytes::from_static(payload),
     )
 }
 

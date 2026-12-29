@@ -431,7 +431,7 @@ async fn publication_check() {
         .unwrap()
         .unwrap();
     let leader = route.leader.unwrap();
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: Authority {
             group_id: route.group,
             config_epoch: route.config_epoch,
@@ -680,9 +680,9 @@ pub(super) async fn subscriber(
     }
     let socket = runtime.context().socket(SocketType::Sub, options);
     socket
-        .subscribe(bytes::Bytes::copy_from_slice(
-            &reader::publication_topic(source).unwrap(),
-        ))
+        .subscribe(bytes::Bytes::copy_from_slice(&reader::publication_topic(
+            source,
+        )))
         .await
         .unwrap();
     socket.connect(endpoint).await.unwrap();
@@ -718,7 +718,7 @@ fn published(message: &Message, leader: NodeId, source: reader::Source) -> (u64,
     assert_eq!(message.len(), 4);
     assert_eq!(
         message.part_bytes(0).unwrap().as_ref(),
-        reader::publication_topic(source).unwrap().as_slice(),
+        reader::publication_topic(source).as_slice(),
     );
     let frames: [bytes::Bytes; 3] =
         std::array::from_fn(|part| message.part_bytes(part + 1).unwrap());
@@ -726,10 +726,11 @@ fn published(message: &Message, leader: NodeId, source: reader::Source) -> (u64,
         ozzy_proto::decode_packet(&frames.each_ref().map(AsRef::as_ref), limits().envelope)
             .unwrap();
     assert_eq!(packet.envelope.sender, leader);
-    let publication = reader::decode_publication(packet, limits()).unwrap();
+    let publication = reader::decode_publication(packet, &frames[1], &frames[2], limits()).unwrap();
     assert_eq!(publication.header.source, source);
     let ids = publication
         .records
+        .as_records()
         .iter()
         .map(|record| {
             assert!(record.parts.eq([b"live".as_slice()]));

@@ -209,20 +209,6 @@ pub(crate) fn read_payload_encoding(
     Ok((encoding, decoded_bytes))
 }
 
-pub(crate) fn decode_payload_encoding<'a>(
-    cursor: &mut Reader<'a>,
-    encoded: &'a [u8],
-    scratch: &'a mut Vec<u8>,
-    limits: DataLimits,
-) -> Result<(PayloadEncoding, &'a [u8]), CodecError> {
-    let (encoding, decoded_bytes) = read_payload_encoding(cursor, encoded.len(), limits)?;
-    if encoding == PayloadEncoding::Raw {
-        return Ok((encoding, encoded));
-    }
-    encoding.decode_into(encoded, decoded_bytes, scratch)?;
-    Ok((encoding, scratch))
-}
-
 /// Retain the raw frame or decompress its payload into a fresh allocation.
 pub(crate) fn decode_owned_payload(
     cursor: &mut Reader<'_>,

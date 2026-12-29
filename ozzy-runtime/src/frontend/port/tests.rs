@@ -441,7 +441,7 @@ async fn route_publication_is_bounded_to_its_partition_owner_shard() {
 
 fn publication(route: &RouteState, local: NodeId) -> Message {
     use ozzy_proto::{Envelope, MessageId, data::DataLimits, reader};
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: ozzy_proto::data::Authority {
             group_id: route.group,
             config_epoch: route.config_epoch,
@@ -474,7 +474,7 @@ fn publication(route: &RouteState, local: NodeId) -> Message {
         .unwrap();
     let header = output.finish().unwrap();
     crate::native_frames::message(
-        &reader::publication_topic(source).unwrap(),
+        &reader::publication_topic(source),
         header,
         &metadata,
         bytes::Bytes::from(payload),

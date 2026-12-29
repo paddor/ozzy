@@ -171,14 +171,11 @@ impl Cursor {
         cx: &mut Context<'_>,
     ) -> Poll<Result<PartitionReadCursor, Failure>> {
         validate_source(source, ticket.scope())?;
-        let Source::Group {
+        let Source {
             partition,
             owner_epoch,
             ..
-        } = source
-        else {
-            return Poll::Ready(Err(Failure::new(code::UNSUPPORTED)));
-        };
+        } = source;
         let cursor = std::task::ready!(self.poll_open(partition, ticket, journal, cx))?;
         if cursor.scope() != ticket.scope()
             || cursor.generation() != ticket.generation()
@@ -191,9 +188,7 @@ impl Cursor {
 }
 
 fn validate_source(source: Source, scope: Scope) -> Result<(), Failure> {
-    let Source::Group { authority, .. } = source else {
-        return Err(Failure::new(code::UNSUPPORTED));
-    };
+    let Source { authority, .. } = source;
     if authority.group_id != scope.group_id
         || authority.config_epoch != scope.configuration_epoch
         || authority.view != scope.view

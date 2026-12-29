@@ -138,33 +138,15 @@ pub(super) fn records_size(
     first: u64,
     limits: DataLimits,
 ) -> Result<(usize, usize), CodecError> {
-    record_sizes(
-        records
-            .iter()
-            .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
-        first,
-        limits,
-    )
-}
-
-pub(super) fn record_sizes<'a, I, P>(
-    records: I,
-    first: u64,
-    limits: DataLimits,
-) -> Result<(usize, usize), CodecError>
-where
-    I: ExactSizeIterator<Item = (MessageId, Encoding, P)>,
-    P: Iterator<Item = &'a [u8]>,
-{
     record_count(records.len(), first, limits)?;
     let mut metadata = 4_usize;
     let mut payload = 0_usize;
     let mut parts = 0_usize;
-    for (_, encoding, record) in records {
+    for record in records {
+        let encoding = record.encoding;
         metadata = add(metadata, encoding.head_bytes())?;
-        let mut record_parts = 0_usize;
         let mut record_bytes = 0_usize;
-        for part in record {
+        for part in record.parts {
             if encoding
                 .frame_offset(part, limits.max_parts, limits.max_record_bytes)
                 .is_none()
@@ -172,7 +154,6 @@ where
                 return Err(CodecError::Length);
             }
             parts = add(parts, 1)?;
-            record_parts = add(record_parts, 1)?;
             count(parts)?;
             if parts > limits.max_parts {
                 return Err(CodecError::Limit);
@@ -185,44 +166,32 @@ where
                 return Err(CodecError::Limit);
             }
         }
-        if !encoding.validate(record_parts, limits.max_parts, limits.max_record_bytes) {
+        if !encoding.validate(
+            record.parts.len(),
+            limits.max_parts,
+            limits.max_record_bytes,
+        ) {
             return Err(CodecError::Parts);
         }
     }
     Ok((metadata, payload))
 }
 
-/// Caller validated sizes and reserved both complete output frames.
+/// Caller validated sizes and reserved both complete output frames. Without
+/// `payload`, only the descriptors are written.
 pub(super) fn encode_records(
     records: &[Record<'_>],
     metadata: &mut Vec<u8>,
     payload: Option<&mut Vec<u8>>,
 ) {
-    write_record_frames(
+    metadata.extend_from_slice(&(records.len() as u32).to_be_bytes());
+    write_record_entries(
         records
             .iter()
             .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
         metadata,
         payload,
     );
-}
-
-/// Same descriptor writer for borrowed slices and owned-runtime iterators.
-pub(super) fn write_records<'a, I, P>(records: I, metadata: &mut Vec<u8>, payload: &mut Vec<u8>)
-where
-    I: ExactSizeIterator<Item = (MessageId, Encoding, P)>,
-    P: Iterator<Item = &'a [u8]>,
-{
-    write_record_frames(records, metadata, Some(payload));
-}
-
-fn write_record_frames<'a, I, P>(records: I, metadata: &mut Vec<u8>, payload: Option<&mut Vec<u8>>)
-where
-    I: ExactSizeIterator<Item = (MessageId, Encoding, P)>,
-    P: Iterator<Item = &'a [u8]>,
-{
-    metadata.extend_from_slice(&(records.len() as u32).to_be_bytes());
-    write_record_entries(records, metadata, payload);
 }
 
 /// Append validated entries without a new collection count.

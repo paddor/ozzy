@@ -1,9 +1,6 @@
 use std::fmt;
-use std::sync::Arc;
 
 use uuid::Uuid;
-
-const MAX_NAME_LEN: usize = 255;
 
 /// A UUIDv7 from this thread's counter context. `Uuid::now_v7` shares one
 /// process-wide `Mutex<ContextV7>`, which producer threads contend on. IDs
@@ -191,108 +188,9 @@ impl ProducerSequence {
     }
 }
 
-/// A logical stream and topic selector.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Topic {
-    inner: Arc<TopicInner>,
-}
-
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct TopicInner {
-    stream: String,
-    name: String,
-}
-
-impl Topic {
-    /// Construct and validate a topic selector.
-    pub fn new(stream: impl Into<String>, name: impl Into<String>) -> Result<Self, NameError> {
-        let stream = stream.into();
-        let name = name.into();
-        validate_name("stream", &stream)?;
-        validate_name("topic", &name)?;
-        Ok(Self {
-            inner: Arc::new(TopicInner { stream, name }),
-        })
-    }
-
-    /// Return the stream name.
-    pub fn stream(&self) -> &str {
-        &self.inner.stream
-    }
-
-    /// Return the topic name.
-    pub fn name(&self) -> &str {
-        &self.inner.name
-    }
-}
-
-impl fmt::Debug for Topic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Topic")
-            .field("stream", &self.inner.stream)
-            .field("name", &self.inner.name)
-            .finish()
-    }
-}
-
-fn validate_name(field: &'static str, value: &str) -> Result<(), NameError> {
-    if value.is_empty() {
-        return Err(NameError::Empty(field));
-    }
-    if value.len() > MAX_NAME_LEN {
-        return Err(NameError::TooLong {
-            field,
-            len: value.len(),
-            max: MAX_NAME_LEN,
-        });
-    }
-    Ok(())
-}
-
-/// Invalid stream or topic name.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NameError {
-    /// The name is empty.
-    #[error("{0} name must not be empty")]
-    Empty(&'static str),
-    /// The UTF-8 representation exceeds the protocol limit.
-    #[error("{field} name is {len} bytes; maximum is {max}")]
-    TooLong {
-        /// Name field.
-        field: &'static str,
-        /// Actual length.
-        len: usize,
-        /// Maximum length.
-        max: usize,
-    },
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn validates_names() {
-        assert!(matches!(
-            Topic::new("", "events"),
-            Err(NameError::Empty("stream"))
-        ));
-        assert!(matches!(
-            Topic::new("events", "x".repeat(MAX_NAME_LEN + 1)),
-            Err(NameError::TooLong { field: "topic", .. })
-        ));
-    }
-
-    #[test]
-    fn topic_is_one_shared_pointer() {
-        assert_eq!(std::mem::size_of::<Topic>(), std::mem::size_of::<usize>());
-        let topic = Topic::new("orders", "created").unwrap();
-        let clone = topic.clone();
-        assert_eq!(clone.stream(), "orders");
-        assert_eq!(clone.name(), "created");
-        assert!(Arc::ptr_eq(&topic.inner, &clone.inner));
-    }
 
     #[test]
     fn ids_are_v7_ordered_per_thread_and_distinct_across_threads() {

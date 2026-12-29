@@ -32,7 +32,7 @@ async fn publication_gap() {
             .unwrap();
         harness.drive(pending.confirmed(), true).await.unwrap();
     }
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: Authority {
             group_id: harness.groups[0],
             ..authority.authority
@@ -444,7 +444,7 @@ async fn received_frames() {
             .unwrap();
         harness.drive(pending.confirmed(), true).await.unwrap();
     }
-    let source = reader::Source::Group {
+    let source = reader::Source {
         authority: Authority {
             group_id: harness.groups[0],
             ..authority.authority

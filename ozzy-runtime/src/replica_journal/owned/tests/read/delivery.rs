@@ -34,9 +34,14 @@ fn encode(
                 id: SubscriptionId::from_bytes([4; 16]),
                 generation: 1,
             },
-            source: Source::Local {
-                producer: ProducerId::from_bytes([12; 16]),
-                partition: ozzy_proto::PartitionId::ZERO,
+            source: Source {
+                authority: ozzy_proto::data::Authority {
+                    group_id: ozzy_proto::GroupId::from_bytes([4; 16]),
+                    config_epoch: 1,
+                    view: 1,
+                },
+                partition: ozzy_proto::PartitionIncarnation::from_bytes([5; 16]),
+                owner_epoch: 1,
             },
             first_offset: 0,
         },
@@ -59,8 +64,7 @@ fn encode(
         ozzy_proto::decode_packet(&[&header, &metadata, &shared], wire_limits(8192).envelope)
             .unwrap();
     let read =
-        ozzy_proto::reader::decode_owned_records(packet, &metadata, &shared, wire_limits(8192))
-            .unwrap();
+        ozzy_proto::reader::decode_records(packet, &metadata, &shared, wire_limits(8192)).unwrap();
     assert_eq!(read.records.len(), 2);
     for record in read.records.as_records().iter() {
         assert_eq!(record.parts.collect::<Vec<_>>(), [&[7; 2048][..]]);

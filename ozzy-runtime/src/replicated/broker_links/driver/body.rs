@@ -203,7 +203,7 @@ pub(super) fn decode_subscription(
 ) -> Result<Reply, BrokerLinkError> {
     let selected = reader::decode_subscribed(packet, limits)?;
     if selected.subscription != subscribe.subscription
-        || Some(selected.source) != subscribe.target.group_source()
+        || selected.source != subscribe.source
         || matches!(subscribe.start, reader::Start::Offset(offset) if offset != selected.resolved_offset)
         || selected.confirmed_end < selected.resolved_offset
     {

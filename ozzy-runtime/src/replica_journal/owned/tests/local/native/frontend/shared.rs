@@ -134,11 +134,8 @@ impl Harness {
                         .group_id
                 }
                 Opcode::Subscribe | Opcode::Ack | Opcode::Unsubscribe => {
-                    let ozzy_proto::reader::Source::Group { authority, .. } =
-                        ozzy_proto::reader::route(decoded, self.wire.envelope).unwrap()
-                    else {
-                        panic!("shared reader requires group source")
-                    };
+                    let ozzy_proto::reader::Source { authority, .. } =
+                        ozzy_proto::reader::route(decoded, self.wire.envelope).unwrap();
                     authority.group_id
                 }
                 opcode => panic!("unexpected actor command {opcode:?}"),
@@ -427,9 +424,7 @@ impl Harness {
                 ));
             }
             if decoded.envelope.opcode == Opcode::Append {
-                let mut scratch = Vec::new();
-                let append =
-                    append::decode_append_with_scratch(decoded, self.wire, &mut scratch).unwrap();
+                let append = append::validate_append(decoded, self.wire).unwrap();
                 self.compressed_appends +=
                     usize::from(append.payload_encoding == append::PayloadEncoding::Lz4);
                 self.appends.push((

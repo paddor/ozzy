@@ -28,7 +28,7 @@ fn shared_descriptor_spans_match_record_encoding_and_reject_without_progress() {
     let body = Bytes::from(payload);
     let header = RecordHeader {
         subscription: subscription(),
-        source: local(),
+        source: source(),
         first_offset: 10,
     };
     let envelope = envelope(Opcode::Records, false);
@@ -110,7 +110,7 @@ fn publication_forwards_one_exact_prepared_lz4_group() {
     let end = backing.len();
     backing.extend_from_slice(&[0xbb; 13]);
     let backing = Bytes::from(backing);
-    let source = sources()[1];
+    let source = source();
     let e = Envelope {
         opcode: Opcode::RecordsPub,
         request_id: None,
@@ -149,12 +149,9 @@ fn publication_forwards_one_exact_prepared_lz4_group() {
     assert_eq!(payload.as_ptr(), backing[start..].as_ptr());
     assert_eq!(payload.as_ref(), encoded);
     assert_eq!(fallback.len(), 0);
-    let packet = decode_packet(&[&header, &metadata, &payload], limits.envelope).unwrap();
-    assert!(reader::decode_publication(packet, limits).is_err());
     let metadata = Bytes::from(metadata);
     let packet = decode_packet(&[&header, &metadata, &payload], limits.envelope).unwrap();
-    let publication =
-        reader::decode_owned_publication(packet, &metadata, &payload, limits).unwrap();
+    let publication = reader::decode_publication(packet, &metadata, &payload, limits).unwrap();
     assert_eq!(
         publication.payload_encoding,
         ozzy_proto::append::PayloadEncoding::Lz4
@@ -205,66 +202,65 @@ fn shared_payload_preserves_wire_bytes_and_mixed_backings_fall_back_to_copying()
         })
         .collect();
     let limits = DataLimits::default();
-    for source in sources() {
-        for mixed in [false, true] {
-            let envelope = Envelope {
-                request_id: None,
-                ..envelope(Opcode::Records, false)
+    let source = source();
+    for mixed in [false, true] {
+        let envelope = Envelope {
+            request_id: None,
+            ..envelope(Opcode::Records, false)
+        };
+        let header = RecordHeader {
+            subscription: subscription(),
+            source,
+            first_offset: 11,
+        };
+        let (expected_header, expected_metadata, expected_payload) =
+            reader_frames(envelope, header, &records);
+        let mut metadata = Vec::with_capacity(4096);
+        let mut payload = Vec::with_capacity(4096);
+        let mut output =
+            RecordsEncoder::new(envelope, header, &mut metadata, &mut payload, limits).unwrap();
+        output.allow_shared_payload();
+        for (index, record) in records.iter().enumerate() {
+            let backing = if mixed && index == 3 {
+                Bytes::copy_from_slice(&body)
+            } else {
+                body.clone()
             };
-            let header = RecordHeader {
-                subscription: subscription(),
-                source,
-                first_offset: 11,
-            };
-            let (expected_header, expected_metadata, expected_payload) =
-                reader_frames(envelope, header, &records);
-            let mut metadata = Vec::with_capacity(4096);
-            let mut payload = Vec::with_capacity(4096);
-            let mut output =
-                RecordsEncoder::new(envelope, header, &mut metadata, &mut payload, limits).unwrap();
-            output.allow_shared_payload();
-            for (index, record) in records.iter().enumerate() {
-                let backing = if mixed && index == 3 {
-                    Bytes::copy_from_slice(&body)
-                } else {
-                    body.clone()
-                };
-                let shared = output
-                    .push_shared(
+            let shared = output
+                .push_shared(
+                    record.message_id,
+                    record.encoding,
+                    &backing,
+                    ranges[index].clone().into_iter(),
+                )
+                .unwrap();
+            assert_eq!(shared, !(mixed && index == 3));
+            if !shared {
+                output
+                    .extend(std::iter::once((
                         record.message_id,
                         record.encoding,
-                        &backing,
-                        ranges[index].clone().into_iter(),
-                    )
+                        record.parts.iter().copied(),
+                    )))
                     .unwrap();
-                assert_eq!(shared, !(mixed && index == 3));
-                if !shared {
-                    output
-                        .extend(std::iter::once((
-                            record.message_id,
-                            record.encoding,
-                            record.parts.iter().copied(),
-                        )))
-                        .unwrap();
-                }
             }
-            assert_eq!(output.payload_bytes(), body.len());
-            assert_eq!(
-                output.remaining().max_records,
-                limits.max_records - records.len()
-            );
-            let (actual_header, shared) = output.finish_with_payload().unwrap();
-            assert_eq!(actual_header, expected_header);
-            assert_eq!(metadata, expected_metadata);
-            if mixed {
-                assert!(shared.is_none());
-                assert_eq!(payload, expected_payload);
-            } else {
-                let shared = shared.unwrap();
-                assert_eq!(payload.len(), 0);
-                assert_eq!(shared.as_ptr(), body.as_ptr());
-                assert_eq!(shared.as_ref(), expected_payload);
-            }
+        }
+        assert_eq!(output.payload_bytes(), body.len());
+        assert_eq!(
+            output.remaining().max_records,
+            limits.max_records - records.len()
+        );
+        let (actual_header, shared) = output.finish_with_payload().unwrap();
+        assert_eq!(actual_header, expected_header);
+        assert_eq!(metadata, expected_metadata);
+        if mixed {
+            assert!(shared.is_none());
+            assert_eq!(payload, expected_payload);
+        } else {
+            let shared = shared.unwrap();
+            assert_eq!(payload.len(), 0);
+            assert_eq!(shared.as_ptr(), body.as_ptr());
+            assert_eq!(shared.as_ref(), expected_payload);
         }
     }
 }
@@ -313,7 +309,7 @@ fn shared_payload_rejection_preserves_credit_and_prefix() {
         },
         RecordHeader {
             subscription: subscription(),
-            source: local(),
+            source: source(),
             first_offset: 0,
         },
         &mut metadata,

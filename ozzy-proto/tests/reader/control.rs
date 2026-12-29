@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn reader_routing_preserves_shared_partition_source_without_decoding_records() {
-    let source = sources()[1];
+    let source = source();
     let limits = DataLimits::default();
     let mut metadata = Vec::with_capacity(1024);
     let mut payload = Vec::with_capacity(1024);
@@ -53,7 +53,7 @@ fn reader_routing_preserves_shared_partition_source_without_decoding_records() {
         ..packet
     };
     assert_eq!(reader::route(prefix_only, limits.envelope).unwrap(), source);
-    assert!(reader::decode_records(prefix_only, limits).is_err());
+    assert!(decode(prefix_only, limits).is_err());
     let mut invalid = metadata.clone();
     invalid[32] = 0;
     assert!(
@@ -79,17 +79,13 @@ fn packet(e: Envelope, metadata: &[u8]) -> Packet<'_> {
 #[test]
 fn subscribe_fixed_bytes_and_all_truncations() {
     let limits = DataLimits::default().envelope;
-    let topic = Topic::new("s", "t").unwrap();
     let e = envelope(Opcode::Subscribe, false);
     let mut bytes = Vec::with_capacity(1024);
     let header = reader::encode_subscribe(
         e,
         &Subscribe {
             subscription: subscription(),
-            target: reader::Target::Local {
-                topic: topic.clone(),
-                partition: PartitionId::ZERO,
-            },
+            source: source(),
             start: ozzy_proto::reader::Start::Offset(9),
         },
         &mut bytes,
@@ -98,8 +94,13 @@ fn subscribe_fixed_bytes_and_all_truncations() {
     .unwrap();
     let mut golden = vec![4; 16];
     golden.extend_from_slice(&5_u128.to_be_bytes());
-    golden.push(0);
-    golden.extend_from_slice(b"\0\0\0\x01s\0\0\0\x01t\0\0\0\0\x02\0\0\0\0\0\0\0\x09");
+    golden.push(1);
+    golden.extend_from_slice(&[8; 16]);
+    golden.extend_from_slice(&9_u64.to_be_bytes());
+    golden.extend_from_slice(&10_u64.to_be_bytes());
+    golden.extend_from_slice(&[11; 16]);
+    golden.extend_from_slice(&12_u64.to_be_bytes());
+    golden.extend_from_slice(b"\x02\0\0\0\0\0\0\0\x09");
     assert_eq!(bytes, golden);
     assert_eq!(header[4], 1);
     let decoded = reader::decode_subscribe(
@@ -108,23 +109,17 @@ fn subscribe_fixed_bytes_and_all_truncations() {
     )
     .unwrap();
     assert_eq!(decoded.subscription, subscription());
-    assert_eq!(
-        decoded.target,
-        reader::Target::Local {
-            topic,
-            partition: PartitionId::ZERO
-        }
-    );
+    assert_eq!(decoded.source, source());
     assert_eq!(decoded.start, ozzy_proto::reader::Start::Offset(9));
     for n in 0..bytes.len() {
         assert!(reader::decode_subscribe(packet(e, &bytes[..n]), limits).is_err());
     }
     bytes.push(0);
     assert!(reader::decode_subscribe(packet(e, &bytes), limits).is_err());
-    bytes.truncate(55);
-    bytes[33..37].copy_from_slice(&u32::MAX.to_be_bytes());
+    // Only one kind of source exists.
+    golden[32] = 0;
     assert_eq!(
-        reader::decode_subscribe(packet(e, &bytes), limits),
+        reader::decode_subscribe(packet(e, &golden), limits),
         Err(CodecError::Profile)
     );
 }
@@ -132,22 +127,10 @@ fn subscribe_fixed_bytes_and_all_truncations() {
 #[test]
 fn group_subscription_credit_and_cancellation_are_fenced_and_exact() {
     let limits = DataLimits::default().envelope;
-    let source = sources()[1];
-    let Source::Group {
-        authority,
-        partition,
-        owner_epoch,
-    } = source
-    else {
-        unreachable!()
-    };
+    let source = source();
     let request = Subscribe {
         subscription: subscription(),
-        target: reader::Target::Group {
-            authority,
-            partition,
-            owner_epoch,
-        },
+        source,
         start: ozzy_proto::reader::Start::Offset(42),
     };
     let mut bytes = Vec::with_capacity(1024);
@@ -155,7 +138,7 @@ fn group_subscription_credit_and_cancellation_are_fenced_and_exact() {
     reader::encode_subscribe(e, &request, &mut bytes, limits).unwrap();
     assert_eq!(bytes.len(), 98);
     let decoded = reader::decode_subscribe(packet(e, &bytes), limits).unwrap();
-    assert_eq!(decoded.target, request.target);
+    assert_eq!(decoded.source, source);
     assert_eq!(decoded.start, ozzy_proto::reader::Start::Offset(42));
     for n in 0..bytes.len() {
         assert!(reader::decode_subscribe(packet(e, &bytes[..n]), limits).is_err());
@@ -191,64 +174,63 @@ fn group_subscription_credit_and_cancellation_are_fenced_and_exact() {
 }
 
 #[test]
-fn both_sources_and_independent_receipt_processing_positions_roundtrip() {
+fn independent_receipt_and_processing_positions_roundtrip() {
     let limits = DataLimits::default().envelope;
-    for source in sources() {
-        let mut bytes = Vec::with_capacity(1024);
-        let e = envelope(Opcode::Subscribed, true);
-        let v = Subscribed {
-            resolved_offset: 3,
-            confirmed_end: 9,
-            subscription: subscription(),
-            source,
-        };
-        reader::encode_subscribed(e, v, &mut bytes, limits).unwrap();
-        assert_eq!(
-            reader::decode_subscribed(packet(e, &bytes), limits).unwrap(),
-            v
-        );
-        for n in 0..bytes.len() {
-            assert!(reader::decode_subscribed(packet(e, &bytes[..n]), limits).is_err());
-        }
-        for (received, processed) in [
-            (None, None),
-            (Some(0), None),
-            (Some(9), Some(7)),
-            (Some(u64::MAX), Some(u64::MAX)),
-        ] {
-            let v = Ack {
-                subscription: subscription(),
-                source,
-                received,
-                processed,
-            };
-            for e in [
-                envelope(Opcode::Ack, true),
-                Envelope {
-                    request_id: None,
-                    ..envelope(Opcode::Ack, false)
-                },
-            ] {
-                reader::encode_ack(e, v, &mut bytes, limits).unwrap();
-                assert_eq!(reader::decode_ack(packet(e, &bytes), limits).unwrap(), v);
-                for n in 0..bytes.len() {
-                    assert!(reader::decode_ack(packet(e, &bytes[..n]), limits).is_err());
-                }
-            }
-        }
+    let source = source();
+    let mut bytes = Vec::with_capacity(1024);
+    let e = envelope(Opcode::Subscribed, true);
+    let v = Subscribed {
+        resolved_offset: 3,
+        confirmed_end: 9,
+        subscription: subscription(),
+        source,
+    };
+    reader::encode_subscribed(e, v, &mut bytes, limits).unwrap();
+    assert_eq!(
+        reader::decode_subscribed(packet(e, &bytes), limits).unwrap(),
+        v
+    );
+    for n in 0..bytes.len() {
+        assert!(reader::decode_subscribed(packet(e, &bytes[..n]), limits).is_err());
+    }
+    for (received, processed) in [
+        (None, None),
+        (Some(0), None),
+        (Some(9), Some(7)),
+        (Some(u64::MAX), Some(u64::MAX)),
+    ] {
         let v = Ack {
             subscription: subscription(),
             source,
-            received: None,
-            processed: Some(0),
+            received,
+            processed,
         };
-        let old = bytes.clone();
-        assert_eq!(
-            reader::encode_ack(envelope(Opcode::Ack, true), v, &mut bytes, limits),
-            Err(CodecError::Position)
-        );
-        assert_eq!(bytes, old);
+        for e in [
+            envelope(Opcode::Ack, true),
+            Envelope {
+                request_id: None,
+                ..envelope(Opcode::Ack, false)
+            },
+        ] {
+            reader::encode_ack(e, v, &mut bytes, limits).unwrap();
+            assert_eq!(reader::decode_ack(packet(e, &bytes), limits).unwrap(), v);
+            for n in 0..bytes.len() {
+                assert!(reader::decode_ack(packet(e, &bytes[..n]), limits).is_err());
+            }
+        }
     }
+    let v = Ack {
+        subscription: subscription(),
+        source,
+        received: None,
+        processed: Some(0),
+    };
+    let old = bytes.clone();
+    assert_eq!(
+        reader::encode_ack(envelope(Opcode::Ack, true), v, &mut bytes, limits),
+        Err(CodecError::Position)
+    );
+    assert_eq!(bytes, old);
 }
 
 #[test]

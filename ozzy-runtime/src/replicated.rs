@@ -33,7 +33,7 @@ pub use ozzy_proto::append::{
 };
 pub use ozzy_proto::nack::AuthorityHint;
 use ozzy_proto::nack::RetryClass;
-pub use ozzy_proto::reader::{Source, Target};
+pub use ozzy_proto::reader::Source;
 use ozzy_proto::{NodeId, ProducerId};
 pub use ozzy_replication::Configuration;
 pub use retry::RetryPolicy;

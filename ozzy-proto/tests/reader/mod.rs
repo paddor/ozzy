@@ -17,8 +17,8 @@ use ozzy_proto::reader::{
     Subscription,
 };
 use ozzy_proto::{
-    Envelope, Frames, GroupId, LinkSessionId, MessageId, NodeId, Opcode, Packet, PartitionId,
-    PartitionIncarnation, ProducerId, RequestId, SubscriptionId, Topic, decode_packet,
+    Envelope, Frames, GroupId, LinkSessionId, MessageId, NodeId, Opcode, Packet,
+    PartitionIncarnation, RequestId, SubscriptionId, decode_packet,
 };
 
 fn envelope(opcode: Opcode, response: bool) -> Envelope {
@@ -36,25 +36,31 @@ fn subscription() -> Subscription {
         generation: 5,
     }
 }
-fn local() -> Source {
-    Source::Local {
-        producer: ProducerId::from_bytes([6; 16]),
-        partition: PartitionId::new(7),
+fn source() -> Source {
+    Source {
+        authority: ozzy_proto::data::Authority {
+            group_id: GroupId::from_bytes([8; 16]),
+            config_epoch: 9,
+            view: 10,
+        },
+        partition: PartitionIncarnation::from_bytes([11; 16]),
+        owner_epoch: 12,
     }
 }
-fn sources() -> [Source; 2] {
-    [
-        local(),
-        Source::Group {
-            authority: ozzy_proto::data::Authority {
-                group_id: GroupId::from_bytes([8; 16]),
-                config_epoch: 9,
-                view: 10,
-            },
-            partition: PartitionIncarnation::from_bytes([11; 16]),
-            owner_epoch: 12,
-        },
-    ]
+
+/// Decode `RECORDS` as a reader does, retaining both frames.
+fn decode(
+    packet: Packet<'_>,
+    limits: DataLimits,
+) -> Result<reader::Delivery<RecordHeader>, CodecError> {
+    let metadata = Bytes::copy_from_slice(packet.metadata);
+    let payload = Bytes::copy_from_slice(packet.payload);
+    let packet = Packet {
+        metadata: &metadata,
+        payload: &payload,
+        ..packet
+    };
+    reader::decode_records(packet, &metadata, &payload, limits)
 }
 
 fn packed_records(records: &[Record<'_>]) -> (Vec<u8>, Vec<u8>) {
@@ -67,7 +73,7 @@ fn packed_records(records: &[Record<'_>]) -> (Vec<u8>, Vec<u8>) {
         },
         RecordHeader {
             subscription: subscription(),
-            source: local(),
+            source: source(),
             first_offset: 0,
         },
         records,

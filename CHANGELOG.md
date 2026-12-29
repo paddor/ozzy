@@ -35,6 +35,12 @@
 - The `lz4-storage` feature is gone, and so are `BodyEncoding` and the segment
   codecs behind it. No broker ever wrote them: producers compress their batches,
   and the journal stores those as they come.
+- `ozzy_proto::reader::Source` is a struct, the partition log a reader reads.
+  `Subscribe` holds one in place of a `Target`. `Topic`, `Appended`, and the
+  opcodes without a message are gone.
+- `ozzy_proto::append::encode_append` writes only the metadata of an APPEND and
+  takes the encoding of its payload. `validate_append` replaces the other
+  decoders.
 
 ### Added
 

@@ -34,7 +34,7 @@ fn incremental_part_budget_survives_failed_chunk_without_extra_record_pass() {
     };
     let header = RecordHeader {
         subscription: subscription(),
-        source: local(),
+        source: source(),
         first_offset: 0,
     };
     let mut metadata = Vec::with_capacity(4096);
@@ -95,7 +95,7 @@ fn late_reader_chunk_errors_preserve_bytes_capacity_and_credit() {
     };
     let header = RecordHeader {
         subscription: subscription(),
-        source: local(),
+        source: source(),
         first_offset: 7,
     };
     let kept = Record {
@@ -219,48 +219,100 @@ fn incremental_records_match_single_encoding_and_failed_chunks_preserve_output()
             parts: &[b"", b"\0\xff"],
         },
     ];
-    for source in sources() {
+    let e = Envelope {
+        request_id: None,
+        ..envelope(Opcode::Records, false)
+    };
+    let header = RecordHeader {
+        subscription: subscription(),
+        source: source(),
+        first_offset: 40,
+    };
+    let mut metadata = Vec::with_capacity(4096);
+    let mut payload = Vec::with_capacity(4096);
+    let mut output =
+        reader::RecordsEncoder::new(e, header, &mut metadata, &mut payload, limits).unwrap();
+    output
+        .extend(
+            records[..1]
+                .iter()
+                .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
+        )
+        .unwrap();
+    assert_eq!(output.len(), 1);
+    assert!(
+        output
+            .extend(
+                records
+                    .iter()
+                    .map(|r| (r.message_id, r.encoding, r.parts.iter().copied()))
+            )
+            .is_err()
+    );
+    assert_eq!(output.len(), 1);
+    output
+        .extend(
+            records[1..]
+                .iter()
+                .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
+        )
+        .unwrap();
+    let encoded = output.finish().unwrap();
+    let mut expected_metadata = Vec::with_capacity(4096);
+    let mut expected_payload = Vec::with_capacity(4096);
+    let expected = reader::encode_records(
+        e,
+        header,
+        &records,
+        Frames {
+            metadata: &mut expected_metadata,
+            payload: &mut expected_payload,
+        },
+        limits,
+    )
+    .unwrap();
+    assert_eq!(
+        (encoded, metadata, payload),
+        (expected, expected_metadata, expected_payload)
+    );
+}
+
+#[test]
+fn raw_single_reader_records_match_generic_encoding() {
+    for size in [0, 1, 16, 255, 256, 4096] {
+        let bytes = vec![0x7e; size];
+        let records = [
+            Record {
+                encoding: ozzy_proto::data::Encoding::Raw,
+                message_id: MessageId::from_bytes([1; 16]),
+                parts: &[b"prefix"],
+            },
+            Record {
+                encoding: ozzy_proto::data::Encoding::Raw,
+                message_id: MessageId::from_bytes([2; 16]),
+                parts: &[&bytes],
+            },
+        ];
         let e = Envelope {
             request_id: None,
             ..envelope(Opcode::Records, false)
         };
         let header = RecordHeader {
             subscription: subscription(),
-            source,
-            first_offset: 40,
+            source: source(),
+            first_offset: 7,
         };
-        let mut metadata = Vec::with_capacity(4096);
-        let mut payload = Vec::with_capacity(4096);
+        let limits = DataLimits::default();
+        let mut metadata = Vec::with_capacity(8192);
+        let mut payload = Vec::with_capacity(8192);
         let mut output =
             reader::RecordsEncoder::new(e, header, &mut metadata, &mut payload, limits).unwrap();
-        output
-            .extend(
-                records[..1]
-                    .iter()
-                    .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
-            )
-            .unwrap();
-        assert_eq!(output.len(), 1);
-        assert!(
-            output
-                .extend(
-                    records
-                        .iter()
-                        .map(|r| (r.message_id, r.encoding, r.parts.iter().copied()))
-                )
-                .is_err()
-        );
-        assert_eq!(output.len(), 1);
-        output
-            .extend(
-                records[1..]
-                    .iter()
-                    .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
-            )
-            .unwrap();
+        for record in records {
+            output.push_raw(record.message_id, record.parts[0]).unwrap();
+        }
         let encoded = output.finish().unwrap();
-        let mut expected_metadata = Vec::with_capacity(4096);
-        let mut expected_payload = Vec::with_capacity(4096);
+        let mut expected_metadata = Vec::with_capacity(8192);
+        let mut expected_payload = Vec::with_capacity(8192);
         let expected = reader::encode_records(
             e,
             header,
@@ -272,66 +324,9 @@ fn incremental_records_match_single_encoding_and_failed_chunks_preserve_output()
             limits,
         )
         .unwrap();
-        assert_eq!(
-            (encoded, metadata, payload),
-            (expected, expected_metadata, expected_payload)
-        );
-    }
-}
-
-#[test]
-fn raw_single_reader_records_match_generic_encoding() {
-    for source in sources() {
-        for size in [0, 1, 16, 255, 256, 4096] {
-            let bytes = vec![0x7e; size];
-            let records = [
-                Record {
-                    encoding: ozzy_proto::data::Encoding::Raw,
-                    message_id: MessageId::from_bytes([1; 16]),
-                    parts: &[b"prefix"],
-                },
-                Record {
-                    encoding: ozzy_proto::data::Encoding::Raw,
-                    message_id: MessageId::from_bytes([2; 16]),
-                    parts: &[&bytes],
-                },
-            ];
-            let e = Envelope {
-                request_id: None,
-                ..envelope(Opcode::Records, false)
-            };
-            let header = RecordHeader {
-                subscription: subscription(),
-                source,
-                first_offset: 7,
-            };
-            let limits = DataLimits::default();
-            let mut metadata = Vec::with_capacity(8192);
-            let mut payload = Vec::with_capacity(8192);
-            let mut output =
-                reader::RecordsEncoder::new(e, header, &mut metadata, &mut payload, limits)
-                    .unwrap();
-            for record in records {
-                output.push_raw(record.message_id, record.parts[0]).unwrap();
-            }
-            let encoded = output.finish().unwrap();
-            let mut expected_metadata = Vec::with_capacity(8192);
-            let mut expected_payload = Vec::with_capacity(8192);
-            let expected = reader::encode_records(
-                e,
-                header,
-                &records,
-                Frames {
-                    metadata: &mut expected_metadata,
-                    payload: &mut expected_payload,
-                },
-                limits,
-            )
-            .unwrap();
-            assert_eq!(encoded, expected);
-            assert_eq!(metadata, expected_metadata);
-            assert_eq!(payload, expected_payload);
-        }
+        assert_eq!(encoded, expected);
+        assert_eq!(metadata, expected_metadata);
+        assert_eq!(payload, expected_payload);
     }
 }
 
@@ -345,7 +340,7 @@ fn rejected_raw_single_reader_record_preserves_prefix_and_credit() {
         let mut limits = DataLimits::default();
         let mut header = RecordHeader {
             subscription: subscription(),
-            source: local(),
+            source: source(),
             first_offset: 7,
         };
         let kept = Record {

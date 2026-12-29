@@ -40,7 +40,7 @@ fn message(binding: Binding, target: Placement, control: bool) -> Message {
         session: Some(binding.session),
     };
     let mut metadata = Vec::with_capacity(1024);
-    let mut payload = Vec::with_capacity(1024);
+    let payload = b"opaque payload".as_slice();
     let header = if control {
         reader::encode_subscribe(
             envelope,
@@ -49,7 +49,7 @@ fn message(binding: Binding, target: Placement, control: bool) -> Message {
                     id: SubscriptionId::from_bytes([5; 16]),
                     generation: 1,
                 },
-                target: reader::Target::Group {
+                source: reader::Source {
                     authority,
                     partition: target.partition,
                     owner_epoch: 1,
@@ -77,11 +77,14 @@ fn message(binding: Binding, target: Placement, control: bool) -> Message {
                 records: &[append::Record {
                     encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([5; 16]),
-                    parts: &[b"opaque payload"],
+                    parts: &[payload],
                 }],
             },
             &mut metadata,
-            &mut payload,
+            append::PreparedPayload {
+                encoding: append::PayloadEncoding::Raw,
+                encoded_bytes: payload.len(),
+            },
             append::DataLimits::default(),
         )
         .unwrap()
@@ -90,7 +93,7 @@ fn message(binding: Binding, target: Placement, control: bool) -> Message {
         Bytes::copy_from_slice(local().as_bytes()),
         Bytes::copy_from_slice(&header),
         Bytes::from(metadata),
-        Bytes::from(payload),
+        Bytes::from_static(if control { b"" } else { payload }),
     ])
 }
 

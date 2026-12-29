@@ -1,5 +1,4 @@
-//! `RECORDS_PUB` publications: records without a session, request,
-//! subscription, or local log.
+//! `RECORDS_PUB` publications: records without a session, request, or subscription.
 
 use super::*;
 
@@ -32,9 +31,8 @@ fn publication_envelope() -> Envelope {
 fn publications_are_records_without_a_session_request_or_subscription() {
     let limits = DataLimits::default();
     let records = publication_records();
-    let [local, group] = sources();
     let header = reader::PublicationHeader {
-        source: group,
+        source: source(),
         first_offset: 40,
     };
     let (mut metadata, mut payload) = (Vec::with_capacity(4096), Vec::with_capacity(4096));
@@ -64,7 +62,7 @@ fn publications_are_records_without_a_session_request_or_subscription() {
         },
         RecordHeader {
             subscription: subscription(),
-            source: group,
+            source: source(),
             first_offset: 40,
         },
         &records,
@@ -80,43 +78,43 @@ fn publications_are_records_without_a_session_request_or_subscription() {
 
     let packet = decode_packet(&[&envelope_bytes, &metadata, &payload], limits.envelope).unwrap();
     assert_eq!(packet.envelope, publication_envelope());
-    let publication = reader::decode_publication(packet, limits).unwrap();
+    let frames = [&metadata, &payload].map(|frame| Bytes::copy_from_slice(frame));
+    let packet =
+        decode_packet(&[&envelope_bytes, &frames[0], &frames[1]], limits.envelope).unwrap();
+    let publication = reader::decode_publication(packet, &frames[0], &frames[1], limits).unwrap();
     assert_eq!(publication.header, header);
     assert_eq!(publication.records.len(), 2);
-    let decoded: Vec<_> = publication.records.iter().collect();
+    let decoded: Vec<_> = publication.records.as_records().iter().collect();
     assert_eq!(decoded[1].message_id, records[1].message_id);
 
     // A reader that already has the first record takes only the rest.
     let rest = publication.records.skip(1);
     assert_eq!(rest.len(), 1);
-    let second = rest.iter().next().unwrap();
+    let second = rest.as_records().iter().next().unwrap();
     assert_eq!(second.message_id, records[1].message_id);
     assert_eq!(second.parts.collect::<Vec<_>>(), records[1].parts);
-    assert_eq!(rest.payload_bytes(), b"second".len());
     assert!(publication.records.skip(2).is_empty());
     assert!(publication.records.skip(9).is_empty());
 
     // The topic is the group, then the partition: a group prefix matches all.
-    let topic = reader::publication_topic(group).unwrap();
+    let topic = reader::publication_topic(source());
     assert_eq!(topic[..16], [8; 16]);
     assert_eq!(topic[16..], [11; 16]);
-    assert_eq!(reader::publication_topic(local), Err(CodecError::Profile));
 
-    let mut truncated = metadata.clone();
-    truncated.pop();
-    let mut bytes = envelope_bytes;
-    bytes[56..60].copy_from_slice(&(truncated.len() as u32).to_be_bytes());
-    let packet = decode_packet(&[&bytes, &truncated, &payload], limits.envelope).unwrap();
-    assert!(reader::decode_publication(packet, limits).is_err());
+    let truncated = frames[0].slice(..frames[0].len() - 1);
+    let packet = Packet {
+        metadata: &truncated,
+        ..packet
+    };
+    assert!(reader::decode_publication(packet, &truncated, &frames[1], limits).is_err());
 }
 
 #[test]
-fn publications_name_no_link_request_subscription_or_local_log() {
+fn publications_name_no_link_request_or_subscription() {
     let limits = DataLimits::default();
-    let [local, group] = sources();
     let shared = publication_envelope();
     let header = reader::PublicationHeader {
-        source: group,
+        source: source(),
         first_offset: 40,
     };
     let (mut metadata, mut payload) = (Vec::with_capacity(4096), Vec::with_capacity(4096));
@@ -139,20 +137,6 @@ fn publications_name_no_link_request_subscription_or_local_log() {
                 .is_err()
         );
     }
-    let local_header = reader::PublicationHeader {
-        source: local,
-        ..header
-    };
-    assert!(
-        reader::RecordsEncoder::publication(
-            shared,
-            local_header,
-            &mut metadata,
-            &mut payload,
-            limits
-        )
-        .is_err()
-    );
     reader::RecordsEncoder::publication(shared, header, &mut metadata, &mut payload, limits)
         .unwrap();
 }

@@ -25,11 +25,9 @@ use ozzy_core::live::{CursorError, LiveCursor, Publication, Replayed};
 use ozzy_proto::{
     Envelope, MessageId, NodeId, Opcode, Packet, RequestId, SubscriptionId,
     append::Authority,
-    data::Records,
+    data::OwnedRecords,
     decode_packet, handshake,
-    reader::{
-        self, Cancel, Source, Start, Subscribe, Subscribed, Subscription, Target, Unsubscribe,
-    },
+    reader::{self, Cancel, Source, Start, Subscribe, Subscribed, Subscription, Unsubscribe},
 };
 use ozzy_runtime::frontend::{Binding, Kind, Link};
 use std::{collections::VecDeque, time::Duration};
@@ -210,9 +208,7 @@ impl Consumers {
                 .replay
                 .is_some_and(|replay| moved(replay.broker, replay.view));
             let live_moved = consumer.joined.is_some_and(|joined| {
-                let Source::Group { authority, .. } = joined.source else {
-                    return true;
-                };
+                let Source { authority, .. } = joined.source;
                 moved(joined.broker, authority.view)
             });
             if replay_moved || live_moved {
@@ -297,9 +293,9 @@ impl Consumers {
         producers: &Producers,
     ) -> Result<(), String> {
         let ledger = &mut ledgers[index % self.partitions];
-        let frames: [&[u8]; 3] =
-            std::array::from_fn(|frame| message.part_slice(frame + 1).unwrap_or_default());
-        let packet = decode_packet(&frames, LIMITS.envelope)
+        let frames: [Bytes; 3] =
+            std::array::from_fn(|frame| message.part_bytes(frame + 1).unwrap_or_default());
+        let packet = decode_packet(&frames.each_ref().map(AsRef::as_ref), LIMITS.envelope)
             .map_err(|error| format!("consumer {index}: reply from broker {broker}: {error}"))?;
         let consumer = &mut self.readers[index];
         let current = consumer.replay.filter(|replay| replay.broker == broker);
@@ -320,8 +316,7 @@ impl Consumers {
                         subscribed.resolved_offset, replay.from
                     ));
                 }
-                let topic = reader::publication_topic(subscribed.source)
-                    .map_err(|error| format!("consumer {index}: live topic: {error}"))?;
+                let topic = reader::publication_topic(subscribed.source);
                 // The SUB joins the live topic once SUBSCRIBED admits it.
                 if consumer
                     .joined
@@ -342,7 +337,7 @@ impl Consumers {
                 });
             }
             Opcode::Records => {
-                let delivery = reader::decode_records(packet, LIMITS)
+                let delivery = reader::decode_records(packet, &frames[1], &frames[2], LIMITS)
                     .map_err(|error| format!("consumer {index}: records: {error}"))?;
                 let Some(replay) =
                     current.filter(|replay| replay.subscription == delivery.header.subscription)
@@ -381,7 +376,7 @@ impl Consumers {
                             index,
                             consumer,
                             first,
-                            delivery.records,
+                            &delivery.records,
                             0,
                             now,
                             ledger,
@@ -393,7 +388,7 @@ impl Consumers {
                             index,
                             consumer,
                             first,
-                            delivery.records,
+                            &delivery.records,
                             0,
                             now,
                             ledger,
@@ -468,11 +463,11 @@ fn publication(
     producers: &Producers,
     counts: &mut Counts,
 ) -> Result<(), String> {
-    let frames: [&[u8]; 3] =
-        std::array::from_fn(|frame| message.part_slice(frame + 1).unwrap_or_default());
-    let packet: Packet<'_> = decode_packet(&frames, LIMITS.envelope)
+    let frames: [Bytes; 3] =
+        std::array::from_fn(|frame| message.part_bytes(frame + 1).unwrap_or_default());
+    let packet: Packet<'_> = decode_packet(&frames.each_ref().map(AsRef::as_ref), LIMITS.envelope)
         .map_err(|error| format!("consumer {index}: publication: {error}"))?;
-    let delivery = reader::decode_publication(packet, LIMITS)
+    let delivery = reader::decode_publication(packet, &frames[1], &frames[2], LIMITS)
         .map_err(|error| format!("consumer {index}: publication: {error}"))?;
     // A copy of another source than the joined one is not this log's.
     if consumer
@@ -495,7 +490,7 @@ fn publication(
                 index,
                 consumer,
                 first,
-                delivery.records,
+                &delivery.records,
                 skip,
                 now,
                 ledger,
@@ -504,14 +499,15 @@ fn publication(
         }
         Publication::Hold => {
             counts.held += 1;
-            consumer.held = Some((first, owned(delivery.records)));
+            consumer.held = Some((first, owned(&delivery.records)));
         }
     }
     Ok(())
 }
 
-fn owned(records: Records<'_>) -> Held {
+fn owned(records: &OwnedRecords) -> Held {
     records
+        .as_records()
         .iter()
         .map(|record| (record.message_id, record.parts.flatten().copied().collect()))
         .collect()
@@ -523,7 +519,7 @@ fn read(
     index: usize,
     consumer: &mut Consumer,
     first: u64,
-    records: Records<'_>,
+    records: &OwnedRecords,
     skip: u64,
     now: Duration,
     ledger: &mut Ledger,
@@ -605,7 +601,7 @@ fn subscribe(
         envelope(index, broker, Opcode::Subscribe, request),
         &Subscribe {
             subscription,
-            target: Target::Group {
+            source: Source {
                 authority: Authority {
                     group_id: GROUPS[partition],
                     config_epoch: 1,

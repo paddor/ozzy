@@ -176,7 +176,7 @@ fn append_due(
         })
         .collect();
     let mut metadata = Vec::with_capacity(1024);
-    let mut payload = Vec::with_capacity(1024);
+    let payload = b"opaque".repeat(usize::from(count));
     let header = append::encode_append(
         envelope(Opcode::Append, link, writer + first as u8),
         append::Append {
@@ -193,7 +193,10 @@ fn append_due(
             records: &records,
         },
         &mut metadata,
-        &mut payload,
+        append::PreparedPayload {
+            encoding: append::PayloadEncoding::Raw,
+            encoded_bytes: payload.len(),
+        },
         limits(),
     )
     .unwrap();

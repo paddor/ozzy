@@ -279,14 +279,11 @@ impl RoutingTable {
                 Target::control(target.authority.group_id, target.coordinator)
             }
             Opcode::Subscribe | Opcode::Ack | Opcode::Unsubscribe if !packet.envelope.response => {
-                let reader::Source::Group {
+                let reader::Source {
                     authority,
                     partition,
                     ..
-                } = reader::route(packet, limits)?
-                else {
-                    return Err(RoutingError::Command);
-                };
+                } = reader::route(packet, limits)?;
                 Target::control(authority.group_id, partition)
             }
             _ => return Err(RoutingError::Command),

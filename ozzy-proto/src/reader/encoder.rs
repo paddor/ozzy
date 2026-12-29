@@ -40,7 +40,7 @@ impl<'a> RecordsEncoder<'a> {
         super::command(envelope, super::Opcode::Records)?;
         header.subscription.validate()?;
         header.source.validate()?;
-        let count_at = data::add(45, header.source.size())?;
+        let count_at = 45 + super::SOURCE_BYTES;
         let header_bytes = data::add(count_at, 4)?;
         envelope.validate_frames(header_bytes, 0, limits.envelope)?;
         data::capacity(metadata, header_bytes)?;
@@ -65,8 +65,8 @@ impl<'a> RecordsEncoder<'a> {
         limits: DataLimits,
     ) -> Result<Self, CodecError> {
         super::command(envelope, super::Opcode::RecordsPub)?;
-        super::publication_topic(header.source)?;
-        let count_at = data::add(13, header.source.size())?;
+        header.source.validate()?;
+        let count_at = 13 + super::SOURCE_BYTES;
         let header_bytes = data::add(count_at, 4)?;
         envelope.validate_frames(header_bytes, 0, limits.envelope)?;
         data::capacity(metadata, header_bytes)?;
