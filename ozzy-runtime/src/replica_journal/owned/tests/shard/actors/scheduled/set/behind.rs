@@ -689,15 +689,15 @@ fn a_shard_sleeps_while_its_disk_hangs() {
     brokers.leave_behind(&[0]);
     assert!(brokers.run_until(|brokers| brokers.installs(0)));
     while brokers.installs(0) {
-        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
-        let waker = Waker::from(wakes.clone());
+        let count = Arc::new(Wakes(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
         let mut turn = || {
-            let before = wakes.0.load(Ordering::Relaxed);
+            let before = count.0.load(Ordering::Relaxed);
             let shard = &mut brokers.shards[COPIES];
             let result =
                 shard.poll_progress(&mut Context::from_waker(&waker), brokers.now, |_, _| Ok(()));
             assert!(result.is_pending(), "scheduler stopped: {result:?}");
-            wakes.0.load(Ordering::Relaxed) != before
+            count.0.load(Ordering::Relaxed) != before
         };
         assert!((0..10).any(|_| !turn()), "the shard keeps turning");
         brokers.step(Duration::from_micros(100));
