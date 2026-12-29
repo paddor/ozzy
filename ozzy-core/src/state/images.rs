@@ -30,13 +30,6 @@ pub struct PreparedCanonicalGroup {
     plans: Vec<TransitionPlan>,
 }
 
-/// Fail-closed candidate used while replaying one selected journal lineage.
-#[derive(Debug)]
-pub struct CanonicalRecovery {
-    candidate: Option<CanonicalImages>,
-    accepted_only_seen: bool,
-}
-
 impl CanonicalImages {
     /// Create an empty bounded committed/speculative pair.
     pub fn new(
@@ -214,74 +207,6 @@ where
     }
 }
 
-impl CanonicalRecovery {
-    /// Create a bounded fail-closed candidate for canonical history replay.
-    pub fn new(
-        state_limits: StateLimits,
-        identity_capacity: usize,
-        pending_capacity: usize,
-    ) -> Self {
-        Self {
-            candidate: Some(CanonicalImages::new(
-                state_limits,
-                identity_capacity,
-                pending_capacity,
-            )),
-            accepted_only_seen: false,
-        }
-    }
-
-    /// Start after one canonical checkpoint and retained identity set.
-    pub fn from_checkpoint(
-        state: CanonicalState,
-        identities: MemoryIdentityIndex,
-        pending_capacity: usize,
-    ) -> Self {
-        Self {
-            candidate: Some(CanonicalImages::from_checkpoint(
-                state,
-                identities,
-                pending_capacity,
-            )),
-            accepted_only_seen: false,
-        }
-    }
-
-    /// Apply one replayed operation. Committed operations must form a prefix.
-    pub fn apply(
-        &mut self,
-        op_number: u64,
-        body: &OperationBody<'_>,
-        committed: bool,
-    ) -> Result<(), CanonicalImagesError> {
-        let Some(candidate) = self.candidate.as_mut() else {
-            return Err(CanonicalImagesError::RecoveryFaulted);
-        };
-        if committed && self.accepted_only_seen {
-            self.candidate = None;
-            return Err(CanonicalImagesError::CommittedAfterAccepted);
-        }
-        let result = if committed {
-            candidate
-                .prepare_consecutive_group(op_number, std::slice::from_ref(body))
-                .and_then(|prepared| candidate.install_committed_prepared_group(prepared))
-        } else {
-            candidate.admit(op_number, body)
-        };
-        if result.is_err() {
-            self.candidate = None;
-            return result;
-        }
-        self.accepted_only_seen |= !committed;
-        Ok(())
-    }
-
-    /// Install complete candidate. Any earlier error permanently faults it.
-    pub fn finish(self) -> Result<CanonicalImages, CanonicalImagesError> {
-        self.candidate.ok_or(CanonicalImagesError::RecoveryFaulted)
-    }
-}
-
 /// Invalid accepted/committed composition or recovery transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum CanonicalImagesError {
@@ -300,12 +225,6 @@ pub enum CanonicalImagesError {
     #[error("accepted transition prefix is incomplete")]
     /// A canonical transition required by the prefix is missing.
     MissingTransition,
-    #[error("committed replay operation follows an accepted-only operation")]
-    /// Recovery presents committed history after an accepted-only suffix.
-    CommittedAfterAccepted,
-    #[error("canonical recovery candidate is faulted")]
-    /// An earlier recovery failure fenced this candidate.
-    RecoveryFaulted,
     #[error("recovered state, identities, and pending plans do not share one boundary")]
     /// Recovered application state does not match its claimed prefix.
     RecoveredStateMismatch,

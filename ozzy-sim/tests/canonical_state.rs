@@ -8,7 +8,7 @@
     reason = "simulation test support"
 )]
 
-use ozzy_core::state::{CanonicalState, StateError, StateLimits};
+use ozzy_core::state::{CanonicalImages, CanonicalImagesError, CanonicalState, StateLimits};
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, Barrier, CreatePartition, OpenProducer, OperationBody,
     RetentionPolicy,
@@ -17,7 +17,6 @@ use ozzy_proto::{
     MessageId, Offset, OperationId, OwnerEpoch, PartitionId, PartitionIncarnation, ProducerEpoch,
     ProducerId, ProducerSequence,
 };
-use ozzy_sim::canonical::{CanonicalRecovery, CanonicalSimulation, CanonicalSimulationError};
 
 #[path = "canonical_state/shared.rs"]
 mod shared;
@@ -74,8 +73,8 @@ fn append(first: u64, message: u8) -> OperationBody<'static> {
     })
 }
 
-fn simulation(pending_capacity: usize) -> CanonicalSimulation {
-    CanonicalSimulation::new(StateLimits::default(), 16, pending_capacity)
+fn simulation(pending_capacity: usize) -> CanonicalImages {
+    CanonicalImages::new(StateLimits::default(), 16, pending_capacity)
 }
 
 #[test]
@@ -111,11 +110,11 @@ fn accepted_state_is_invisible_until_ordered_commit() {
     assert_eq!(sim.pending_len(), 0);
     assert_eq!(
         sim.commit_through(4),
-        Err(CanonicalSimulationError::CommitBeyondAccepted)
+        Err(CanonicalImagesError::CommitBeyondAccepted)
     );
     assert_eq!(
         sim.commit_through(2),
-        Err(CanonicalSimulationError::CommitRegression)
+        Err(CanonicalImagesError::CommitRegression)
     );
 }
 
@@ -148,37 +147,10 @@ fn pending_capacity_backpressures_before_state_mutation() {
     let before = sim.clone();
     assert_eq!(
         sim.admit(2, &open()),
-        Err(CanonicalSimulationError::PendingCapacity)
+        Err(CanonicalImagesError::PendingCapacity)
     );
     assert_eq!(sim, before);
 
     sim.commit_through(1).unwrap();
     sim.admit(2, &open()).unwrap();
-}
-
-#[test]
-fn recovery_is_fail_closed_and_requires_a_committed_prefix() {
-    let mut recovery = CanonicalRecovery::new(StateLimits::default(), 16, 8);
-    recovery.apply(1, &create(), true).unwrap();
-    recovery.apply(2, &open(), false).unwrap();
-    assert_eq!(
-        recovery.apply(3, &append(0, 0x40), true),
-        Err(CanonicalSimulationError::CommittedAfterAccepted)
-    );
-    assert_eq!(
-        recovery.finish(),
-        Err(CanonicalSimulationError::RecoveryFaulted)
-    );
-
-    let mut invalid = CanonicalRecovery::new(StateLimits::default(), 16, 8);
-    assert_eq!(
-        invalid.apply(2, &create(), true),
-        Err(CanonicalSimulationError::State(
-            StateError::OperationNumberMismatch
-        ))
-    );
-    assert_eq!(
-        invalid.apply(1, &create(), true),
-        Err(CanonicalSimulationError::RecoveryFaulted)
-    );
 }

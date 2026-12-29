@@ -400,26 +400,17 @@ fn async_identity_resolution_is_bounded_atomic_and_memory_only() {
     .unwrap();
     assert_eq!(identities.lookup(old.key()), Ok(Some(old)));
     assert_eq!(identities.lookup(first.key()), Ok(None));
-    assert_eq!(
-        identities.reserve(&[first, old]),
-        Err(IdentityIndexError::Conflict)
-    );
-    assert!(identities.overlay().is_empty());
-    assert_eq!(
-        identities.reserve(&[first, first]),
-        Err(IdentityIndexError::Conflict)
-    );
     let clone = identities.clone();
-    identities.reserve(&[first]).unwrap();
+    identities.reserve_validated(&[first]).unwrap();
     assert_eq!(identities.lookup(first.key()), Ok(Some(first)));
     assert_eq!(clone.lookup(first.key()), Ok(None));
     assert_eq!(
-        identities.reserve(&[second]),
+        identities.lookup(second.key()),
         Err(IdentityIndexError::LookupUnavailable)
     );
     assert_eq!(identities.overlay().len(), 1);
     drive(&mut controller, identities.resolve(&[second.key()])).unwrap();
-    identities.reserve(&[second]).unwrap();
+    identities.reserve_validated(&[second]).unwrap();
     assert_eq!(
         identities.lookup(old.key()),
         Err(IdentityIndexError::LookupUnavailable)
@@ -457,7 +448,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     let mut identities = JournalIdentityIndex::new(initial, 4, 4);
     let claim = drive(&mut controller, barrier(&mut journal, 2));
     drive(&mut controller, identities.resolve(&[claim.key()])).unwrap();
-    identities.reserve(&[claim]).unwrap();
+    identities.reserve_validated(&[claim]).unwrap();
     let replacement = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
@@ -476,7 +467,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
         op_number: 3,
     };
     drive(&mut controller, identities.resolve(&[absent.key()])).unwrap();
-    identities.reserve(&[absent]).unwrap();
+    identities.reserve_validated(&[absent]).unwrap();
     let replacement = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
@@ -516,7 +507,7 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
     let mut identities = JournalIdentityIndex::new(snapshot, 4, 4);
     let overlay = drive(&mut controller, barrier(&mut journal, 3));
     drive(&mut controller, identities.resolve(&[overlay.key()])).unwrap();
-    identities.reserve(&[overlay]).unwrap();
+    identities.reserve_validated(&[overlay]).unwrap();
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
@@ -574,7 +565,7 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
     assert!(anchored.overlay().is_empty());
     let latest = drive(&mut controller, barrier(&mut journal, 4));
     drive(&mut controller, anchored.resolve(&[latest.key()])).unwrap();
-    anchored.reserve(&[latest]).unwrap();
+    anchored.reserve_validated(&[latest]).unwrap();
     let replacement = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),

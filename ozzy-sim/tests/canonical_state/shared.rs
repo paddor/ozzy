@@ -28,24 +28,19 @@ fn record(writers: &[usize], offset: usize) -> OperationBody<'static> {
     OperationBody::Append(body)
 }
 
-fn recover(writers: &[usize], committed: usize) -> CanonicalSimulation {
-    let mut recovery = CanonicalRecovery::new(StateLimits::default(), 16, 256);
-    recovery.apply(1, &create(), true).unwrap();
+fn recover(writers: &[usize], committed: usize) -> CanonicalImages {
+    let mut images = CanonicalImages::new(StateLimits::default(), 16, 256);
+    images.admit(1, &create()).unwrap();
     for writer in 0..WRITERS {
-        recovery
-            .apply(writer as u64 + 2, &opening(writer), true)
-            .unwrap();
+        images.admit(writer as u64 + 2, &opening(writer)).unwrap();
     }
     for offset in 0..writers.len() {
-        recovery
-            .apply(
-                BOOTSTRAP + offset as u64 + 1,
-                &record(writers, offset),
-                offset < committed,
-            )
+        images
+            .admit(BOOTSTRAP + offset as u64 + 1, &record(writers, offset))
             .unwrap();
     }
-    recovery.finish().unwrap()
+    images.commit_through(BOOTSTRAP + committed as u64).unwrap();
+    images
 }
 
 fn check(state: &CanonicalState, writers: &[usize]) {

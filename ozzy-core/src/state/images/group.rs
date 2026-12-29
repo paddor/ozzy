@@ -186,11 +186,6 @@ impl<I: IdentityIndex> IdentityIndex for StagedIdentityIndex<'_, I> {
             .check_capacity(self.claims.len().saturating_add(additional))
     }
 
-    fn reserve(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
-        self.check_reserve(claims)?;
-        self.claims.reserve_validated(claims)
-    }
-
     fn reserve_validated(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {
         self.check_capacity(claims.len())?;
         self.claims.reserve_validated(claims)
