@@ -11,10 +11,8 @@ fn pipelined_confirmations_preserve_writer_sequence_after_blocked_output() {
             group: actor.group(),
             partition: partition(),
             policy: Policy::LocalDurable,
-            access: NativeAccess::Writers(vec![ClientAccess {
-                node: link(70, 80).binding.peer,
-                producer: ProducerId::from_bytes([40; 16]),
-            }]),
+            clients: 1,
+            writers: 1,
             limits: limits(),
             reserve_dedup_results: false,
             requests_per_writer: 3,
@@ -22,7 +20,7 @@ fn pipelined_confirmations_preserve_writer_sequence_after_blocked_output() {
             progress_batch: 1,
             turn_slots: 2,
         };
-        let arenas = NativeArenas::new(actor.reserve_proposal_arenas(4).unwrap());
+        let arenas = NativeArenas::new(actor.reserve_proposal_arenas(5).unwrap());
         let mut intake =
             NativeIntake::new(config, actor.take_submitter().unwrap(), arenas).unwrap();
         let mut output = Vec::new();

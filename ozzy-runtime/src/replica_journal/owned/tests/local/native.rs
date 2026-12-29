@@ -4,8 +4,7 @@ use super::{
 };
 use crate::{
     frontend::{Binding, Kind, Link},
-    replica_actor::{NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, NativeReceive},
-    replicated::ClientAccess,
+    replica_actor::{NativeArenas, NativeIntake, NativeIntakeConfig, NativeReceive},
 };
 use bytes::Bytes;
 use omq_tokio::{Message, TrySendError};
@@ -48,38 +47,14 @@ fn link(peer: u8, session: u8) -> Link {
     }
 }
 
+/// An intake for two clients and their writers.
 fn intake(actor: &mut crate::replica_actor::LocalActor) -> NativeIntake {
-    intake_with_peers(actor, [70, 71])
-}
-
-fn intake_with_peers(actor: &mut crate::replica_actor::LocalActor, peers: [u8; 2]) -> NativeIntake {
-    intake_partition(actor, peers, partition())
-}
-
-fn intake_partition(
-    actor: &mut crate::replica_actor::LocalActor,
-    peers: [u8; 2],
-    incarnation: PartitionIncarnation,
-) -> NativeIntake {
-    intake_access(
-        actor,
-        NativeAccess::Writers(vec![
-            ClientAccess {
-                node: link(peers[0], 80).binding.peer,
-                producer: ProducerId::from_bytes([40; 16]),
-            },
-            ClientAccess {
-                node: link(peers[1], 81).binding.peer,
-                producer: ProducerId::from_bytes([30; 16]),
-            },
-        ]),
-        incarnation,
-    )
+    intake_access(actor, (2, 2), partition())
 }
 
 fn intake_access(
     actor: &mut crate::replica_actor::LocalActor,
-    access: NativeAccess,
+    access: (usize, usize),
     incarnation: PartitionIncarnation,
 ) -> NativeIntake {
     intake_access_reserved(actor, access, incarnation, None)
@@ -87,7 +62,7 @@ fn intake_access(
 
 fn intake_access_reserved(
     actor: &mut crate::replica_actor::LocalActor,
-    access: NativeAccess,
+    access: (usize, usize),
     incarnation: PartitionIncarnation,
     capacities: Option<(&crate::memory::Owner, &crate::memory::Owner)>,
 ) -> NativeIntake {
@@ -96,7 +71,7 @@ fn intake_access_reserved(
 
 fn intake_access_profile(
     actor: &mut crate::replica_actor::LocalActor,
-    access: NativeAccess,
+    (clients, writers): (usize, usize),
     incarnation: PartitionIncarnation,
     capacities: Option<(&crate::memory::Owner, &crate::memory::Owner)>,
     wire: DataLimits,
@@ -106,7 +81,8 @@ fn intake_access_profile(
         group: actor.group(),
         partition: incarnation,
         policy: Policy::LocalDurable,
-        access,
+        clients,
+        writers,
         limits: wire,
         reserve_dedup_results: false,
         requests_per_writer: 1,
@@ -114,7 +90,7 @@ fn intake_access_profile(
         progress_batch: 1,
         turn_slots: 2,
     };
-    let count = config.access.required_buffers(1).unwrap();
+    let count = config.required_buffers().unwrap();
     let mut arenas = NativeArenas::new(actor.reserve_proposal_arenas(count).unwrap());
     if let Some((control, data)) = capacities {
         arenas = arenas.charged(data.clone(), control.clone());
@@ -620,7 +596,7 @@ fn native_zero_record_identity_is_permanently_rejected_before_actor_admission() 
 fn native_one_link_multiplexes_independent_writers_and_fences_only_one() {
     let (mut controller, io) = setup();
     let mut actor = actor(&mut controller, io, 1);
-    let mut intake = intake_with_peers(&mut actor, [70, 70]);
+    let mut intake = intake(&mut actor);
     let mut output = Vec::new();
     let hint = actor.authority_hint();
     intake

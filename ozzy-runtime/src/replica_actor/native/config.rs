@@ -1,6 +1,7 @@
 //! Fixed per-partition native intake resources and their startup checks.
 
-use super::{NativeAccess, NativeArenas, NativeIntakeError};
+use super::{NativeArenas, NativeIntakeError};
+use ozzy_journal::operation::append_metadata_bound;
 use ozzy_proto::{GroupId, NodeId, PartitionIncarnation, append, data::DataLimits};
 
 /// Fixed per-partition resources. The broker link and its HELLO are shared;
@@ -15,8 +16,11 @@ pub struct NativeIntakeConfig {
     pub partition: PartitionIncarnation,
     /// Exact configured confirmation boundary.
     pub policy: append::Policy,
-    /// Trusted physical clients or explicitly provisioned logical writers.
-    pub access: NativeAccess,
+    /// Client identities served at the same time, 1..=4096. Each has its own
+    /// slot for a refusal.
+    pub clients: usize,
+    /// Logical writers served at the same time across these clients, 1..=32.
+    pub writers: usize,
     /// Full validation limits, independently bounded by journal arenas.
     pub limits: DataLimits,
     /// Reserve canonical outcome/fingerprint space for a dedup-enabled owner.
@@ -38,21 +42,37 @@ pub struct NativeIntakeConfig {
 impl NativeIntakeConfig {
     /// All startup arenas, including independent processing-progress requests.
     pub fn required_buffers(&self) -> Option<usize> {
-        self.access
-            .required_buffers(self.requests_per_writer)?
-            .checked_add(self.progress_requests)
+        self.progress_start()?.checked_add(self.progress_requests)
+    }
+
+    /// The first consumer control slot, after every writer's slots and every
+    /// client's refusal slot.
+    pub(super) fn progress_start(&self) -> Option<usize> {
+        self.writers
+            .checked_mul(self.requests_per_writer.checked_add(1)?)?
+            .checked_add(self.clients)
+    }
+
+    /// Canonical body of the largest APPEND. Disk groups store codec metadata
+    /// before the exact raw or LZ4 payload.
+    fn append_body_bytes(&self) -> Option<usize> {
+        let limits = &self.limits;
+        append_metadata_bound(1, limits.max_records, self.reserve_dedup_results)?
+            .checked_sub(limits.max_records.checked_mul(4)?)?
+            .checked_add(limits.max_parts.checked_mul(4)?)?
+            .checked_add(limits.envelope.max_payload_bytes)
     }
 
     /// Whether slot `index` takes APPENDs.
     pub(super) fn appends(&self, index: usize) -> bool {
         let stride = self.requests_per_writer + 1;
-        index < self.access.writer_count() * stride && !index.is_multiple_of(stride)
+        index < self.writers * stride && !index.is_multiple_of(stride)
     }
 
     /// One slot of each kind: open, APPEND, rejection, and consumer control.
     pub(super) fn slot_kinds(&self) -> impl Iterator<Item = usize> {
         let count = self.required_buffers().unwrap_or(0);
-        let writers = self.access.writer_count() * (self.requests_per_writer + 1);
+        let writers = self.writers * (self.requests_per_writer + 1);
         let control = count.saturating_sub(self.progress_requests);
         [0, 1, writers, control]
             .into_iter()
@@ -71,8 +91,8 @@ impl NativeIntakeConfig {
         if self.requests_per_writer == 0 || index >= count {
             return None;
         }
-        let writer_slots = self.access.writer_count().checked_mul(stride)?;
-        let progress_start = self.access.required_buffers(self.requests_per_writer)?;
+        let writer_slots = self.writers.checked_mul(stride)?;
+        let progress_start = self.progress_start()?;
         if index >= progress_start {
             // Any consumer control arena may carry a batch of progress updates.
             return Some(ozzy_replication::PipelineLimits {
@@ -85,11 +105,7 @@ impl NativeIntakeConfig {
         } else if index.is_multiple_of(stride) {
             65
         } else {
-            crate::replicated::ClientConfig {
-                peers: Vec::new(),
-                limits: self.limits,
-            }
-            .prepared_canonical_body_bytes(self.reserve_dedup_results)?
+            self.append_body_bytes()?
         };
         Some(ozzy_replication::PipelineLimits {
             max_operations: 1,
@@ -103,13 +119,14 @@ pub(super) fn validate(
     config: &NativeIntakeConfig,
     arenas: &NativeArenas,
 ) -> Result<usize, NativeIntakeError> {
-    config.access.validate(config.local)?;
     let count = config
         .required_buffers()
         .ok_or(NativeIntakeError::Configuration)?;
     if config.local.as_bytes() == &[0; 16]
         || config.group.as_bytes() == &[0; 16]
         || config.partition.as_bytes() == &[0; 16]
+        || !(1..=4096).contains(&config.clients)
+        || !(1..=32).contains(&config.writers)
         || config.requests_per_writer == 0
         || config.progress_batch == 0
         || count > 1024

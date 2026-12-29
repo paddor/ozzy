@@ -21,7 +21,7 @@ use ozzy_replication::{
 use ozzy_runtime::{
     frontend::{ClockNow, ClockTrust},
     replica_actor::{
-        ActorConfig, NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
+        ActorConfig, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
         SharedReaderConfig, SyncBatchTarget,
     },
     replica_journal::{
@@ -86,10 +86,8 @@ pub(super) fn services(
         group: GROUPS[group],
         partition: PARTITIONS[group],
         policy: Policy::QuorumDurable,
-        access: NativeAccess::TrustedClients {
-            clients: records::PRODUCERS,
-            writers: records::PRODUCERS,
-        },
+        clients: records::PRODUCERS,
+        writers: records::PRODUCERS,
         limits: records::LIMITS,
         reserve_dedup_results: dedup,
         requests_per_writer: 1,

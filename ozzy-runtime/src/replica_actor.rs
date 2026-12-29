@@ -39,7 +39,7 @@ mod normal;
 mod periodic;
 mod reserved;
 pub use native::{
-    NativeAccess, NativeArenas, NativeIntake, NativeIntakeConfig, NativeIntakeError, NativeReceive,
+    NativeArenas, NativeIntake, NativeIntakeConfig, NativeIntakeError, NativeReceive,
 };
 pub use reserved::ProposalArenas;
 mod reader_cursor;

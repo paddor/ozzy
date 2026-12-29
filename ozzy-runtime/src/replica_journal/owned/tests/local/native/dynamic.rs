@@ -51,39 +51,10 @@ fn rejected(output: &mut Vec<Message>, code: u16, retry: RetryClass) {
 }
 
 #[test]
-fn dynamic_writers_keep_trust_capacity_and_old_io_ownership_separate() {
-    scenario(
-        NativeAccess::Clients {
-            peers: vec![link(70, 80).binding.peer],
-            writers: 1,
-        },
-        false,
-    );
-}
-
-#[test]
-fn trusted_clients_keep_writer_capacity_and_old_io_ownership_separate() {
-    scenario(
-        NativeAccess::TrustedClients {
-            clients: 1,
-            writers: 1,
-        },
-        true,
-    );
-}
-
-#[test]
 fn resume_discards_old_unadmitted_frames_before_capturing_next_sequence() {
     let (mut controller, io) = setup();
     let mut actor = actor(&mut controller, io, 1);
-    let mut intake = intake_access(
-        &mut actor,
-        NativeAccess::Clients {
-            peers: vec![link(70, 80).binding.peer, link(71, 81).binding.peer],
-            writers: 2,
-        },
-        partition(),
-    );
+    let mut intake = intake_access(&mut actor, (2, 2), partition());
     let hint = actor.authority_hint();
     let old = link(70, 80);
     let replacement = link(71, 81);
@@ -149,15 +120,8 @@ fn full_proposal_queue_keeps_request_for_shard_retry() {
             cache_bytes: 0,
         })
         .unwrap();
-    let mut intake = intake_access_reserved(
-        &mut actor,
-        NativeAccess::TrustedClients {
-            clients: 1,
-            writers: 5,
-        },
-        partition(),
-        Some((&memory, &memory)),
-    );
+    let mut intake =
+        intake_access_reserved(&mut actor, (1, 5), partition(), Some((&memory, &memory)));
     let link = link(70, 80);
     let hint = actor.authority_hint();
     // An idle partition holds no arena, and each request makes one.
@@ -200,14 +164,7 @@ fn full_proposal_queue_keeps_request_for_shard_retry() {
 fn idle_writer_arenas_reuse_live_sessions_without_losing_retry_history() {
     let (mut controller, io) = setup();
     let mut actor = actor(&mut controller, io, 1);
-    let mut intake = intake_access(
-        &mut actor,
-        NativeAccess::TrustedClients {
-            clients: 1,
-            writers: 1,
-        },
-        partition(),
-    );
+    let mut intake = intake_access(&mut actor, (1, 1), partition());
     let link = link(70, 80);
     let hint = actor.authority_hint();
     let mut output = Vec::new();
@@ -260,20 +217,19 @@ fn idle_writer_arenas_reuse_live_sessions_without_losing_retry_history() {
     close(&mut controller, actor);
 }
 
+#[test]
 #[expect(clippy::too_many_lines, reason = "one linear scenario")]
-fn scenario(access: NativeAccess, trusted: bool) {
+fn clients_keep_writer_capacity_and_old_io_ownership_separate() {
     let (mut controller, io) = setup();
     let mut actor = actor(&mut controller, io, 1);
-    let mut intake = intake_access(&mut actor, access, partition());
+    let mut intake = intake_access(&mut actor, (1, 1), partition());
     let hint = actor.authority_hint();
     let old = link(70, 80);
     let current = link(70, 90);
     let mut output = Vec::new();
     let untrusted = request(link(71, 81), hint.authority, 50, 51, partition());
     let mut unauthorized = link(71, 81);
-    if trusted {
-        unauthorized.binding.kind = Kind::Broker;
-    }
+    unauthorized.binding.kind = Kind::Broker;
     assert_eq!(
         intake.receive(&untrusted, unauthorized, hint).unwrap(),
         NativeReceive::Ignored
@@ -412,14 +368,7 @@ fn intake_without_work_leaves_its_scheduler_asleep() {
     let (mut controller, io) = setup();
     let mut actor = actor(&mut controller, io, 1);
     // Six slots, scanned with the two-slot turn bound of this fixture.
-    let mut intake = intake_access(
-        &mut actor,
-        NativeAccess::TrustedClients {
-            clients: 2,
-            writers: 2,
-        },
-        partition(),
-    );
+    let mut intake = intake_access(&mut actor, (2, 2), partition());
     let counted = std::sync::Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
     let waker = Waker::from(counted.clone());
     let hint = actor.authority_hint();

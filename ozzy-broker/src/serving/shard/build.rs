@@ -4,10 +4,9 @@ use super::parts::{
 };
 use super::{
     Arc, BTreeMap, Bootstrap, COORDINATOR_PLANS, Config, DataReceiver, GroupCoordinator,
-    GroupCoordinatorConfig, GroupId, Handles, JournalConfig, JournalPlan, Lanes, NativeAccess,
-    NativeArenas, NativeIntake, NativeIntakeConfig, Outbound, PartitionActors, Policy,
-    ShardContext, ShardMemory, StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS,
-    failure, frontend, reserve,
+    GroupCoordinatorConfig, GroupId, Handles, JournalConfig, JournalPlan, Lanes, NativeArenas,
+    NativeIntake, NativeIntakeConfig, Outbound, PartitionActors, Policy, ShardContext, ShardMemory,
+    StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS, failure, frontend, reserve,
 };
 use ozzy_runtime::replica_actor::PartitionActor;
 use std::time::Duration;
@@ -487,10 +486,8 @@ fn native_config(
         group,
         partition: plan.incarnation,
         policy,
-        access: NativeAccess::TrustedClients {
-            clients: config.clients.maximum,
-            writers: WRITERS,
-        },
+        clients: config.clients.maximum,
+        writers: WRITERS,
         limits: config.limits,
         reserve_dedup_results: plan.placement.deduplication.is_some(),
         requests_per_writer: WRITER_WINDOW,

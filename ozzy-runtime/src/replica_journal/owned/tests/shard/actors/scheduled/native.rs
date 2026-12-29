@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     frontend::{Binding, Kind, Link},
     replica_actor::{NativeArenas, NativeIntake, NativeIntakeConfig, NativeReceive},
-    replicated::ClientAccess,
 };
 use bytes::Bytes;
 use ozzy_journal::operation::{
@@ -91,7 +90,7 @@ fn cluster_with_window(
         if broker == 0 {
             let mut submitter = actor.take_submitter().unwrap();
             creation = Some(submitter.try_submit(create(&actor)).unwrap());
-            let arenas = NativeArenas::new(actor.reserve_proposal_arenas(window + 1).unwrap());
+            let arenas = NativeArenas::new(actor.reserve_proposal_arenas(window + 2).unwrap());
             intake = Some(
                 NativeIntake::new(
                     NativeIntakeConfig {
@@ -99,10 +98,8 @@ fn cluster_with_window(
                         group: actor.status().scope.group_id,
                         partition: partition(),
                         policy: append::Policy::QuorumDurable,
-                        access: crate::replica_actor::NativeAccess::Writers(vec![ClientAccess {
-                            node: link().binding.peer,
-                            producer: ProducerId::from_bytes([40; 16]),
-                        }]),
+                        clients: 1,
+                        writers: 1,
                         limits: limits(),
                         reserve_dedup_results: false,
                         requests_per_writer: window,

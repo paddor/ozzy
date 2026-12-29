@@ -286,15 +286,7 @@ async fn scenario() {
     let hint = actor.authority_hint();
     let group = actor.group();
     let mut front = Frontend::new(hint.primary, group).await;
-    let native = intake_access_reserved(
-        &mut actor,
-        NativeAccess::Writers(vec![ClientAccess {
-            node: front.link.binding.peer,
-            producer: ProducerId::from_bytes([40; 16]),
-        }]),
-        partition(),
-        None,
-    );
+    let native = intake_access_reserved(&mut actor, (1, 1), partition(), None);
     let mut actors =
         PartitionActors::new(vec![PartitionActor::Local(Box::new(actor))], 1, 1).unwrap();
     actors
