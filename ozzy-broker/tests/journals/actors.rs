@@ -140,7 +140,7 @@ fn start_actor(
     handles: &ozzy_runtime::replica_actor::ReceiptHandles,
 ) -> Result<ozzy_broker::StartedPartition, StartupError> {
     let ids = ActorIds::random(handles.clone());
-    let mut started = opened.into_actor(memory, &BTreeMap::new(), ids, || 123)?;
+    let mut started = opened.into_actor(memory, ids, || 123)?;
     if let ozzy_runtime::replica_actor::PartitionActor::Replicated(actor) = &mut started.actor {
         for (&peer, &session) in sessions {
             if peer != from {

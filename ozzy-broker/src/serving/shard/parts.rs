@@ -11,7 +11,6 @@ use ozzy_runtime::{
     log::{Log, LogPort},
     replica_actor::{ActorIds, LogLane, PartitionActor},
 };
-use std::collections::BTreeMap;
 
 /// The confirmation policy, append bound, and group of a journal.
 pub(super) fn profile(config: &JournalConfig) -> (Policy, usize, GroupId) {
@@ -54,7 +53,6 @@ pub(super) fn serving_actor(
 ) -> Result<StartedPartition, StartupError> {
     opened.into_actor(
         &memory.data,
-        &BTreeMap::new(),
         ActorIds::random(config.receipt_handles.clone()),
         config.clocks.journal(),
     )
@@ -69,7 +67,6 @@ pub(super) fn recovering_actor(
 ) -> Result<PartitionActor, StartupError> {
     opened.into_actor(
         &memory.data,
-        &BTreeMap::new(),
         ActorIds::random(config.receipt_handles.clone()),
         config.clocks.journal(),
     )

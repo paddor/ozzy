@@ -2,7 +2,7 @@
 
 use crate::{CheckedConfig, JournalConfig, OpenedPartition, PartitionAuthority, StartupError};
 use ozzy_config::{PartitionPlacement, TopicDelay};
-use ozzy_proto::{LinkSessionId, NodeId, PartitionIncarnation};
+use ozzy_proto::{LinkSessionId, PartitionIncarnation};
 use ozzy_replication::{PipelineLimits, driver::Timing, flow::ProbeTiming};
 use ozzy_runtime::{
     replica_actor::{
@@ -12,7 +12,7 @@ use ozzy_runtime::{
     replica_journal::{InstallationConfig, OwnedConfig, ProposalBuffer, ShardJournalConfig},
     replica_transport::QueueLimits,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 /// Quiet time before a partition with no write in flight publishes `DURABLE`.
 /// Votes and confirmations never wait for it.
@@ -277,9 +277,8 @@ impl OpenedPartition {
         self
     }
 
-    /// Construct on the assigned shard after journal startup. Sessions come
-    /// from the broker's established link table, never incoming packet claims.
-    /// Absent brokers remain unbound; startup does not wait for their links.
+    /// Construct on the assigned shard after journal startup. No other broker
+    /// is bound yet; startup does not wait for links.
     /// Recovered replicated journals still elect a leader before serving writes.
     /// Memory is the shard's shared data owner; empty leases reserve no payload.
     /// Deterministic harnesses inject both IDs and record timestamps.
@@ -288,7 +287,6 @@ impl OpenedPartition {
     pub fn into_actor<T: Into<ozzy_runtime::replica_journal::ClockReading>>(
         mut self,
         memory: &ozzy_runtime::memory::Owner,
-        sessions: &BTreeMap<NodeId, LinkSessionId>,
         ids: ActorIds,
         timestamp: impl Fn() -> T + 'static,
     ) -> Result<StartedPartition, StartupError> {
@@ -298,12 +296,11 @@ impl OpenedPartition {
                 path: self.placement.directory.clone(),
                 source,
             })?;
-        self.start_actor(sessions, ids, timestamp)
+        self.start_actor(ids, timestamp)
     }
 
     fn start_actor<T: Into<ozzy_runtime::replica_journal::ClockReading>>(
         self,
-        sessions: &BTreeMap<NodeId, LinkSessionId>,
         ids: ActorIds,
         timestamp: impl Fn() -> T + 'static,
     ) -> Result<StartedPartition, StartupError> {
@@ -324,19 +321,8 @@ impl OpenedPartition {
             }
             (
                 PartitionAuthority::Replicated(startup),
-                ActorSettings::Replicated { journal, mut actor },
+                ActorSettings::Replicated { journal, actor },
             ) => {
-                actor.sessions = [LinkSessionId::from_bytes([0; 16]); 3];
-                for (slot, peer) in startup.configuration().voters().iter().enumerate() {
-                    if *peer != startup.local()
-                        && let Some(session) = sessions.get(peer)
-                    {
-                        if session.as_bytes() == &[0; 16] {
-                            return Err(error("zero established broker session".into()));
-                        }
-                        actor.sessions[slot] = *session;
-                    }
-                }
                 let journal = self
                     .journal
                     .into_shard_journal(journal, timestamp)
