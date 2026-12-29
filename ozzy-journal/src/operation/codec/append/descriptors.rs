@@ -1,6 +1,7 @@
 //! Descriptor tables of APPEND batches: tiny-record and general validation.
 
 use super::{OperationCodecError, OperationLimits, ReadFields, Reader, enforce_limit};
+use ozzy_proto::data::SingleRawParts;
 
 /// A tiny-record descriptor table: 16-byte IDs, then one length byte per record.
 #[derive(Debug, Clone, Copy)]
@@ -74,6 +75,22 @@ pub(in crate::operation) fn read_descriptor_head(
 }
 
 pub(in crate::operation) fn validate_append_descriptors(
+    decoder: &mut Reader<'_>,
+    record_count: usize,
+    totals: &mut AppendTotals,
+) -> Result<(usize, bool, bool, Option<usize>), OperationCodecError> {
+    if let Some(single) = SingleRawParts::scan(decoder.rest(), record_count) {
+        totals.add_parts(record_count)?;
+        totals.add_payload(single.bytes)?;
+        decoder.take(record_count * SingleRawParts::ENTRY_BYTES)?;
+        let uniform = single.uniform.map(|bytes| bytes as usize);
+        return Ok((single.bytes, single.nonzero_message_ids, true, uniform));
+    }
+    walk_append_descriptors(decoder, record_count, totals)
+}
+
+/// Check every descriptor by itself, whatever parts and encoding it has.
+fn walk_append_descriptors(
     decoder: &mut Reader<'_>,
     record_count: usize,
     totals: &mut AppendTotals,
@@ -180,5 +197,80 @@ impl AppendTotals {
             self.payload_bytes,
             self.limits.max_payload_bytes,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operation::AppendRecordDescriptors;
+
+    fn entry(id: u8, tag: u32, words: &[u32]) -> Vec<u8> {
+        let mut entry = vec![id; 16];
+        entry.extend(tag.to_be_bytes());
+        entry.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+        entry
+    }
+
+    fn tables() -> [Vec<Vec<u8>>; 7] {
+        let single = |id, length| entry(id, 1, &[length]);
+        [
+            vec![single(5, 100), single(2, 100), single(7, 100)],
+            vec![single(1, 0), single(0, 300)],
+            vec![single(1, 90), entry(9, 2, &[5, 6]), single(3, 5)],
+            vec![single(1, 90), entry(2, 1 << 24 | 1, &[9, 5])],
+            vec![entry(2, 0, &[])],
+            vec![single(1, 700), single(2, 700)],
+            vec![single(4, 1); 6],
+        ]
+    }
+
+    #[test]
+    fn single_parts_are_taken_as_the_walk_takes_them() {
+        let limits = OperationLimits {
+            max_parts: 5,
+            max_payload_bytes: 1000,
+            ..OperationLimits::default()
+        };
+        for entries in tables() {
+            let (count, table) = (entries.len(), entries.concat());
+            for cut in [0, 1, 24] {
+                let table = &table[..table.len().saturating_sub(cut)];
+                let (mut fast, mut slow) = (Reader::new(table), Reader::new(table));
+                let mut totals = [AppendTotals::new(limits), AppendTotals::new(limits)];
+                let taken = validate_append_descriptors(&mut fast, count, &mut totals[0]);
+                let walked = walk_append_descriptors(&mut slow, count, &mut totals[1]);
+                assert_eq!(taken.is_ok(), walked.is_ok(), "{table:?}");
+                if taken.is_ok() {
+                    assert_eq!(taken, walked);
+                    assert_eq!(fast.rest(), slow.rest());
+                    assert_eq!(totals[0].parts, totals[1].parts);
+                    assert_eq!(totals[0].payload_bytes, totals[1].payload_bytes);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn id_bounds_are_those_of_the_remaining_records() {
+        let same = |mut records: AppendRecordDescriptors<'_>| {
+            loop {
+                let ids: Vec<_> = records.clone().map(|record| record.message_id).collect();
+                let bounds = ids.iter().min().copied().zip(ids.iter().max().copied());
+                assert_eq!(records.message_id_bounds(), bounds);
+                if records.next().is_none() {
+                    break;
+                }
+            }
+        };
+        for entries in &tables()[..4] {
+            same(AppendRecordDescriptors::new(
+                &entries.concat(),
+                None,
+                entries.len(),
+            ));
+        }
+        let ids = [[5; 16], [1; 16], [9; 16]].concat();
+        same(AppendRecordDescriptors::new(&ids, Some(&[1, 2, 3]), 3));
     }
 }

@@ -52,22 +52,6 @@ pub struct MessageIdRange {
 }
 
 impl MessageIdRange {
-    /// The range of `ids`; `None` without any.
-    pub(crate) fn of(ids: impl IntoIterator<Item = MessageId>) -> Option<Self> {
-        let mut ids = ids.into_iter();
-        let first = ids.next()?;
-        Some(ids.fold(
-            Self {
-                lowest: first,
-                highest: first,
-            },
-            |range, id| Self {
-                lowest: range.lowest.min(id),
-                highest: range.highest.max(id),
-            },
-        ))
-    }
-
     /// Whether a batch of this range can hold `id`.
     pub(crate) fn contains(self, id: MessageId) -> bool {
         (self.lowest..=self.highest).contains(&id)
@@ -301,10 +285,11 @@ fn record_entries(
     let mut filters = Vec::new();
     for (batch_index, batch) in batches.iter().enumerate() {
         let summary = batch.summary;
-        let ids = || batch.descriptors().map(|record| record.message_id);
-        let Some(message_ids) = MessageIdRange::of(ids()) else {
+        let descriptors = batch.descriptors();
+        let Some((lowest, highest)) = descriptors.message_id_bounds() else {
             continue;
         };
+        let message_ids = MessageIdRange { lowest, highest };
         if *partition.get_or_insert(summary.partition) != summary.partition {
             return Err(IndexError::MixedPartitions);
         }
@@ -313,7 +298,7 @@ fn record_entries(
             &mut filters,
             (message_ids, records),
             batch.append_timestamp_millis,
-            ids(),
+            descriptors.map(|record| record.message_id),
         );
         rows.push(BatchIndexEntry {
             first_offset: summary.first_offset,

@@ -55,6 +55,61 @@ pub fn decode_record_descriptors(
     })
 }
 
+/// Totals of a descriptor table in which every record has one raw part, as
+/// almost all have. Its entries have one length, so a loop without branches
+/// takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SingleRawParts {
+    /// Sum of the part lengths.
+    pub bytes: usize,
+    /// The longest part.
+    pub longest: u32,
+    /// Whether no message ID is zero.
+    pub nonzero_message_ids: bool,
+    /// The part length that all records share.
+    pub uniform: Option<u32>,
+}
+
+impl SingleRawParts {
+    /// Message ID, part count, and part length. No descriptor is shorter.
+    pub const ENTRY_BYTES: usize = 24;
+
+    /// Totals of the first `records` entries of `table`. `None` if any has
+    /// another layout or is missing, or without records: check each then.
+    pub fn scan(table: &[u8], records: usize) -> Option<Self> {
+        let entries = table.as_chunks::<{ Self::ENTRY_BYTES }>().0;
+        let entries = entries.get(..records)?;
+        let (_, shared) = Self::part(entries.first()?);
+        let mut bytes = 0_u64;
+        let mut longest = 0;
+        let (mut single, mut nonzero, mut uniform) = (true, true, true);
+        for entry in entries {
+            let (count, length) = Self::part(entry);
+            single &= count == 1;
+            nonzero &= entry[..16] != [0; 16];
+            uniform &= length == shared;
+            longest = longest.max(length);
+            // Lengths of 32 bits: only 2^32 records could wrap it.
+            bytes = bytes.wrapping_add(u64::from(length));
+        }
+        single.then_some(Self {
+            bytes: usize::try_from(bytes).ok()?,
+            longest,
+            nonzero_message_ids: nonzero,
+            uniform: uniform.then_some(shared),
+        })
+    }
+
+    /// Part count, with the encoding in its high byte, and first part length.
+    fn part(entry: &[u8; Self::ENTRY_BYTES]) -> (u32, u32) {
+        let [.., count, length] = entry.as_chunks::<4>().0 else {
+            return (0, 0);
+        };
+        (u32::from_be_bytes(*count), u32::from_be_bytes(*length))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RawRecordEntries<'a> {
     pub(crate) parts: usize,
     pub(crate) descriptors: &'a [u8],
@@ -73,6 +128,29 @@ pub(crate) fn validate_raw_record_entries(
     if payload_bytes > limits.envelope.max_payload_bytes {
         return Err(CodecError::Limit);
     }
+    if let Some(single) = SingleRawParts::scan(descriptors, count)
+        && count.checked_mul(SingleRawParts::ENTRY_BYTES) == Some(descriptors.len())
+        && single.bytes == payload_bytes
+        && single.longest as usize <= limits.max_record_bytes
+        && count <= limits.max_parts
+    {
+        return Ok(RawRecordEntries {
+            parts: count,
+            descriptors,
+            nonzero_message_ids: single.nonzero_message_ids,
+            uniform_part_bytes: single.uniform,
+        });
+    }
+    walk_raw_record_entries(descriptors, count, payload_bytes, limits)
+}
+
+/// Check every entry by itself, whatever parts it has.
+fn walk_raw_record_entries(
+    descriptors: &[u8],
+    count: usize,
+    payload_bytes: usize,
+    limits: DataLimits,
+) -> Result<RawRecordEntries<'_>, CodecError> {
     let mut cursor = Reader::new(descriptors);
     let mut decoded = 0_usize;
     let mut total_parts = 0_usize;
@@ -203,3 +281,67 @@ impl<'a> Iterator for RecordDescriptorIter<'a> {
 
 impl ExactSizeIterator for RecordDescriptorIter<'_> {}
 impl std::iter::FusedIterator for RecordDescriptorIter<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EnvelopeLimits;
+
+    fn entry(id: u8, tag: u32, lengths: &[u32]) -> Vec<u8> {
+        let mut entry = vec![id; 16];
+        entry.extend(tag.to_be_bytes());
+        entry.extend(lengths.iter().flat_map(|length| length.to_be_bytes()));
+        entry
+    }
+
+    #[test]
+    fn single_parts_are_taken_as_the_walk_takes_them() {
+        let limits = DataLimits {
+            envelope: EnvelopeLimits {
+                max_metadata_bytes: 4096,
+                max_payload_bytes: 1000,
+            },
+            max_records: 8,
+            max_parts: 4,
+            max_record_bytes: 300,
+        };
+        let single = |id, length| entry(id, 1, &[length]);
+        let tables = [
+            vec![single(1, 100), single(2, 100)],
+            vec![single(1, 0), single(2, 300), single(0, 7)],
+            vec![single(1, 301)],
+            vec![single(9, 1); 5],
+            vec![single(1, 5), entry(2, 2, &[5, 6]), single(3, 5)],
+            vec![single(1, 5), entry(2, 0, &[])],
+            vec![single(1, 5), entry(2, 1 << 24 | 1, &[9, 5])],
+            vec![single(1, u32::MAX), single(2, u32::MAX)],
+            vec![],
+        ];
+        let mut fast = 0;
+        for entries in tables {
+            let (count, table) = (entries.len(), entries.concat());
+            for cut in [0, 1, 24] {
+                let table = &table[..table.len().saturating_sub(cut)];
+                for payload in [0, 5, 10, 16, 21, 200, 301, 307] {
+                    let taken = validate_raw_record_entries(table, count, payload, 1, limits);
+                    let walked = walk_raw_record_entries(table, count, payload, limits);
+                    if count > 0 {
+                        assert_eq!(taken, walked, "{table:?} {payload}");
+                        fast += usize::from(taken.is_ok());
+                    }
+                }
+            }
+        }
+        assert!(fast >= 3, "{fast} tables were valid");
+        let mixed = [single(1, 5), entry(2, 2, &[5, 6])].concat();
+        assert_eq!(SingleRawParts::scan(&mixed, 2), None);
+        assert_eq!(SingleRawParts::scan(&mixed[..23], 1), None);
+        let one = SingleRawParts {
+            bytes: 5,
+            longest: 5,
+            nonzero_message_ids: true,
+            uniform: Some(5),
+        };
+        assert_eq!(SingleRawParts::scan(&mixed, 1), Some(one));
+    }
+}

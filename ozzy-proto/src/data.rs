@@ -14,7 +14,8 @@ mod owned;
 mod payload;
 pub(super) use descriptors::validate_raw_record_entries;
 pub use descriptors::{
-    RecordDescriptor, RecordDescriptorIter, RecordDescriptors, decode_record_descriptors,
+    RecordDescriptor, RecordDescriptorIter, RecordDescriptors, SingleRawParts,
+    decode_record_descriptors,
 };
 pub use owned::{OwnedRecord, OwnedRecordIter, OwnedRecords};
 pub use payload::RecordPayload;
