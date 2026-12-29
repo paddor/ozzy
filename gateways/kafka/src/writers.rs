@@ -10,10 +10,11 @@
 use crate::api::{error, sentinel};
 use crate::batch::{Batch, Codec, Invalid, Record};
 use crate::record;
+use crate::routes;
 use bytes::Bytes;
 use ozzy::{
-    BrokerLinkError, BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord,
-    SharedTopicWriter, SharedTopicWriterConfig, TopicWriterError, WriterError, nack,
+    BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord, SharedTopicWriter,
+    SharedTopicWriterConfig, TopicWriterError, WriterError,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -299,19 +300,16 @@ impl Writers {
         let opened = tokio::time::timeout_at(deadline, opened).await;
         let writer = match opened.map_err(|_| error::REQUEST_TIMED_OUT)? {
             Ok(writer) => Rc::new(Mutex::new(writer)),
-            Err(TopicWriterError::Broker(BrokerLinkError::Rejected {
-                code: nack::code::UNKNOWN_TOPIC,
-                ..
-            })) => return Err(error::UNKNOWN_TOPIC_OR_PARTITION),
-            // The gateway itself has no right to it.
-            Err(TopicWriterError::Broker(BrokerLinkError::Rejected {
-                code: nack::code::UNAUTHORIZED,
-                ..
-            })) => return Err(error::TOPIC_AUTHORIZATION_FAILED),
-            // Nothing was admitted, so the producer may send again.
             Err(failure) => {
-                eprintln!("ozzy-kafka: topic {name}: no writer: {failure}");
-                return Err(error::LEADER_NOT_AVAILABLE);
+                // Nothing was admitted, so the producer may send again.
+                let code = match &failure {
+                    TopicWriterError::Broker(failure) => routes::code(failure),
+                    _ => error::LEADER_NOT_AVAILABLE,
+                };
+                if code == error::LEADER_NOT_AVAILABLE {
+                    eprintln!("ozzy-kafka: topic {name}: no writer: {failure}");
+                }
+                return Err(code);
             }
         };
         let opened = Open {

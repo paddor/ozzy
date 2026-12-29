@@ -154,7 +154,7 @@ pub struct Describe {
 impl Describe {
     /// Read a request body. Every version is flexible.
     pub fn read(reader: &mut Reader<'_>, version: i16) -> Result<Self, Malformed> {
-        // The gateway has no authorization, so no operations to tell.
+        // The answer names no operations.
         let _include_cluster_authorized_operations = reader.bool()?;
         let endpoints = if version >= 1 { reader.i8()? } else { BROKERS };
         if version >= 2 {

@@ -17,15 +17,6 @@ pub struct Partition {
     pub max_bytes: i32,
 }
 
-/// The partitions of one topic in a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Topic<'a, P> {
-    /// The topic's name.
-    pub name: &'a str,
-    /// Its partitions, in request order.
-    pub partitions: Vec<P>,
-}
-
 /// A Fetch request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request<'a> {
@@ -35,8 +26,8 @@ pub struct Request<'a> {
     pub min_bytes: i32,
     /// Record bytes the answer takes at most, past its first batch.
     pub max_bytes: i32,
-    /// The topics, in request order.
-    pub topics: Vec<Topic<'a, Partition>>,
+    /// Each topic and its partitions, in request order.
+    pub topics: Vec<(&'a str, Vec<Partition>)>,
 }
 
 impl<'a> Request<'a> {
@@ -51,21 +42,10 @@ impl<'a> Request<'a> {
             // request names all its partitions.
             let (_session_id, _session_epoch) = (reader.i32()?, reader.i32()?);
         }
-        // A topic takes a name and a count at least; a partition its
-        // number, offset, and size.
-        let count = reader.array(flexible, 3)?;
-        let mut topics = Vec::with_capacity(count);
-        let mut room = most;
-        for _ in 0..count {
-            let name = reader.string(flexible)?;
-            let count = reader.array_within(flexible, 16, &mut room)?;
-            let mut partitions = Vec::with_capacity(count);
-            for _ in 0..count {
-                partitions.push(Partition::read(reader, version)?);
-            }
-            reader.tags(flexible)?;
-            topics.push(Topic { name, partitions });
-        }
+        // A partition takes its number, offset, and size.
+        let topics = reader.topics(flexible, 16, most, |reader| {
+            Partition::read(reader, version)
+        })?;
         if version >= 7 {
             skip_forgotten(reader, flexible)?;
         }
@@ -83,7 +63,7 @@ impl<'a> Request<'a> {
 }
 
 impl Partition {
-    /// Read one partition of a Fetch request.
+    /// Read one partition of a Fetch request, up to its tagged fields.
     fn read(reader: &mut Reader<'_>, version: i16) -> Result<Self, Malformed> {
         let index = reader.i32()?;
         let leader_epoch = if version >= 9 {
@@ -99,7 +79,6 @@ impl Partition {
             let _log_start_offset = reader.i64()?;
         }
         let max_bytes = reader.i32()?;
-        reader.tags(Api::Fetch.flexible(version))?;
         Ok(Self {
             index,
             leader_epoch,
@@ -151,31 +130,24 @@ pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Fetched
         // No fetch session.
         writer.i32(0);
     }
-    writer.count(Some(topics.len()), flexible);
-    for (name, partitions) in topics {
-        writer.string(name, flexible);
-        writer.count(Some(partitions.len()), flexible);
-        for partition in partitions {
-            writer.i32(partition.index);
-            writer.i16(partition.error);
-            writer.i64(partition.high_watermark);
-            // Last stable offset: without transactions, the high watermark.
-            writer.i64(partition.high_watermark);
-            if version >= 5 {
-                // Log start offset: unknown.
-                writer.i64(sentinel::NO_OFFSET);
-            }
-            // No aborted transactions.
-            writer.count(None, flexible);
-            if version >= 11 {
-                // No preferred read replica.
-                writer.i32(sentinel::NO_NODE);
-            }
-            writer.nullable_bytes(Some(&partition.records), flexible);
-            writer.tags(flexible);
+    writer.topics(flexible, topics, |writer, partition| {
+        writer.i32(partition.index);
+        writer.i16(partition.error);
+        writer.i64(partition.high_watermark);
+        // Last stable offset: without transactions, the high watermark.
+        writer.i64(partition.high_watermark);
+        if version >= 5 {
+            // Log start offset: unknown.
+            writer.i64(sentinel::NO_OFFSET);
         }
-        writer.tags(flexible);
-    }
+        // No aborted transactions.
+        writer.count(None, flexible);
+        if version >= 11 {
+            // No preferred read replica.
+            writer.i32(sentinel::NO_NODE);
+        }
+        writer.nullable_bytes(Some(&partition.records), flexible);
+    });
     writer.tags(flexible);
 }
 
@@ -195,31 +167,20 @@ pub fn read_list<'a>(
     reader: &mut Reader<'a>,
     version: i16,
     most: usize,
-) -> Result<Vec<Topic<'a, Asked>>, Malformed> {
+) -> Result<Vec<(&'a str, Vec<Asked>)>, Malformed> {
     let flexible = Api::ListOffsets.flexible(version);
     let _replica_id = reader.i32()?;
     if version >= 2 {
         let _isolation_level = reader.i8()?;
     }
-    let count = reader.array(flexible, 3)?;
-    let mut topics = Vec::with_capacity(count);
-    let mut room = most;
-    for _ in 0..count {
-        let name = reader.string(flexible)?;
-        let count = reader.array_within(flexible, 12, &mut room)?;
-        let mut partitions = Vec::with_capacity(count);
-        for _ in 0..count {
-            let index = reader.i32()?;
-            if version >= 4 {
-                let _leader_epoch = reader.i32()?;
-            }
-            let timestamp = reader.i64()?;
-            reader.tags(flexible)?;
-            partitions.push(Asked { index, timestamp });
+    let topics = reader.topics(flexible, 12, most, |reader| {
+        let index = reader.i32()?;
+        if version >= 4 {
+            let _leader_epoch = reader.i32()?;
         }
-        reader.tags(flexible)?;
-        topics.push(Topic { name, partitions });
-    }
+        let timestamp = reader.i64()?;
+        Ok(Asked { index, timestamp })
+    })?;
     reader.tags(flexible)?;
     Ok(topics)
 }
@@ -258,22 +219,15 @@ pub fn write_list(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Li
     if version >= 2 {
         writer.i32(0);
     }
-    writer.count(Some(topics.len()), flexible);
-    for (name, partitions) in topics {
-        writer.string(name, flexible);
-        writer.count(Some(partitions.len()), flexible);
-        for partition in partitions {
-            writer.i32(partition.index);
-            writer.i16(partition.error);
-            writer.i64(partition.timestamp);
-            writer.i64(partition.offset);
-            if version >= 4 {
-                writer.i32(partition.leader_epoch);
-            }
-            writer.tags(flexible);
+    writer.topics(flexible, topics, |writer, partition| {
+        writer.i32(partition.index);
+        writer.i16(partition.error);
+        writer.i64(partition.timestamp);
+        writer.i64(partition.offset);
+        if version >= 4 {
+            writer.i32(partition.leader_epoch);
         }
-        writer.tags(flexible);
-    }
+    });
     writer.tags(flexible);
 }
 

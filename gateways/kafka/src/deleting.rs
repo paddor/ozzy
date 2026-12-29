@@ -45,17 +45,7 @@ impl<'a> OffsetDelete<'a> {
     /// Read a request body that names at most `most` partitions.
     pub fn read(reader: &mut Reader<'a>, most: usize) -> Result<Self, Malformed> {
         let group = reader.string(false)?;
-        let count = reader.array(false, 6)?;
-        let mut room = most;
-        let mut topics = Vec::with_capacity(count.min(most));
-        for _ in 0..count {
-            let name = reader.string(false)?;
-            let count = reader.array_within(false, 4, &mut room)?;
-            let partitions = (0..count)
-                .map(|_| reader.i32())
-                .collect::<Result<Vec<_>, _>>()?;
-            topics.push((name, partitions));
-        }
+        let topics = reader.topics(false, 4, most, Reader::i32)?;
         Ok(Self { group, topics })
     }
 }
@@ -64,15 +54,10 @@ impl<'a> OffsetDelete<'a> {
 pub fn write_offsets(writer: &mut Writer<'_>, error: i16, topics: &[(&str, Vec<(i32, i16)>)]) {
     writer.i16(error);
     writer.i32(0);
-    writer.count(Some(topics.len()), false);
-    for (name, partitions) in topics {
-        writer.string(name, false);
-        writer.count(Some(partitions.len()), false);
-        for (partition, error) in partitions {
-            writer.i32(*partition);
-            writer.i16(*error);
-        }
-    }
+    writer.topics(false, topics, |writer, &(partition, error)| {
+        writer.i32(partition);
+        writer.i16(error);
+    });
 }
 
 /// Whether a consumer's subscription names `topic`. The subscription is

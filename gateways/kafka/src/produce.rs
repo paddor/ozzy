@@ -13,15 +13,6 @@ pub struct Partition<'a> {
     pub records: Option<&'a [u8]>,
 }
 
-/// The partitions of one topic in a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Topic<'a> {
-    /// The topic's name.
-    pub name: &'a str,
-    /// Its partitions, in request order.
-    pub partitions: Vec<Partition<'a>>,
-}
-
 /// A Produce request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request<'a> {
@@ -31,8 +22,8 @@ pub struct Request<'a> {
     pub acks: i16,
     /// How long the producer waits for confirmation, in milliseconds.
     pub timeout_ms: i32,
-    /// The topics, in request order.
-    pub topics: Vec<Topic<'a>>,
+    /// Each topic and its partitions, in request order.
+    pub topics: Vec<(&'a str, Vec<Partition<'a>>)>,
 }
 
 impl<'a> Request<'a> {
@@ -41,24 +32,13 @@ impl<'a> Request<'a> {
         let flexible = Api::Produce.flexible(version);
         let transactional = reader.nullable_string(flexible)?.is_some();
         let (acks, timeout_ms) = (reader.i16()?, reader.i32()?);
-        // A topic takes a name and a count at least; a partition its
-        // number and a length.
-        let count = reader.array(flexible, 3)?;
-        let mut topics = Vec::with_capacity(count);
-        let mut room = most;
-        for _ in 0..count {
-            let name = reader.string(flexible)?;
-            let count = reader.array_within(flexible, 5, &mut room)?;
-            let mut partitions = Vec::with_capacity(count);
-            for _ in 0..count {
-                let index = reader.i32()?;
-                let records = reader.nullable_bytes(flexible)?;
-                partitions.push(Partition { index, records });
-                reader.tags(flexible)?;
-            }
-            reader.tags(flexible)?;
-            topics.push(Topic { name, partitions });
-        }
+        // A partition takes its number and a length.
+        let topics = reader.topics(flexible, 5, most, |reader| {
+            Ok(Partition {
+                index: reader.i32()?,
+                records: reader.nullable_bytes(flexible)?,
+            })
+        })?;
         reader.tags(flexible)?;
         Ok(Self {
             transactional,
@@ -83,29 +63,22 @@ pub struct Appended {
 /// Write a Produce answer's body: each topic with its partitions.
 pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Appended>)]) {
     let flexible = Api::Produce.flexible(version);
-    writer.count(Some(topics.len()), flexible);
-    for (name, partitions) in topics {
-        writer.string(name, flexible);
-        writer.count(Some(partitions.len()), flexible);
-        for partition in partitions {
-            writer.i32(partition.index);
-            writer.i16(partition.error);
-            writer.i64(partition.base_offset);
-            // Log append time: records keep the producer's time.
-            writer.i64(sentinel::NO_TIMESTAMP);
-            if version >= 5 {
-                // Log start offset: not known to a producer's gateway.
-                writer.i64(sentinel::NO_OFFSET);
-            }
-            if version >= 8 {
-                // No per-record errors and no message.
-                writer.count(Some(0), flexible);
-                writer.nullable_string(None, flexible);
-            }
-            writer.tags(flexible);
+    writer.topics(flexible, topics, |writer, partition| {
+        writer.i32(partition.index);
+        writer.i16(partition.error);
+        writer.i64(partition.base_offset);
+        // Log append time: records keep the producer's time.
+        writer.i64(sentinel::NO_TIMESTAMP);
+        if version >= 5 {
+            // Log start offset: not known to a producer's gateway.
+            writer.i64(sentinel::NO_OFFSET);
         }
-        writer.tags(flexible);
-    }
+        if version >= 8 {
+            // No per-record errors and no message.
+            writer.count(Some(0), flexible);
+            writer.nullable_string(None, flexible);
+        }
+    });
     // Throttle time: the gateway never throttles.
     writer.i32(0);
     writer.tags(flexible);

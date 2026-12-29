@@ -203,17 +203,18 @@ fn fetch_requests_are_read_in_every_version() {
             (500, 1, 1 << 20)
         );
         let epoch = if version >= 9 { 7 } else { sentinel::NO_EPOCH };
-        let expected: Vec<Topic<'_, Partition>> = (topics.iter())
-            .map(|(name, partitions)| Topic {
-                name,
-                partitions: (partitions.iter())
+        let expected: Vec<(&str, Vec<Partition>)> = (topics.iter())
+            .map(|(name, partitions)| {
+                let partitions = partitions
+                    .iter()
                     .map(|&(index, offset, max_bytes)| Partition {
                         index,
                         leader_epoch: epoch,
                         offset,
                         max_bytes,
                     })
-                    .collect(),
+                    .collect();
+                (*name, partitions)
             })
             .collect();
         assert_eq!(read.topics, expected, "version {version}");
@@ -307,12 +308,13 @@ fn list_offsets_are_read_and_answered_in_every_version() {
         let mut reader = Reader::new(&request);
         let read = read_list(&mut reader, version, 3).unwrap();
         assert_eq!(reader.remaining(), 0, "version {version}");
-        let expected: Vec<Topic<'_, Asked>> = (asked.iter())
-            .map(|(name, partitions)| Topic {
-                name,
-                partitions: (partitions.iter())
+        let expected: Vec<(&str, Vec<Asked>)> = (asked.iter())
+            .map(|(name, partitions)| {
+                let partitions = partitions
+                    .iter()
                     .map(|&(index, timestamp)| Asked { index, timestamp })
-                    .collect(),
+                    .collect();
+                (*name, partitions)
             })
             .collect();
         assert_eq!(read, expected, "version {version}");

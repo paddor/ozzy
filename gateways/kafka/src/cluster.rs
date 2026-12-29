@@ -12,7 +12,7 @@ use crate::api::{error, sentinel};
 use crate::batch;
 use crate::catalog::{Catalog, Class};
 use crate::configs;
-use crate::fetch::{self, Asked, Listed};
+use crate::fetch::{Asked, Listed};
 use crate::metadata::{Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
 use crate::rights::Rights;
@@ -357,18 +357,18 @@ impl Cluster {
             _ => Some(error::INVALID_REQUIRED_ACKS),
         };
         let mut topics = Vec::with_capacity(request.topics.len());
-        for topic in &request.topics {
-            let allowed = rights.allows(TopicRight::Write, topic.name);
+        for (name, asked) in &request.topics {
+            let allowed = rights.allows(TopicRight::Write, name);
             let refused = refused.or((!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED));
-            let mut partitions = Vec::with_capacity(topic.partitions.len());
-            for partition in &topic.partitions {
+            let mut partitions = Vec::with_capacity(asked.len());
+            for partition in asked {
                 let admitted = match refused {
                     Some(code) => Err(code),
-                    None => self.admit(topic.name, partition, deadline).await,
+                    None => self.admit(name, partition, deadline).await,
                 };
                 partitions.push((partition.index, admitted));
             }
-            topics.push((topic.name, partitions));
+            topics.push((*name, partitions));
         }
         Produced {
             cluster: self,
@@ -500,21 +500,21 @@ impl Cluster {
     /// looked up at once.
     pub async fn list_offsets<'a>(
         &self,
-        topics: &[fetch::Topic<'a, Asked>],
+        topics: &[(&'a str, Vec<Asked>)],
         rights: &Rights,
     ) -> Vec<(&'a str, Vec<Listed>)> {
         let deadline = Instant::now() + self.leader_wait;
         let mut answered = Vec::with_capacity(topics.len());
-        for topic in topics {
-            let partitions = topic.partitions.iter();
-            if !rights.allows(TopicRight::Read, topic.name) {
+        for &(name, ref partitions) in topics {
+            let partitions = partitions.iter();
+            if !rights.allows(TopicRight::Read, name) {
                 let refused =
                     |asked: &Asked| Listed::refused(asked.index, error::TOPIC_AUTHORIZATION_FAILED);
-                answered.push((topic.name, partitions.map(refused).collect()));
+                answered.push((name, partitions.map(refused).collect()));
                 continue;
             }
-            let listed = partitions.map(|asked| self.list_offset(topic.name, *asked, deadline));
-            answered.push((topic.name, futures::future::join_all(listed).await));
+            let listed = partitions.map(|asked| self.list_offset(name, *asked, deadline));
+            answered.push((name, futures::future::join_all(listed).await));
         }
         answered
     }

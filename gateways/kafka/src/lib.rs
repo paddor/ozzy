@@ -165,9 +165,6 @@ impl Settings {
             admin: admin_address(config, broker, key.as_ref())?,
             target: deployment.target(Some(broker), key)?,
             cluster: deployment.identity().cluster.to_string(),
-            // TODO: create the groups topic `kafka-groups` through the SDK
-            // once the SDK can create topics, as Kafka creates its offsets
-            // topic on first use. Until then the deployment TOML declares it.
             // The groups topic is the gateway's own, not a Kafka topic.
             topics: {
                 (config.topics.iter())
