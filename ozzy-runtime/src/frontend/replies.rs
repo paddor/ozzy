@@ -309,8 +309,7 @@ fn class_allows(class: Class, packet: &ozzy_proto::Packet<'_>) -> bool {
         && (data || packet.payload.is_empty())
         && !matches!(
             packet.envelope.opcode,
-            Opcode::Prepare
-                | Opcode::Append
+            Opcode::Append
                 | Opcode::Subscribe
                 | Opcode::Unsubscribe
                 | Opcode::ProgressCommit

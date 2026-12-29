@@ -45,7 +45,6 @@ opcodes! {
     Unsubscribed = 0x28 => "`UNSUBSCRIBED`: confirm subscription cancellation.",
     ReplicaOpen = 0x30 => "`REPLICA_OPEN`: open a configured replica group.",
     ReplicaState = 0x31 => "`REPLICA_STATE`: report replica state and volatile receipt.",
-    Prepare = 0x32 => "`PREPARE`: replicate canonical operations.",
     PrepareOk = 0x33 => "`PREPARE_OK`: report contiguous replication evidence.",
     Commit = 0x34 => "`COMMIT`: announce the quorum-committed prefix.",
     StartViewChange = 0x35 => "`START_VIEW_CHANGE`: initiate a higher view.",
@@ -310,7 +309,7 @@ pub enum EnvelopeError {
     /// A response cannot be uncorrelated.
     #[error("response requires a nonzero request ID")]
     Correlation,
-    /// Only HELLO can omit the link session.
+    /// Only HELLO and the two publications omit the link session.
     #[error("command requires a negotiated link session")]
     Session,
     /// Invalid HELLO/WELCOME direction, correlation, session, or payload.

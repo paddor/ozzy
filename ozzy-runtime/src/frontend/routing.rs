@@ -221,10 +221,6 @@ impl RoutingTable {
         })
     }
     fn broker_target(&self, packet: ozzy_proto::Packet<'_>) -> Result<Target, RoutingError> {
-        // Normal replication uses PUB; addressed repair uses PrepareFlow.
-        if packet.envelope.opcode == Opcode::Prepare {
-            return Err(RoutingError::Command);
-        }
         let scope = wire::route(packet, self.limits)?;
         let class = if matches!(
             packet.envelope.opcode,

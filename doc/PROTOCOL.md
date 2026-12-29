@@ -185,7 +185,7 @@ Link rules:
 | `01..02` | HELLO, WELCOME |
 | `10..15` | APPEND, APPENDED, unassigned, unassigned, OPEN_PRODUCER, PRODUCER_OPENED |
 | `20..28` | SUBSCRIBE, SUBSCRIBED, RECORDS, ACK, PROGRESS_COMMIT, PROGRESS_COMMITTED, unassigned, UNSUBSCRIBE, UNSUBSCRIBED |
-| `30..3d` | REPLICA_OPEN, REPLICA_STATE, PREPARE, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK |
+| `30..3d` | REPLICA_OPEN, REPLICA_STATE, unassigned, PREPARE_OK, COMMIT, START_VIEW_CHANGE, DO_VIEW_CHANGE, START_VIEW, RECOVERY, RECOVERY_STATE, FETCH_OPS, OPS, SNAPSHOT_BEGIN, SNAPSHOT_CHUNK |
 | `40..43` | STATE_SNAPSHOT_REQUEST, STATE_SNAPSHOT, STATE_UPDATE, STATE_RESYNC |
 | `50..5a` | EXIT_VIEW, PREPARE_FLOW, PREPARE_PUB, RECORDS_PUB, REPLICA_RECEIPT, HISTORY_RETIRED, CLOCK_SAMPLE, REST, REST_OK, BEAT, HISTORY_PENDING |
 | `60..67` | GROUP_JOIN, GROUP_JOINED, GROUP_ASSIGN, GROUP_ASSIGNED, GROUP_INSPECT, GROUP_INSPECTED, GROUP_DELETE, GROUP_DELETED |
@@ -193,7 +193,6 @@ Link rules:
 
 - Unknown opcodes fail. Wire major 1 is the sole decoder. Only negotiated
   command families are usable.
-- Brokers reject plain PREPARE on PEER; they send PREPARE_FLOW or PREPARE_PUB.
 - General directory revision and update services are reserved.
 
 ## Topic lookup
@@ -561,8 +560,8 @@ voter, session, and configuration must match. Decoding grants no trust.
 | --- | ---: | --- |
 | REPLICA_OPEN | 128 | Outstanding tail `OpPosition`, available operation `u64`; nonzero request ID in envelope |
 | REPLICA_STATE | 204 | Receive epoch `u128`, revision `u64`, base/received `OpPosition`, received body bytes `u64`, repair limit `u64`, compact handle `u32` |
-| PREPARE | 164 + 86*N | First op, predecessor digest, commit position, list of canonical operation descriptors |
-| PREPARE_FLOW | 180 + 86*N | Receive epoch `u128`, then the same fields as PREPARE |
+| PREPARE_PUB | 164 + 86*N | First op, predecessor digest, commit position, list of canonical operation descriptors |
+| PREPARE_FLOW | 180 + 86*N | Receive epoch `u128`, then the same fields as PREPARE_PUB |
 | OPS | 196 + 86*N | Source descriptor, predecessor op position, list of canonical operation descriptors |
 | PREPARE_OK | 120 | Contiguous durable op position |
 | COMMIT | 120 | Committed op position |
@@ -576,7 +575,7 @@ voter, session, and configuration must match. Decoding grants no trust.
 | RECOVERY_STATE | 97, 194, or 350 | Echoed nonce `u128`, primary tag `u8`; if primary: writer generation `u128`, accepted and commit `OpPosition` |
 | FETCH_OPS | 200 | Source descriptor, predecessor op position, maximum operations `u32`, maximum canonical body bytes `u32` |
 
-PREPARE, PREPARE_FLOW, PREPARE_PUB, and OPS payloads concatenate canonical
+PREPARE_FLOW, PREPARE_PUB, and OPS payloads concatenate canonical
 bodies; all other replica payloads are empty. Descriptor (86 bytes):
 `op:u64, original_view:u64, kind:u16, canonical_body_bytes:u32, body_digest:32, op_digest:32`.
 
@@ -599,7 +598,7 @@ bodies; all other replica payloads are empty. Descriptor (86 bytes):
 | --- | --- |
 | 0 | Group ID (16 bytes), the common SUB topic |
 | 1 | `PREPARE_PUB` (`0x52`) envelope, no link session or request ID |
-| 2 | PREPARE metadata, including leader view and configuration digest |
+| 2 | PREPARE_PUB metadata, including leader view and configuration digest |
 | 3 | Shared canonical operation bodies |
 
 - One publication reaches both followers without recipient masks or credits.

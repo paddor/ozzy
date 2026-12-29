@@ -417,8 +417,7 @@ impl ReplicaActor {
             // Nothing asks for the rest.
             ReplicaMessage::HistoryPending(_)
             | ReplicaMessage::Recovery(wire::RecoveryMessage::State(_))
-            | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. })
-            | ReplicaMessage::Prepare(_) => {}
+            | ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { .. }) => {}
         }
         Ok(())
     }

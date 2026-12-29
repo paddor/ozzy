@@ -322,7 +322,7 @@ fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
 fn carries_records(message: &Message) -> bool {
     matches!(
         envelope(message).opcode,
-        Opcode::Prepare | Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops
+        Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops
     )
 }
 

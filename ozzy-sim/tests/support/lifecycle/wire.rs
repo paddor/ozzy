@@ -86,12 +86,6 @@ impl Packet {
                 std::mem::discriminant(&control),
                 control.scope().view
             ),
-            ReplicaMessage::Prepare(batch) => format!(
-                "prepare view={} ops={}..={}",
-                batch.scope().view,
-                batch.predecessor().op.0 + 1,
-                batch.end().op.0
-            ),
             ReplicaMessage::FetchOps(request) => format!(
                 "fetch view={} after={} tail={}",
                 request.scope.view, request.predecessor.op.0, request.source.accepted.op.0

@@ -432,8 +432,8 @@ fn owned_follower_writes_primary_validated_lz4_payload() {
     use ozzy_journal::operation::{canonical_body_digest, decode_append_summary};
     use ozzy_proto::{LinkSessionId, Offset, PartitionIncarnation};
     use ozzy_replication::wire::{
-        EncodeContext, PeerBinding, Prepare, ReplicaMessage, WireLimits, decode,
-        encode_prepare_metadata,
+        FlowMessage, PeerBinding, Prepare, PrepareBinding, ReplicaMessage, WireLimits,
+        bind_prepare, decode, encode_prepare_template,
     };
 
     let (mut controller, io) = setup();
@@ -468,15 +468,21 @@ fn owned_follower_writes_primary_validated_lz4_payload() {
         committed: Prefix::GENESIS,
         operations: &operations,
     };
+    let mut template = [0; 512];
+    let limits = WireLimits::default();
+    let length = encode_prepare_template(primary, prepare_message, &mut template, limits).unwrap();
+    let epoch = ozzy_replication::flow::ReceiveEpoch::new(1).unwrap();
     let mut metadata = [0; 512];
-    let wire = encode_prepare_metadata(
-        EncodeContext {
+    let header = bind_prepare(
+        (&template[..length], packed.len()),
+        PrepareBinding {
             sender: primary,
             session,
-            limits: WireLimits::default(),
+            epoch,
+            committed: Prefix::GENESIS,
         },
-        prepare_message,
         &mut metadata,
+        limits,
     )
     .unwrap();
     let binding = PeerBinding::new(
@@ -484,9 +490,11 @@ fn owned_follower_writes_primary_validated_lz4_payload() {
         primary,
         session,
     )
-    .unwrap();
-    let frames: [&[u8]; 3] = [&wire.header, &metadata[..wire.metadata_bytes], &packed];
-    let ReplicaMessage::Prepare(batch) = decode(&frames, binding, WireLimits::default()).unwrap()
+    .unwrap()
+    .with_receive_epoch(epoch);
+    let frames: [&[u8]; 3] = [&header, &metadata[..length], &packed];
+    let ReplicaMessage::Flow(FlowMessage::Prepare { batch, .. }) =
+        decode(&frames, binding, limits).unwrap()
     else {
         panic!("prepare");
     };

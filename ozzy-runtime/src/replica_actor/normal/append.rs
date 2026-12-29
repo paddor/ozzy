@@ -446,7 +446,7 @@ impl ReplicaActor {
         operations: &[Operation<'_>],
         payload: &Bytes,
     ) -> Result<[Option<Message>; 3], ActorError> {
-        let encoded = wire::encode_prepare_unbound(
+        let length = wire::encode_prepare_template(
             self.local,
             Prepare {
                 scope,
@@ -456,8 +456,11 @@ impl ReplicaActor {
             &mut self.link.metadata,
             self.link.wire_limits,
         )?;
-        let metadata = Bytes::copy_from_slice(&self.link.metadata[..encoded.metadata_bytes]);
-        if payload.len() != encoded.payload_bytes {
+        let metadata = Bytes::copy_from_slice(&self.link.metadata[..length]);
+        let bodies = operations
+            .iter()
+            .map(|operation| operation.canonical().body.len());
+        if payload.len() != bodies.sum::<usize>() {
             return Err(ActorError::history(HistoryReason::ProposalWindow));
         }
         let mut packets = [None, None, None];

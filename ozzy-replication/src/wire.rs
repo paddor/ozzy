@@ -30,9 +30,8 @@ mod transfer;
 pub use error::WireError;
 pub use flow::{FlowMessage, FlowProbe, FlowState, encode_flow_probe, encode_flow_state};
 pub use prepare::{
-    Operation, Operations, Prepare, PrepareBatch, PrepareEncoding, PrepareMetadata,
-    VerifiedOperation, encode_flow_prepare, encode_flow_prepare_metadata, encode_prepare,
-    encode_prepare_metadata, encode_prepare_unbound,
+    Operation, Operations, Prepare, PrepareBatch, PrepareBinding, VerifiedOperation, bind_prepare,
+    encode_flow_prepare, encode_prepare_template,
 };
 pub use recovery::{
     RecoveryMessage, RecoveryRequest, RecoveryState, encode_recovery, encode_recovery_state,
@@ -52,6 +51,18 @@ use crate::{
 };
 
 const COMMON_BYTES: usize = 80;
+
+/// The header of an encoded packet with a payload, and how much of the caller's
+/// metadata and payload buffers it uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Encoded {
+    /// First Ozzy frame.
+    pub header: [u8; ozzy_proto::ENVELOPE_BYTES],
+    /// Valid second-frame bytes.
+    pub metadata_bytes: usize,
+    /// Valid third-frame bytes.
+    pub payload_bytes: usize,
+}
 
 /// Authenticated peer and established session supplied by the transport adapter.
 ///
@@ -122,7 +133,7 @@ impl WireLimits {
     pub fn for_transfer(max_operations: usize, max_body_bytes: usize) -> Option<Self> {
         let fixed = transfer::FETCH_BYTES
             .max(transfer::OPS_FIXED_BYTES)
-            .max(prepare::BATCH_BYTES + 16)
+            .max(prepare::BATCH_BYTES)
             .next_multiple_of(16);
         Some(Self {
             envelope: EnvelopeLimits {
@@ -267,8 +278,6 @@ pub enum ReplicaMessage<'a> {
     Flow(FlowMessage<'a>),
     /// Fixed-size quorum/control evidence from the bound sender.
     Control(Control),
-    /// Hash-validated canonical bytes, still requiring application validation.
-    Prepare(PrepareBatch<'a>),
     /// Correlated bounded request for an independently pinned source lineage.
     FetchOps(FetchOps),
     /// Hash-validated response bytes, not a normal prepare or commit announcement.
@@ -340,7 +349,6 @@ pub fn route(packet: ozzy_proto::Packet<'_>, limits: EnvelopeLimits) -> Result<S
         packet.envelope.opcode,
         Opcode::ReplicaOpen
             | Opcode::ReplicaState
-            | Opcode::Prepare
             | Opcode::PrepareFlow
             | Opcode::PreparePub
             | Opcode::PrepareOk
@@ -364,11 +372,7 @@ pub fn route(packet: ozzy_proto::Packet<'_>, limits: EnvelopeLimits) -> Result<S
     }
     if !matches!(
         packet.envelope.opcode,
-        Opcode::Prepare
-            | Opcode::PrepareFlow
-            | Opcode::PreparePub
-            | Opcode::Ops
-            | Opcode::SnapshotChunk
+        Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops | Opcode::SnapshotChunk
     ) && !packet.payload.is_empty()
     {
         return Err(WireError::Payload);
@@ -450,12 +454,6 @@ fn decode_uncorrelated(
             }
             prepare::decode_prepare(scope, reader, payload, limits)
                 .map(|batch| ReplicaMessage::Flow(FlowMessage::Prepare { epoch, batch }))
-        }
-        Opcode::Prepare => {
-            if binding.receive_epoch.is_some() {
-                return Err(FlowError::Channel.into());
-            }
-            prepare::decode_prepare(scope, reader, payload, limits).map(ReplicaMessage::Prepare)
         }
         _ if !payload.is_empty() => Err(WireError::Payload),
         opcode => decode_control(scope, opcode, reader).map(ReplicaMessage::Control),

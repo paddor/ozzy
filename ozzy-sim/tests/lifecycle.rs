@@ -71,7 +71,7 @@ fn erased_store_reopens_nonvoting_and_recovers_before_supplying_a_new_quorum() {
 fn is_prepare(packet: &model::Packet) -> bool {
     matches!(
         packet.decode(),
-        ReplicaMessage::Prepare(_) | ReplicaMessage::Flow(FlowMessage::Prepare { .. })
+        ReplicaMessage::Flow(FlowMessage::Prepare { .. })
     )
 }
 

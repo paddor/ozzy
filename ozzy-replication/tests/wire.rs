@@ -14,8 +14,10 @@ use ozzy_journal::operation::{
 };
 use ozzy_proto::OperationId;
 use ozzy_proto::{GroupId, LinkSessionId, NodeId};
+use ozzy_replication::flow::ReceiveEpoch;
 use ozzy_replication::wire::{
-    Control, EncodeContext, PeerBinding, ReplicaMessage, WireLimits, decode, encode_control,
+    Control, EncodeContext, FlowMessage, PeerBinding, ReplicaMessage, WireLimits, decode,
+    encode_control,
 };
 use ozzy_replication::{
     Admission, JournalGeneration, NormalReplica, PipelineLimits, PreparedOperation,
@@ -34,6 +36,10 @@ fn configuration() -> Configuration {
         [node(0), node(1), node(2)],
     )
     .unwrap()
+}
+
+fn epoch() -> ReceiveEpoch {
+    ReceiveEpoch::new(20).unwrap()
 }
 
 fn session() -> LinkSessionId {
@@ -208,7 +214,7 @@ fn decoded_durable_ack_still_waits_for_the_primary_disk_boundary() {
 
 #[test]
 fn prepare_roundtrip_preserves_canonical_bodies_views_and_hash_chain() {
-    use ozzy_replication::wire::{Operation, Prepare, encode_prepare};
+    use ozzy_replication::wire::{Operation, Prepare, encode_flow_prepare};
     let mut scope = configuration().scope();
     scope.view = 2;
     let bodies: Vec<_> = [10, 11]
@@ -245,27 +251,30 @@ fn prepare_roundtrip_preserves_canonical_bodies_views_and_hash_chain() {
     };
     let mut metadata = [0xff; 512];
     let mut payload = [0xff; 64];
-    let encoded = encode_prepare(
+    let encoded = encode_flow_prepare(
         EncodeContext {
             sender: node(2),
             session: session(),
             limits: WireLimits::default(),
         },
+        epoch(),
         request,
         &mut metadata,
         &mut payload,
     )
     .unwrap();
-    assert_eq!(encoded.metadata_bytes, 336);
+    assert_eq!(encoded.metadata_bytes, 352);
     assert_eq!(encoded.payload_bytes, 32);
-    assert_eq!(&metadata[80..88], &1_u64.to_be_bytes());
-    assert_eq!(&metadata[88..120], &[0; 32]);
-    assert_eq!(&metadata[160..164], &2_u32.to_be_bytes());
-    assert_eq!(&metadata[180..182], &8_u16.to_be_bytes());
-    assert_eq!(&metadata[182..186], &16_u32.to_be_bytes());
-    let ReplicaMessage::Prepare(decoded) = decode(
-        &[&encoded.header, &metadata[..336], &payload[..32]],
-        PeerBinding::new(configuration(), node(2), session()).unwrap(),
+    assert_eq!(&metadata[96..104], &1_u64.to_be_bytes());
+    assert_eq!(&metadata[104..136], &[0; 32]);
+    assert_eq!(&metadata[176..180], &2_u32.to_be_bytes());
+    assert_eq!(&metadata[196..198], &8_u16.to_be_bytes());
+    assert_eq!(&metadata[198..202], &16_u32.to_be_bytes());
+    let ReplicaMessage::Flow(FlowMessage::Prepare { batch: decoded, .. }) = decode(
+        &[&encoded.header, &metadata[..352], &payload[..32]],
+        PeerBinding::new(configuration(), node(2), session())
+            .unwrap()
+            .with_receive_epoch(epoch()),
         WireLimits::default(),
     )
     .unwrap() else {
@@ -288,9 +297,10 @@ fn prepare_roundtrip_preserves_canonical_bodies_views_and_hash_chain() {
 }
 
 #[test]
-fn unbound_prepare_metadata_requires_real_framing_and_preserves_publication_bytes() {
+fn a_prepare_template_is_sent_only_after_it_is_bound() {
     use ozzy_replication::wire::{
-        Operation, Prepare, encode_prepare_metadata, encode_prepare_unbound, encode_publication,
+        Operation, Prepare, PrepareBinding, bind_prepare, encode_flow_prepare,
+        encode_prepare_template, encode_publication,
     };
     let scope = configuration().scope();
     let body = [11; 16];
@@ -314,53 +324,73 @@ fn unbound_prepare_metadata_requires_real_framing_and_preserves_publication_byte
     };
     let limits = WireLimits::default();
     let mut metadata = [0xff; 512];
-    let sizes = encode_prepare_unbound(node(0), prepare, &mut metadata, limits).unwrap();
+    let length = encode_prepare_template(node(0), prepare, &mut metadata, limits).unwrap();
+    let template = (&metadata[..length], body.len());
     let mut bound = [0xff; 512];
-    let wire = encode_prepare_metadata(
+    let link = PrepareBinding {
+        sender: node(0),
+        session: session(),
+        epoch: epoch(),
+        committed: operation.prefix(),
+    };
+    let header = bind_prepare(template, link, &mut bound, limits).unwrap();
+    // The same bytes as an encoder that knew the link from the start.
+    let mut expected = ([0xff; 512], [0xff; 16]);
+    let direct = encode_flow_prepare(
         EncodeContext {
             sender: node(0),
             session: session(),
             limits,
         },
-        prepare,
-        &mut bound,
+        epoch(),
+        Prepare {
+            committed: operation.prefix(),
+            ..prepare
+        },
+        &mut expected.0,
+        &mut expected.1,
     )
     .unwrap();
-    assert_eq!(sizes.metadata_bytes, wire.metadata_bytes);
-    assert_eq!(sizes.payload_bytes, body.len());
-    assert_eq!(metadata, bound);
-    let unbound: [&[u8]; 3] = [&[], &metadata[..sizes.metadata_bytes], &body];
-    let binding = PeerBinding::new(configuration(), node(0), session()).unwrap();
-    assert!(decode(&unbound, binding, limits).is_err());
-    let frames: [&[u8]; 3] = [&wire.header, &bound[..wire.metadata_bytes], &body];
-    assert!(decode(&frames, binding, limits).is_ok());
+    assert_eq!((header, length), (direct.header, direct.metadata_bytes));
+    assert_eq!((bound, body), expected);
+    let binding = PeerBinding::new(configuration(), node(0), session())
+        .unwrap()
+        .with_receive_epoch(epoch());
+    assert!(decode(&[&[], template.0, &body], binding, limits).is_err());
+    assert!(decode(&[&header, template.0, &body], binding, limits).is_err());
+    assert!(decode(&[&header, &bound[..length], &body], binding, limits).is_ok());
 
+    // A publication is the same whether its template was bound before or not.
     let mut published = [0xff; 512];
-    let expected =
-        encode_publication(node(0), &frames, operation.prefix(), &mut published, limits).unwrap();
     let mut output = [0xff; 512];
+    let committed = operation.prefix();
+    let expected =
+        encode_publication(node(0), template, committed, &mut published, limits).unwrap();
+    let from_bound = (&bound[..length], body.len());
     assert_eq!(
-        encode_publication(node(0), &unbound, operation.prefix(), &mut output, limits).unwrap(),
+        encode_publication(node(0), from_bound, committed, &mut output, limits).unwrap(),
         expected
     );
     assert_eq!(output, published);
+    assert!(encode_publication(node(1), template, committed, &mut output, limits).is_err());
 
-    for length in 0..sizes.metadata_bytes {
+    for short in 0..length {
         let mut truncated = [0xab; 512];
         assert!(
-            encode_prepare_unbound(node(0), prepare, &mut truncated[..length], limits).is_err()
+            encode_prepare_template(node(0), prepare, &mut truncated[..short], limits).is_err()
         );
         assert_eq!(truncated, [0xab; 512]);
     }
     let mut invalid = [0xab; 512];
     assert!(
-        encode_prepare_unbound(NodeId::from_bytes([0; 16]), prepare, &mut invalid, limits).is_err()
+        encode_prepare_template(NodeId::from_bytes([0; 16]), prepare, &mut invalid, limits)
+            .is_err()
     );
     assert_eq!(invalid, [0xab; 512]);
 }
 
-fn one_prepare() -> ([u8; 64], [u8; 250], [u8; 16]) {
-    use ozzy_replication::wire::{Operation, Prepare, encode_prepare};
+fn one_prepare() -> ([u8; 64], [u8; 266], [u8; 16]) {
+    use ozzy_replication::wire::{Operation, Prepare, encode_flow_prepare};
     let scope = configuration().scope();
     let body = [10; 16];
     let canonical = CanonicalOperation {
@@ -373,14 +403,15 @@ fn one_prepare() -> ([u8; 64], [u8; 250], [u8; 16]) {
         body: &body,
     };
     let operation = Operation::from_verified(canonical, canonical_body_digest(&body));
-    let mut metadata = [0; 250];
+    let mut metadata = [0; 266];
     let mut payload = [0; 16];
-    let encoded = encode_prepare(
+    let encoded = encode_flow_prepare(
         EncodeContext {
             sender: node(0),
             session: session(),
             limits: WireLimits::default(),
         },
+        epoch(),
         Prepare {
             scope,
             committed: Prefix::GENESIS,
@@ -396,19 +427,21 @@ fn one_prepare() -> ([u8; 64], [u8; 250], [u8; 16]) {
 #[test]
 fn prepare_rejects_malformed_counts_chains_digests_and_trailing_bytes() {
     use ozzy_replication::wire::WireError;
-    let binding = PeerBinding::new(configuration(), node(0), session()).unwrap();
+    let binding = PeerBinding::new(configuration(), node(0), session())
+        .unwrap()
+        .with_receive_epoch(epoch());
     let limits = WireLimits::default();
     let (header, metadata, payload) = one_prepare();
     for (offset, value, expected) in [
-        (163, 0, WireError::Limit),    // Empty operation list.
-        (160, 0xff, WireError::Limit), // Huge count, rejected before descriptor work.
-        (171, 2, WireError::Chain),    // Operation number gap.
-        (179, 1, WireError::Chain),    // Original view beyond active view.
-        (181, 0xff, WireError::OperationKind(255)),
-        (185, 0, WireError::Limit),   // Empty canonical body.
-        (185, 17, WireError::Length), // Body extends past payload.
-        (186, metadata[186] ^ 1, WireError::Digest),
-        (218, metadata[218] ^ 1, WireError::Digest),
+        (179, 0, WireError::Limit),    // Empty operation list.
+        (176, 0xff, WireError::Limit), // Huge count, rejected before descriptor work.
+        (187, 2, WireError::Chain),    // Operation number gap.
+        (195, 1, WireError::Chain),    // Original view beyond active view.
+        (197, 0xff, WireError::OperationKind(255)),
+        (201, 0, WireError::Limit),   // Empty canonical body.
+        (201, 17, WireError::Length), // Body extends past payload.
+        (202, metadata[202] ^ 1, WireError::Digest),
+        (234, metadata[234] ^ 1, WireError::Digest),
     ] {
         let mut bad = metadata;
         bad[offset] = value;
@@ -437,7 +470,7 @@ fn prepare_rejects_malformed_counts_chains_digests_and_trailing_bytes() {
         );
     }
     let mut long_header = header;
-    long_header[56..60].copy_from_slice(&251_u32.to_be_bytes());
+    long_header[56..60].copy_from_slice(&267_u32.to_be_bytes());
     let mut trailing = metadata.to_vec();
     trailing.push(0);
     assert_eq!(
@@ -499,7 +532,7 @@ fn peer_session_and_configuration_mismatches_cannot_reach_the_core() {
 
 #[test]
 fn encoding_rejections_leave_reusable_output_buffers_unchanged() {
-    use ozzy_replication::wire::{Operation, Prepare, WireError, encode_prepare};
+    use ozzy_replication::wire::{Operation, Prepare, WireError, encode_flow_prepare};
     let scope = configuration().scope();
     let body = [10; 16];
     let canonical = CanonicalOperation {
@@ -521,14 +554,14 @@ fn encoding_rejections_leave_reusable_output_buffers_unchanged() {
         operations: &operations,
     };
     for (metadata_capacity, payload_capacity, max_operations, expected) in [
-        (249, 16, 1, WireError::Capacity),
-        (250, 15, 1, WireError::Capacity),
-        (250, 16, 0, WireError::Limit),
+        (265, 16, 1, WireError::Capacity),
+        (266, 15, 1, WireError::Capacity),
+        (266, 16, 0, WireError::Limit),
     ] {
-        let mut metadata = [0xaa; 250];
+        let mut metadata = [0xaa; 266];
         let mut payload = [0xbb; 16];
         assert_eq!(
-            encode_prepare(
+            encode_flow_prepare(
                 EncodeContext {
                     sender: node(0),
                     session: session(),
@@ -537,13 +570,14 @@ fn encoding_rejections_leave_reusable_output_buffers_unchanged() {
                         ..WireLimits::default()
                     }
                 },
+                epoch(),
                 request,
                 &mut metadata[..metadata_capacity],
                 &mut payload[..payload_capacity]
             ),
             Err(expected)
         );
-        assert_eq!(metadata, [0xaa; 250]);
+        assert_eq!(metadata, [0xaa; 266]);
         assert_eq!(payload, [0xbb; 16]);
     }
     let mut metadata = [0xaa; 120];

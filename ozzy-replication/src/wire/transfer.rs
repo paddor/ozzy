@@ -7,9 +7,9 @@ use super::prepare::{
     Chain, DecodedBatch, decode_batch, metadata_length, validate_batch, write_batch,
 };
 use super::{
-    COMMON_BYTES, ControlEncoding, EncodeContext, Incoming, Operation, Operations, PeerBinding,
-    PrepareEncoding, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer,
-    validate_prefix, validate_scope,
+    COMMON_BYTES, ControlEncoding, EncodeContext, Encoded, Incoming, Operation, Operations,
+    PeerBinding, ReadFields, Reader, WireError, WireLimits, WriteFields, Writer, validate_prefix,
+    validate_scope,
 };
 use crate::{JournalGeneration, LogSource, Prefix, Scope};
 
@@ -139,7 +139,7 @@ pub fn encode_ops(
     operations: &[Operation<'_>],
     metadata: &mut [u8],
     payload: &mut [u8],
-) -> Result<PrepareEncoding, WireError> {
+) -> Result<Encoded, WireError> {
     let EncodeContext {
         sender,
         session,
@@ -187,7 +187,7 @@ pub fn encode_ops(
     write_source(&mut writer, request.source)?;
     writer.prefix(request.predecessor)?;
     write_batch(&mut writer, Some(payload), operations)?;
-    Ok(PrepareEncoding {
+    Ok(Encoded {
         header,
         metadata_bytes,
         payload_bytes,

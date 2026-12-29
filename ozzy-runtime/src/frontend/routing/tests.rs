@@ -354,11 +354,6 @@ fn routing_class_does_not_validate_broker_payload_or_allow_legacy_prepare() {
         table.route(&message(envelope), binding).unwrap().class,
         Class::Data
     );
-    envelope.opcode = Opcode::Prepare;
-    assert!(matches!(
-        table.route(&message(envelope), binding),
-        Err(RoutingError::Command)
-    ));
     envelope.opcode = Opcode::Commit;
     assert!(matches!(
         table.route(&message(envelope), binding),

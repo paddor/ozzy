@@ -164,7 +164,7 @@ pub fn encode_recovery_state(
     })
 }
 
-/// Encode full-WAL `RECOVERY` without allocations or output mutation on error.
+/// Encode `RECOVERY`. Rejection leaves the output unchanged.
 pub fn encode_recovery(
     sender: NodeId,
     session: LinkSessionId,

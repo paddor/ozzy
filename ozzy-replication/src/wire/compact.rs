@@ -48,7 +48,7 @@ impl CompactState {
         Ok(())
     }
 
-    /// Exact network order: opcode, u32 handle, five u64 counters.
+    /// Exact network order: opcode, `u32` handle, three `u64` counters.
     pub fn encode(self) -> Result<[u8; COMPACT_STATE_BYTES], WireError> {
         self.validate()?;
         let mut bytes = [0; COMPACT_STATE_BYTES];

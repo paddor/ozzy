@@ -379,11 +379,13 @@ fn blocked_data(publication: bool) {
     let mut held = held.expect("follower data reached transport");
     if publication {
         actors[1].enable_publication();
-        let frames = std::array::from_fn::<_, 3, _>(|i| held.part_slice(i + 1).unwrap());
         let mut metadata = vec![0; 4096];
         let encoded = ozzy_replication::wire::encode_publication(
             NodeId::from_bytes([1; 16]),
-            &frames,
+            (
+                held.part_slice(2).unwrap(),
+                held.part_slice(3).unwrap().len(),
+            ),
             Prefix::GENESIS,
             &mut metadata,
             ozzy_replication::wire::WireLimits::default(),

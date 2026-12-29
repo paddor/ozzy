@@ -264,7 +264,7 @@ fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
 }
 
 #[test]
-fn wrong_epoch_is_rejected_before_body_hashing_and_legacy_cannot_bypass_credit() {
+fn wrong_epoch_is_rejected_before_body_hashing() {
     let bodies = bodies();
     let ops = operations(&bodies);
     let prepare = Prepare {
@@ -315,29 +315,6 @@ fn wrong_epoch_is_rejected_before_body_hashing_and_legacy_cannot_bypass_credit()
             WireLimits::default()
         ),
         Err(WireError::Digest)
-    );
-    let legacy = wire::encode_prepare(
-        wire::EncodeContext {
-            sender: node(0),
-            session: session(),
-            limits: WireLimits::default(),
-        },
-        prepare,
-        &mut metadata,
-        &mut payload,
-    )
-    .unwrap();
-    assert_eq!(
-        wire::decode(
-            &[
-                &legacy.header,
-                &metadata[..legacy.metadata_bytes],
-                &payload[..legacy.payload_bytes]
-            ],
-            binding(0).with_receive_epoch(epoch()),
-            WireLimits::default()
-        ),
-        Err(WireError::Flow(FlowError::Channel))
     );
 }
 

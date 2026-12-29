@@ -297,7 +297,6 @@ impl Replica {
                 self.acknowledge_cursor(packet.from, &message);
                 self.receive_control(packet.from, message, now);
             }
-            ReplicaMessage::Prepare(_) => unreachable!("epoch binding rejects legacy data"),
             ReplicaMessage::FetchOps(request) => {
                 if request.scope == self.driver.as_ref().unwrap().scope()
                     && let Some(history) = self
