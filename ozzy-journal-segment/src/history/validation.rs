@@ -87,21 +87,21 @@ impl<F> SegmentWork<F> {
         }
     }
 
-    pub(super) fn advance<S: super::Source>(
+    pub(super) fn advance(
         &mut self,
-        history: &super::HistoryState<S>,
+        history: &super::HistoryState,
         index: usize,
         clock: StepClock,
         progressed: bool,
     ) -> Result<bool, HistoryError> {
-        let reference = history.pin.references()[index];
+        let reference = history.frozen.pin.references[index];
         let mut progressed = progressed;
         if self.decoding.is_none()
             && history.bytes.len() >= SEGMENT_HEADER_BYTES
             && clock.allows(progressed)
         {
             let header = crate::decode_segment_header(&history.bytes[..SEGMENT_HEADER_BYTES])?;
-            if !reference.matches_header(history.identity.group_id, &header) {
+            if !reference.matches_header(history.frozen.identity.group_id, &header) {
                 return Err(HistoryError::Source);
             }
             let walk = GroupWalk::new(&header, self.first_group_number, self.first_chain);
@@ -126,27 +126,24 @@ impl<F> SegmentWork<F> {
         else {
             return Ok(false);
         };
-        if walk.digest.finish() != history.seal(index).digest
-            || super::before(walk.chain) != history.segment_end(index)
+        if walk.digest.finish() != history.frozen.seal(index).digest
+            || super::before(walk.chain) != history.frozen.segment_end(index)
         {
             return Err(HistoryError::Source);
         }
         Ok(true)
     }
 
-    fn decode_next<S: super::Source>(
-        &mut self,
-        history: &super::HistoryState<S>,
-    ) -> Result<bool, HistoryError> {
+    fn decode_next(&mut self, history: &super::HistoryState) -> Result<bool, HistoryError> {
         let Some((header, walk)) = self.decoding.as_mut() else {
             return Ok(false);
         };
-        let start = walk.next_start(history.decode)?;
+        let start = walk.next_start(history.frozen.decode)?;
         let group = match crate::decode_group(
             header,
             start,
             &history.bytes[walk.offset as usize..],
-            history.decode,
+            history.frozen.decode,
         ) {
             Ok(group) => group,
             Err(CodecError::Truncated { .. }) if history.bytes.len() < self.length => {
@@ -157,7 +154,7 @@ impl<F> SegmentWork<F> {
         for operation in &group.operations {
             history.check_operation(operation)?;
         }
-        walk.advance(&group, history.decode)?;
+        walk.advance(&group, history.frozen.decode)?;
         Ok(true)
     }
 }

@@ -69,7 +69,15 @@ impl Validation {
         budget: StorageValidationBudget,
     ) -> Result<Option<StorageValidationStep>, Error> {
         let started = Instant::now();
-        let Some(reference) = self.history.state.pin.references.get(self.next).copied() else {
+        let Some(reference) = self
+            .history
+            .state
+            .frozen
+            .pin
+            .references
+            .get(self.next)
+            .copied()
+        else {
             return Ok(None);
         };
         // The open segment lives here during a step and in `self.active`
@@ -116,13 +124,13 @@ impl Validation {
             segment_id: reference.segment_id,
             checked_bytes: read as u64,
             segment_complete: complete,
-            remaining_segments: self.history.state.pin.references.len() - self.next,
+            remaining_segments: self.history.state.frozen.pin.references.len() - self.next,
         }))
     }
 
     async fn open(&mut self) -> Result<SegmentWork<Handle>, Error> {
-        let reference = self.history.state.pin.references[self.next];
-        let seal = self.history.state.seal(self.next);
+        let reference = self.history.state.frozen.pin.references[self.next];
+        let seal = self.history.state.frozen.seal(self.next);
         let length = usize::try_from(seal.valid_bytes).map_err(|_| Error::Capacity)?;
         if length > self.history.state.bytes.capacity() || length < SEGMENT_HEADER_BYTES {
             return Err(Error::Source);

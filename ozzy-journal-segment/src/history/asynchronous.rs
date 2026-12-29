@@ -4,14 +4,13 @@ mod validation;
 pub use validation::Validation;
 
 use super::{
-    HistoryChunk, HistoryError as Error, HistoryState, Source, before, largest_captured_prefix,
-    reserve_buffers, validate_segment_capacities,
+    Captured, Frozen, HistoryChunk, HistoryError as Error, HistoryState, before,
+    validate_segment_capacities,
 };
 use crate::{
-    Digest, GroupIdentity, JournalLimits, LogPosition, Manifest, SealedSegment, SegmentReference,
-    WriterPosition,
+    Digest, GroupIdentity, JournalLimits, LogPosition, Manifest, SealedSegment, WriterPosition,
     async_files::{Access, Span},
-    retention::{PinRegistry, PreparedSegmentLease},
+    retention::PinRegistry,
 };
 use ozzy_io::{Handle, OpenMode, Operation};
 use ozzy_journal::progress::JournalGeneration;
@@ -21,27 +20,9 @@ use std::{path::PathBuf, rc::Rc};
 /// Cold reads await file jobs; cached positions and byte validation stay local.
 #[derive(Debug)]
 pub struct History {
-    state: HistoryState<Rc<Captured>>,
+    state: HistoryState,
     access: Access,
     chunk: usize,
-}
-
-#[derive(Debug)]
-struct Captured {
-    root: PathBuf,
-    references: Vec<SegmentReference>,
-    _leases: Vec<PreparedSegmentLease>,
-}
-
-impl Source for Rc<Captured> {
-    fn references(&self) -> &[SegmentReference] {
-        &self.references
-    }
-}
-impl Captured {
-    fn path(&self, at: usize) -> PathBuf {
-        self.root.join(self.references[at].file_name())
-    }
 }
 
 /// Immutable segment metadata and temporary deletion protection, without
@@ -49,18 +30,9 @@ impl Captured {
 /// A donor keeps this while a detached reader is canceled or its cache is lost.
 #[derive(Debug, Clone)]
 pub struct Metadata {
-    pin: Rc<Captured>,
+    frozen: Frozen,
     access: Access,
     chunk: usize,
-    identity: GroupIdentity,
-    generation: JournalGeneration,
-    configuration_epoch: u64,
-    promised_view: u64,
-    through: LogPosition,
-    physical_through: LogPosition,
-    active_seal: SealedSegment,
-    decode: crate::DecodeLimits,
-    operations: crate::OperationLimits,
     max_segment_bytes: usize,
 }
 
@@ -68,27 +40,8 @@ impl Metadata {
     /// Allocate one bounded reader of the same frozen source, with empty cache.
     /// Owners must separately limit simultaneously executing reader jobs.
     pub fn reader(&self) -> Result<History, Error> {
-        let maximum = largest_captured_prefix(&self.pin.references, self.active_seal)?;
-        let (bytes, entries, entry_limit) = reserve_buffers(maximum, self.max_segment_bytes)?;
         Ok(History {
-            state: HistoryState {
-                pin: self.pin.clone(),
-                identity: self.identity,
-                generation: self.generation,
-                configuration_epoch: self.configuration_epoch,
-                promised_view: self.promised_view,
-                through: self.through,
-                physical_through: self.physical_through,
-                active_seal: self.active_seal,
-                decode: self.decode,
-                operations: self.operations,
-                bytes,
-                entries,
-                entry_limit,
-                loaded: None,
-                #[cfg(test)]
-                full_scans: std::cell::Cell::new(0),
-            },
+            state: HistoryState::new(self.frozen.clone(), self.max_segment_bytes)?,
             access: self.access.clone(),
             chunk: self.chunk,
         })
@@ -122,8 +75,6 @@ impl History {
             valid_bytes: written.0.end_offset(),
             digest: written.1,
         };
-        let maximum = largest_captured_prefix(&manifest.segments, active_seal)?;
-        let (bytes, entries, entry_limit) = reserve_buffers(maximum, max_segment_bytes)?;
         let leases = manifest
             .segments
             .iter()
@@ -131,29 +82,24 @@ impl History {
             .collect::<Result<Vec<_>, _>>()
             .map_err(crate::DirectoryError::from)?;
         let through = before(written.0.next_chain());
+        let frozen = Frozen {
+            pin: Rc::new(Captured {
+                root,
+                references: manifest.segments.clone(),
+                _leases: leases,
+            }),
+            identity: manifest.identity,
+            generation: written.0.generation(),
+            configuration_epoch: manifest.configuration_epoch,
+            promised_view: manifest.promised_view,
+            through,
+            physical_through: through,
+            active_seal,
+            decode: limits.decode,
+            operations: limits.operations,
+        };
         Ok(Self {
-            state: HistoryState {
-                pin: Rc::new(Captured {
-                    root,
-                    references: manifest.segments.clone(),
-                    _leases: leases,
-                }),
-                identity: manifest.identity,
-                generation: written.0.generation(),
-                configuration_epoch: manifest.configuration_epoch,
-                promised_view: manifest.promised_view,
-                through,
-                physical_through: through,
-                active_seal,
-                decode: limits.decode,
-                operations: limits.operations,
-                bytes,
-                entries,
-                entry_limit,
-                loaded: None,
-                #[cfg(test)]
-                full_scans: std::cell::Cell::new(0),
-            },
+            state: HistoryState::new(frozen, max_segment_bytes)?,
             access,
             chunk: limits.io.chunk_bytes,
         })
@@ -161,25 +107,16 @@ impl History {
 
     /// Exact group, node, volume, store, and store-generation binding.
     pub const fn identity(&self) -> GroupIdentity {
-        self.state.identity()
+        self.state.frozen.identity
     }
 
     /// Capture metadata only. Retaining this does not retain the encoded-segment
     /// arena, and creating another reader cannot extend the captured prefix.
     pub fn metadata(&self) -> Metadata {
         Metadata {
-            pin: self.state.pin.clone(),
+            frozen: self.state.frozen.clone(),
             access: self.access.clone(),
             chunk: self.chunk,
-            identity: self.state.identity,
-            generation: self.state.generation,
-            configuration_epoch: self.state.configuration_epoch,
-            promised_view: self.state.promised_view,
-            through: self.state.through,
-            physical_through: self.state.physical_through,
-            active_seal: self.state.active_seal,
-            decode: self.state.decode,
-            operations: self.state.operations,
             max_segment_bytes: self.state.bytes.capacity(),
         }
     }
@@ -194,9 +131,9 @@ impl History {
         if !self.extends_checked(previous, index) {
             return Ok(false);
         }
-        let new = self.state.pin.references[index];
-        let target =
-            usize::try_from(self.state.seal(index).valid_bytes).map_err(|_| Error::Capacity)?;
+        let new = self.state.frozen.pin.references[index];
+        let target = usize::try_from(self.state.frozen.seal(index).valid_bytes)
+            .map_err(|_| Error::Capacity)?;
         let capacity = usize::try_from(new.capacity).map_err(|_| Error::Capacity)?;
         let extra = (capacity - target).min(16 * 1024 * 1024);
         previous
@@ -226,17 +163,12 @@ impl History {
     fn extends_checked(&self, previous: &Self, index: usize) -> bool {
         let (Some(loaded), Some(old), Some(new)) = (
             previous.state.loaded.as_ref(),
-            previous.state.pin.references.get(index),
-            self.state.pin.references.get(index),
+            previous.state.frozen.pin.references.get(index),
+            self.state.frozen.pin.references.get(index),
         ) else {
             return false;
         };
-        let same_source = self.state.identity == previous.state.identity
-            && self.state.generation == previous.state.generation
-            && self.state.configuration_epoch == previous.state.configuration_epoch
-            && self.state.promised_view == previous.state.promised_view
-            && self.state.decode == previous.state.decode
-            && self.state.operations == previous.state.operations;
+        let same_source = self.state.frozen.same_source(&previous.state.frozen);
         let same_segment = (
             old.segment_id,
             old.file_generation,
@@ -250,24 +182,24 @@ impl History {
             new.first_chain,
             new.capacity,
         );
-        let seal = self.state.seal(index);
+        let seal = self.state.frozen.seal(index);
         let intact_prefix = loaded.walk.offset == previous.state.bytes.len() as u64
-            && loaded.walk.digest.finish() == previous.state.seal(index).digest
+            && loaded.walk.digest.finish() == previous.state.frozen.seal(index).digest
             && loaded.walk.offset <= seal.valid_bytes
             && !(loaded.walk.offset == seal.valid_bytes
                 && loaded.walk.digest.finish() != seal.digest);
-        let (before, after) = (previous.state.through, self.state.through);
+        let (before, after) = (previous.state.frozen.through, self.state.frozen.through);
         let forward = before.op_number < after.op_number || before == after;
         same_source && same_segment && intact_prefix && forward
     }
 
     /// Journal-owner generation fencing these captured bytes or completions.
     pub const fn generation(&self) -> JournalGeneration {
-        self.state.generation()
+        self.state.frozen.generation
     }
     /// Exact upper canonical operation prefix visible through this capture.
     pub const fn through(&self) -> LogPosition {
-        self.state.through()
+        self.state.frozen.through
     }
     /// Exact canonical prefix immediately before captured history.
     pub fn predecessor(&self) -> LogPosition {
@@ -303,7 +235,7 @@ impl History {
         if self.position(through.op_number).await? != Some(through) {
             return Err(Error::Source);
         }
-        self.state.through = through;
+        self.state.frozen.through = through;
         Ok(self)
     }
 
@@ -312,10 +244,10 @@ impl History {
             && loaded.index == at
         {
             let start = usize::try_from(loaded.walk.offset).map_err(|_| Error::Capacity)?;
-            let seal = self.state.seal(at);
+            let seal = self.state.frozen.seal(at);
             if loaded.walk.offset == seal.valid_bytes {
                 return if loaded.walk.digest.finish() == seal.digest
-                    && before(loaded.walk.chain) == self.state.segment_end(at)
+                    && before(loaded.walk.chain) == self.state.frozen.segment_end(at)
                 {
                     Ok(())
                 } else {
@@ -327,8 +259,8 @@ impl History {
         self.state.loaded = None;
         self.state.entries.clear();
         self.state.bytes.clear();
-        let reference = self.state.pin.references[at];
-        let seal = self.state.seal(at);
+        let reference = self.state.frozen.pin.references[at];
+        let seal = self.state.frozen.seal(at);
         let length = usize::try_from(seal.valid_bytes).map_err(|_| Error::Capacity)?;
         if seal.valid_bytes > reference.capacity || length > self.state.bytes.capacity() {
             return Err(Error::Source);
@@ -353,9 +285,9 @@ impl History {
     /// Read the loaded segment's newly sealed bytes after its checked prefix
     /// of `start` bytes, then check and index only the new groups.
     async fn extend(&mut self, at: usize, start: usize) -> Result<(), Error> {
-        let seal = self.state.seal(at);
+        let seal = self.state.frozen.seal(at);
         let length = usize::try_from(seal.valid_bytes).map_err(|_| Error::Capacity)?;
-        let reference = self.state.pin.references[at];
+        let reference = self.state.frozen.pin.references[at];
         if start > length || seal.valid_bytes > reference.capacity {
             return Err(Error::Source);
         }
@@ -383,11 +315,11 @@ impl History {
     /// Open a captured segment file whose length covers its seal and stays
     /// within its capacity.
     async fn open_segment(&self, at: usize) -> Result<Handle, Error> {
-        let reference = self.state.pin.references[at];
-        let seal = self.state.seal(at);
+        let reference = self.state.frozen.pin.references[at];
+        let seal = self.state.frozen.seal(at);
         let file = self
             .access
-            .open(self.state.pin.path(at), OpenMode::Read, false, false)
+            .open(self.state.frozen.pin.path(at), OpenMode::Read, false, false)
             .await?;
         let actual = self.access.length(&file).await?;
         if actual < seal.valid_bytes || actual > reference.capacity {
