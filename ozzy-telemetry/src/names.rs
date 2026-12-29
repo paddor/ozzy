@@ -132,7 +132,7 @@ counters! {
 }
 
 events! {
-    /// Opt-in replication events. Counts describe transport policy, never votes.
+    /// Events of brokers and SDKs. Counts describe what was sent, never votes.
     Event, EVENT_NAMES, EVENT_KINDS {
         /// Cumulative processing intent observed by its SDK owner.
         ProcessingReady => "processing_ready",

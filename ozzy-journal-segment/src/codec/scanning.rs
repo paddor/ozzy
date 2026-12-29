@@ -1,4 +1,4 @@
-//! Shared scan state for synchronous tooling and cooperative shard recovery.
+//! Scan state of one segment image, advanced in bounded steps.
 
 use super::{
     CodecError, DecodeLimits, DecodedGroup, DecodedOperation, ENTRY_HEADER_BYTES, ENTRY_MAGIC,

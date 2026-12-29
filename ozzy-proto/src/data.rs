@@ -299,8 +299,8 @@ pub enum CodecError {
     /// Invalid confirmation position or progress beyond the received prefix.
     #[error("invalid data confirmation position")]
     Position,
-    /// Unsupported reader mode, delivery requirement, or progress evidence.
-    #[error("unsupported reader profile")]
+    /// Unsupported record encoding, command profile, or progress evidence.
+    #[error("unsupported encoding or command profile")]
     Profile,
 }
 

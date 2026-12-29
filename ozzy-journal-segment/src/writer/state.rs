@@ -5,7 +5,7 @@ use super::{
     SegmentDigestBuilder, SegmentHeader, WriterError, WriterPosition, io,
 };
 
-/// Sans-I/O segment state shared by asynchronous and blocking file executors.
+/// State of the segment being written, without file access.
 #[derive(Debug)]
 pub struct SegmentState {
     pub(super) generation: JournalGeneration,

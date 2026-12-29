@@ -153,8 +153,7 @@ impl<'a> AppendRecords<'a> {
         Self::with_lengths(descriptors, lengths, payload, count)
     }
 
-    /// Remaining canonical descriptor and payload bytes. These borrowed slices
-    /// let an owner record byte positions while admitting immutable history.
+    /// Remaining part lengths of the compact table, if the batch has one.
     pub fn tiny_lengths(&self) -> Option<&'a [u8]> {
         self.lengths.as_ref().map(Reader::rest)
     }
