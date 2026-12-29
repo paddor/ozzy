@@ -20,7 +20,7 @@ fn a_copy_that_cannot_read_its_own_log_votes_and_stops() {
         let mut actors: Vec<_> = (0..3).map(|index| group.open(index)).collect();
         MEMORY.set(None);
         let accepted = group.accepted;
-        let done = |actor: &Scheduled| serves(actor, REMOTE_SOURCE, accepted);
+        let done = |actor: &Actor| serves(actor, REMOTE_SOURCE, accepted);
 
         // The first copy retired what the returning one has to prove.
         let mut held = fill(&memory);

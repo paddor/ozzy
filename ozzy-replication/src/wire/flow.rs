@@ -12,15 +12,12 @@ use crate::flow::{Channel, ReceiveEpoch, Report};
 
 pub use crate::flow::Probe as FlowProbe;
 
-const PROBE_BYTES: usize = COMMON_BYTES + 40 + 8;
+const PROBE_BYTES: usize = COMMON_BYTES + 40;
 const STATE_BYTES: usize = COMMON_BYTES + 16 + 8 + 40 + 40 + 8 + 8 + 4;
 
 fn validate_probe(probe: FlowProbe) -> Result<(), WireError> {
     validate_scope(probe.scope)?;
     validate_prefix(probe.tail)?;
-    if probe.available < probe.tail.op || probe.available.0 == u64::MAX {
-        return Err(WireError::Prefix);
-    }
     if probe.request_id.as_bytes() == &[0; 16] {
         return Err(WireError::Correlation);
     }
@@ -112,7 +109,6 @@ pub fn encode_flow_probe(
     let mut writer = Writer::with_len(output, PROBE_BYTES)?;
     writer.scope(probe.scope, sender)?;
     writer.prefix(probe.tail)?;
-    writer.u64(probe.available.0)?;
     Ok(ControlEncoding {
         header,
         metadata_bytes: PROBE_BYTES,
@@ -174,7 +170,6 @@ pub(super) fn decode_probe(
         scope,
         request_id: envelope.request_id.ok_or(WireError::Correlation)?,
         tail: reader.prefix()?,
-        available: OpNumber(reader.u64()?),
     };
     reader.finish()?;
     validate_probe(probe)?;

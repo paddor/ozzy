@@ -45,8 +45,10 @@ fn probe() -> FlowProbe {
     FlowProbe {
         scope: configuration().scope(),
         request_id: RequestId::from_bytes([10; 16]),
-        tail: Prefix::GENESIS,
-        available: ozzy_replication::OpNumber(7),
+        tail: Prefix {
+            op: ozzy_replication::OpNumber(7),
+            digest: Digest::from_bytes([6; 32]),
+        },
     }
 }
 fn state() -> FlowState {
@@ -72,7 +74,7 @@ fn state() -> FlowState {
 
 #[test]
 fn flow_probe_has_golden_bytes_and_keeps_its_exact_correlation() {
-    let mut metadata = [0xff; 144];
+    let mut metadata = [0xff; 136];
     let encoded = wire::encode_flow_probe(
         node(0),
         session(),
@@ -81,15 +83,16 @@ fn flow_probe_has_golden_bytes_and_keeps_its_exact_correlation() {
         WireLimits::default(),
     )
     .unwrap();
-    let mut golden = [0; 128];
+    let mut golden = [0; 120];
     golden[..16].fill(7);
     golden[23] = 1;
     golden[32..48].fill(1);
     golden[48..80].fill(8);
-    golden[127] = 7; // Available work, independently of the sent/repair tail.
-    assert_eq!(encoded.metadata_bytes, 128);
-    assert_eq!(&metadata[..128], &golden);
-    assert_eq!(&metadata[128..], &[0xff; 16]);
+    golden[87] = 7;
+    golden[88..].fill(6);
+    assert_eq!(encoded.metadata_bytes, 120);
+    assert_eq!(&metadata[..120], &golden);
+    assert_eq!(&metadata[120..], &[0xff; 16]);
     assert_eq!(encoded.header[5], 0x30);
     assert_eq!(&encoded.header[6..8], &[0, 0]);
     assert_eq!(&encoded.header[8..24], probe().request_id.as_bytes());

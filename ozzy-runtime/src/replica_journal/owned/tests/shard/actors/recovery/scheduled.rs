@@ -4,7 +4,7 @@ use ozzy_proto::Opcode;
 
 const ZERO_SESSION: LinkSessionId = LinkSessionId::from_bytes([0; 16]);
 
-fn turn(actor: &mut ScheduledRecovery, now: Duration) -> Vec<Message> {
+fn recovery_turn(actor: &mut ScheduledRecovery, now: Duration) -> Vec<Message> {
     let mut messages = Vec::new();
     actor
         .poll_progress(
@@ -19,13 +19,6 @@ fn turn(actor: &mut ScheduledRecovery, now: Duration) -> Vec<Message> {
     messages
 }
 
-fn settle(controller: &mut Controller) {
-    for (id, _) in controller.jobs() {
-        controller.execute(id, Effect::Normal).unwrap();
-        controller.deliver(id).unwrap();
-    }
-}
-
 fn drain(controller: &mut Controller, future: impl Future<Output = Result<(), ActorError>>) {
     let mut closing = std::pin::pin!(future);
     for _ in 0..10000 {
@@ -35,16 +28,9 @@ fn drain(controller: &mut Controller, future: impl Future<Output = Result<(), Ac
         }
         // Shared journal execution may yield a bounded CPU turn without
         // submitting another file operation. The yield wakes its observer.
-        settle(controller);
+        settle(controller, &[]);
     }
     panic!("scheduled recovery shutdown did not drain");
-}
-
-fn envelope(message: &Message) -> ozzy_proto::Envelope {
-    let frames = std::array::from_fn::<_, 3, _>(|index| message.part_slice(index + 1).unwrap());
-    ozzy_proto::decode_packet(&frames, ozzy_proto::EnvelopeLimits::default())
-        .unwrap()
-        .envelope
 }
 
 #[test]
@@ -58,13 +44,13 @@ fn retry() {
     let mut actor = ScheduledRecovery::new(actor);
     actor.bind_receive_owner(&memory).unwrap();
     let origin = Duration::from_secs(3600);
-    assert_eq!(turn(&mut actor, origin).len(), 0);
+    assert_eq!(recovery_turn(&mut actor, origin).len(), 0);
     let peer = NodeId::from_bytes([1; 16]);
     let first = LinkSessionId::from_bytes([61; 16]);
     actor
         .replace_session(peer, ZERO_SESSION, first, origin)
         .unwrap();
-    let initial = turn(&mut actor, origin)
+    let initial = recovery_turn(&mut actor, origin)
         .pop()
         .expect("bound recovery request");
     assert_eq!(envelope(&initial).session, Some(first));
@@ -72,8 +58,8 @@ fn retry() {
     // Abandonment owns a close/reopen future. Its observer can disappear while
     // the backend job and the independently established link keep changing.
     let abandoned = origin + Duration::from_secs(11);
-    turn(&mut actor, abandoned);
-    turn(&mut actor, abandoned);
+    recovery_turn(&mut actor, abandoned);
+    recovery_turn(&mut actor, abandoned);
     let held = controller.jobs();
     assert!(
         !held.is_empty(),
@@ -83,7 +69,7 @@ fn retry() {
     actor.replace_session(peer, first, next, abandoned).unwrap();
     let reopened = origin + Duration::from_secs(600);
     for _ in 0..16 {
-        assert_eq!(turn(&mut actor, reopened).len(), 0);
+        assert_eq!(recovery_turn(&mut actor, reopened).len(), 0);
     }
     assert_eq!(
         controller.jobs(),
@@ -98,11 +84,11 @@ fn retry() {
     ));
     let mut request = None;
     for _ in 0..10000 {
-        request = turn(&mut actor, reopened).pop();
+        request = recovery_turn(&mut actor, reopened).pop();
         if request.is_some() {
             break;
         }
-        settle(&mut controller);
+        settle(&mut controller, &[]);
     }
     let request =
         request.expect("reopened attempt must send without an immediate second abandonment");
@@ -116,7 +102,7 @@ fn retry() {
     assert!(!actor.status().application_ready);
     assert!(actor.status().normal.is_none());
     let before_stall = reopened + Duration::from_secs(9);
-    assert_ne!(turn(&mut actor, before_stall).len(), 0);
+    assert_ne!(recovery_turn(&mut actor, before_stall).len(), 0);
     assert!(
         controller.jobs().is_empty(),
         "fresh attempt abandoned before its deadline"
@@ -138,11 +124,11 @@ fn recovery_shutdown_settles_a_transition_with_canceled_observations() {
     let (mut controller, io) = setup();
     let (actor, _) = recovery_actor(&mut controller, io, [ZERO_SESSION; 3]);
     let mut actor = ScheduledRecovery::new(actor);
-    turn(&mut actor, Duration::ZERO);
+    recovery_turn(&mut actor, Duration::ZERO);
     let abandoned = Duration::from_secs(11);
-    turn(&mut actor, abandoned);
+    recovery_turn(&mut actor, abandoned);
     assert!(actor.transition_pending());
-    turn(&mut actor, abandoned);
+    recovery_turn(&mut actor, abandoned);
     let held = controller.jobs();
     assert_ne!(held.len(), 0);
     let mut closing = Box::pin(actor.shutdown());
@@ -163,7 +149,7 @@ fn confirmed(controller: &mut Controller, io: &Local) -> Vec<Actor> {
     let mut pending = std::pin::pin!(pending);
     for _ in 0..10000 {
         round(&mut actors, Duration::ZERO);
-        settle(controller);
+        settle(controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(
                 matches!(reply.unwrap().outcome, ProposalOutcome::Committed { through, .. } if through.op.0 == 1)
@@ -175,17 +161,13 @@ fn confirmed(controller: &mut Controller, io: &Local) -> Vec<Actor> {
 }
 
 /// The published copy, reopened.
-fn ready(
-    controller: &mut Controller,
-    recovering: &mut ScheduledRecovery,
-    now: Duration,
-) -> crate::replica_actor::ScheduledReplica {
+fn ready(controller: &mut Controller, recovering: &mut ScheduledRecovery, now: Duration) -> Actor {
     for _ in 0..10000 {
-        turn(recovering, now);
+        recovery_turn(recovering, now);
         if let Some(replacement) = recovering.take_ready() {
             return replacement;
         }
-        settle(controller);
+        settle(controller, &[]);
     }
     panic!("shared recovery must publish and reopen");
 }
@@ -235,13 +217,13 @@ fn a_slow_disk_of_the_copy_does_not_end_its_recovery() {
     for step in 1..100_000 {
         now += Duration::from_millis(100);
         exchange(&mut actors, &mut recovering, now);
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         if recovering.transition_pending() {
             break;
         }
         publishing = recovering.publishing();
         if step % 110 == 0 {
-            settle(&mut disk);
+            settle(&mut disk, &[]);
         }
     }
     assert!(recovering.transition_pending(), "the attempt did not end");
@@ -264,7 +246,7 @@ fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
     let mut pending = std::pin::pin!(pending);
     until(10000, || {
         round_without(&mut actors, Duration::ZERO, Some(FOLLOWER));
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         poll(pending.as_mut()).is_ready()
     });
     close(&mut controller, actors.pop().unwrap());
@@ -278,7 +260,7 @@ fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
             Duration::ZERO,
             |from, to, message| (from, to) != (LEADER, FOLLOWER) || !carries_records(message),
         );
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         recovering.transition_pending()
     });
     let replacement = ready(&mut controller, &mut recovering, Duration::ZERO);
@@ -292,10 +274,10 @@ fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
     )
     .unwrap();
     let restarted = started_actor(opened, 1100, ActorSettings::default());
-    actors.push(ControlledReplica::new(restarted));
+    actors.push(Actor::new(restarted));
     until(1000, || {
         round_without(&mut actors, Duration::ZERO, Some(FOLLOWER));
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         actors[COPY].status().application_ready
     });
     assert_eq!(actors[COPY].status().scope.view, 0, "it rejoined");
@@ -305,7 +287,7 @@ fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
     until(20000, || {
         now += TURN;
         round_without(&mut actors, now, Some(LEADER));
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         actors[FOLLOWER..].iter().all(|actor| {
             let status = actor.status();
             status.application_ready
@@ -320,10 +302,7 @@ fn a_recovered_copy_that_restarts_at_once_rejoins_with_what_it_confirmed() {
 
 /// Whether a leader's message brings operations to a follower.
 fn carries_records(message: &Message) -> bool {
-    matches!(
-        envelope(message).opcode,
-        Opcode::PrepareFlow | Opcode::PreparePub | Opcode::Ops
-    )
+    is_data(message) || opcode(message) == Opcode::Ops
 }
 
 const LEADER: usize = 0;
@@ -346,7 +325,7 @@ fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
     until(1000, || {
         now += TURN;
         let answered = answered(&mut actors, &mut recovering, now, unasked);
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         answered
     });
 
@@ -363,11 +342,11 @@ fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
     proposal
         .push(ozzy_journal::operation::OperationKind::Barrier, &[77; 16])
         .unwrap();
-    actors.insert(LEADER, ControlledReplica::new(resumed));
+    actors.insert(LEADER, Actor::new(resumed));
     until(1000, || {
         now += TURN;
         answered(&mut actors, &mut recovering, now, unasked);
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         actors[LEADER].status().application_ready
     });
     assert_eq!(actors[LEADER].status().scope.view, 0);
@@ -386,7 +365,7 @@ fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
                 _ => true,
             },
         );
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         answered
     });
 
@@ -395,7 +374,7 @@ fn a_leader_that_resumed_its_view_answers_a_recovering_copy_again() {
         now += TURN;
         publishing = recovering.publishing();
         exchange(&mut actors, &mut recovering, now);
-        settle(&mut controller);
+        settle(&mut controller, &[]);
         recovering.transition_pending()
     });
     assert!(publishing, "the copy did not recover in the later view");
@@ -440,7 +419,7 @@ fn rebuild() {
     recovering.bind_receive_owner(&memory).unwrap();
     finish_transfer(&mut controller, &mut actors, &mut recovering);
     assert!(!recovering.status().application_ready);
-    turn(&mut recovering, Duration::ZERO);
+    recovery_turn(&mut recovering, Duration::ZERO);
     let held = controller.jobs();
     assert!(
         !held.is_empty(),
@@ -454,7 +433,7 @@ fn rebuild() {
         .replace_session(peer, first, next, Duration::ZERO)
         .unwrap();
     for _ in 0..16 {
-        assert_eq!(turn(&mut recovering, Duration::ZERO).len(), 0);
+        assert_eq!(recovery_turn(&mut recovering, Duration::ZERO).len(), 0);
     }
     assert_eq!(controller.jobs(), held, "handoff duplicated I/O");
     recovering
@@ -507,7 +486,7 @@ fn finish_transfer(
 fn transfer(controller: &mut Controller, actors: &mut [Actor], recovering: &mut ScheduledRecovery) {
     exchange(actors, recovering, Duration::ZERO);
     if !recovering.transition_pending() {
-        settle(controller);
+        settle(controller, &[]);
     }
 }
 
@@ -524,11 +503,11 @@ fn exchange_over(
     now: Duration,
     mut passes: impl FnMut(usize, usize, &Message) -> bool,
 ) {
-    let mut messages = donor_turns(actors, now);
+    let mut messages = collect(&mut actors[..2], now);
     messages.extend(
-        turn(recovering, now)
+        recovery_turn(recovering, now)
             .into_iter()
-            .map(|message| replace_sender(message, 2)),
+            .flat_map(|message| route(COPY, message)),
     );
     for (to, message) in messages {
         let from = usize::from(message.part_slice(0).unwrap()[0] - 1);
@@ -538,7 +517,7 @@ fn exchange_over(
         if to == 2 {
             recovering.receive(&message, now).unwrap();
         } else {
-            actors[to].receive(&message, now).unwrap();
+            deliver(&mut actors[to], &message, now);
         }
     }
     assert!(
@@ -547,33 +526,20 @@ fn exchange_over(
     );
 }
 
-fn activate(
-    controller: &mut Controller,
-    actors: &mut [Actor],
-    replacement: &mut crate::replica_actor::ScheduledReplica,
-) {
+fn activate(controller: &mut Controller, actors: &mut [Actor], replacement: &mut Actor) {
     let mut activated = false;
     for step in 0..10000 {
         let now = Duration::from_millis(step / 100);
-        let mut messages = donor_turns(actors, now);
-        replacement.advance(now).unwrap();
-        if let Poll::Ready(result) = poll(std::pin::pin!(replacement.changed(now))) {
-            result.unwrap();
-        }
-        replacement
-            .flush(|message| {
-                messages.push(replace_sender(message, 2));
-                Ok(())
-            })
-            .unwrap();
+        let mut messages = collect(&mut actors[..2], now);
+        messages.extend(turn(replacement, COPY, now));
         for (to, message) in messages {
             if to == 2 {
-                replacement.receive(&message, now).unwrap();
+                deliver(replacement, &message, now);
             } else {
-                actors[to].receive(&message, now).unwrap();
+                deliver(&mut actors[to], &message, now);
             }
         }
-        settle(controller);
+        settle(controller, &[]);
         if replacement.status().application_ready {
             assert!(replacement.status().scope.view > 0);
             assert_eq!(replacement.status().normal.unwrap().applied.op.0, 1);
@@ -608,10 +574,12 @@ fn a_copy_that_waits_for_both_others_takes_no_more_space() {
     for attempt in 1..=8 {
         let mut request = None;
         for _ in 0..10000 {
-            if let Some(message) = turn(&mut actor, Duration::from_secs(attempt * 11)).pop() {
+            if let Some(message) =
+                recovery_turn(&mut actor, Duration::from_secs(attempt * 11)).pop()
+            {
                 request = Some(message);
             }
-            settle(&mut controller);
+            settle(&mut controller, &[]);
             if request.is_some() && !actor.transition_pending() && controller.jobs().is_empty() {
                 break;
             }

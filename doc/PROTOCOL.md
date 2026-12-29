@@ -558,7 +558,7 @@ voter, session, and configuration must match. Decoding grants no trust.
 
 | Command | Metadata bytes | Fields after common replica prefix |
 | --- | ---: | --- |
-| REPLICA_OPEN | 128 | Outstanding tail `OpPosition`, available operation `u64`; nonzero request ID in envelope |
+| REPLICA_OPEN | 120 | Accepted tail `OpPosition`; nonzero request ID in envelope |
 | REPLICA_STATE | 204 | Receive epoch `u128`, revision `u64`, base/received `OpPosition`, received body bytes `u64`, repair limit `u64`, compact handle `u32` |
 | PREPARE_PUB | 164 + 86*N | First op, predecessor digest, commit position, list of canonical operation descriptors |
 | PREPARE_FLOW | 180 + 86*N | Receive epoch `u128`, then the same fields as PREPARE_PUB |
@@ -609,8 +609,7 @@ bodies; all other replica payloads are empty. Descriptor (86 bytes):
 
 ### Receipt and repair flow
 
-REPLICA_OPEN has the accepted tail at byte 80 and the available op at 120, a
-scheduling hint only. Brokers do not negotiate capability 9.
+Brokers do not negotiate capability 9.
 
 | REPLICA_STATE field | Offset / size |
 | --- | --- |

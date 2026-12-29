@@ -43,6 +43,9 @@ struct Brokers {
     devices: Vec<(Controller, Local)>,
     /// One of each broker, and one more of [`COPIES`] if it has two.
     shards: Vec<PartitionActors>,
+    /// Data on its way to each shard. One that a copy cannot take yet holds up
+    /// those behind it.
+    data: Vec<VecDeque<(GroupId, Message)>>,
     routes: StepRoutes,
     groups: Vec<Group>,
     /// Groups whose messages to and from [`COPIES`] get lost.
@@ -106,7 +109,7 @@ impl Brokers {
                         records: 0,
                     });
                 }
-                let actor = Scheduled::new(actor).unwrap();
+                let actor = Actor::new(actor);
                 let shard = if broker == COPIES {
                     COPIES + usize::from(group) % shards
                 } else {
@@ -118,6 +121,7 @@ impl Brokers {
         let count = usize::from(count);
         Self {
             devices,
+            data: vec![VecDeque::new(); COPIES + shards],
             shards: (assigned.into_iter())
                 .map(|actors| PartitionActors::new(actors, count, count).unwrap())
                 .collect(),
@@ -201,10 +205,9 @@ impl Brokers {
         for (at, shard) in self.shards.iter_mut().enumerate() {
             let from = at.min(COPIES);
             let mut cx = Context::from_waker(Waker::noop());
-            let result = shard.poll_progress(&mut cx, self.now, |_, mut message| {
+            let result = shard.poll_progress(&mut cx, self.now, |_, message| {
                 let group = self.routes.group(from, &message, None);
                 let kind = opcode(&message);
-                let to = usize::from(message.pop_front().unwrap()[0] - 1);
                 // The other two are well, so no copy has a reason to leave.
                 assert!(from != COPIES || kind != Opcode::ExitView);
                 if kind == Opcode::HistoryPending {
@@ -213,30 +216,30 @@ impl Brokers {
                 if kind == Opcode::Recovery {
                     self.asked.insert(group);
                 }
-                let lost = self.pair && (from == 1 || to == 1)
-                    || (from == COPIES || to == COPIES) && self.lost.contains(&group)
-                    || kind == Opcode::RecoveryState && self.unanswered.contains(&group);
                 let part = matches!(kind, Opcode::SnapshotChunk | Opcode::Ops);
                 let unlucky = part && self.loses == Some(0);
                 if part {
                     self.loses = self.loses.and_then(|parts| parts.checked_sub(1));
                 }
-                if lost || unlucky {
-                    return Ok(());
-                }
-                let route = bytes::Bytes::from(vec![from as u8 + 1; 16]);
-                let mut message = Message::with_prefix(route, message);
-                if kind == Opcode::RecoveryState {
-                    self.offers += 1;
-                    if self.unfit.contains(&group) {
-                        let number = self.groups.iter().position(|known| known.id == group);
-                        let forge: Forgery = Box::new(foreign_schema);
-                        message = forged(&message, number.unwrap() as u8, from, &forge);
+                for (to, mut message) in route(from, message) {
+                    let lost = self.pair && (from == 1 || to == 1)
+                        || (from == COPIES || to == COPIES) && self.lost.contains(&group)
+                        || kind == Opcode::RecoveryState && self.unanswered.contains(&group);
+                    if lost || unlucky {
+                        continue;
                     }
-                    let at = self.now + self.delay;
-                    self.delayed.push_back((at, to, group, message));
-                } else {
-                    messages.push((to, group, message));
+                    if kind == Opcode::RecoveryState {
+                        self.offers += 1;
+                        if self.unfit.contains(&group) {
+                            let number = self.groups.iter().position(|known| known.id == group);
+                            let forge: Forgery = Box::new(foreign_schema);
+                            message = forged(&message, number.unwrap() as u8, from, &forge);
+                        }
+                        let at = self.now + self.delay;
+                        self.delayed.push_back((at, to, group, message));
+                    } else {
+                        messages.push((to, group, message));
+                    }
                 }
                 Ok(())
             });
@@ -249,9 +252,23 @@ impl Brokers {
         }
         for (to, group, message) in messages {
             let shard = self.shard(to, group);
-            self.shards[shard]
-                .receive(group, &message, self.now)
-                .unwrap();
+            if is_data(&message) {
+                self.data[shard].push_back((group, message));
+            } else {
+                assert!(deliver_to(
+                    &mut self.shards[shard],
+                    group,
+                    &message,
+                    self.now
+                ));
+            }
+        }
+        for (shard, data) in self.shards.iter_mut().zip(&mut self.data) {
+            while let Some((group, message)) = data.front()
+                && deliver_to(shard, *group, message, self.now)
+            {
+                data.pop_front();
+            }
         }
         for (broker, (controller, _)) in self.devices.iter_mut().enumerate() {
             match &mut self.slow {
@@ -521,8 +538,12 @@ fn a_turn_that_ends_wakes_the_copy_that_waits_for_it() {
     brokers.create();
     let behind = [0, 1, 3];
     brokers.leave_behind(&behind);
-    let done = |brokers: &Brokers| behind.iter().any(|&group| brokers.follows(group));
-    assert!(brokers.run_until(done));
+    let installing = |brokers: &Brokers| {
+        let all = behind.iter().filter(|&&group| brokers.installs(group));
+        all.count()
+    };
+    assert!(brokers.run_until(|brokers| installing(brokers) == AT_ONCE));
+    assert!(brokers.run_until(|brokers| installing(brokers) < AT_ONCE));
     assert_eq!(brokers.asked.len(), AT_ONCE);
     for _ in 0..100 {
         brokers.step(Duration::ZERO);
@@ -635,11 +656,15 @@ fn a_copy_finishes_its_writes_before_it_takes_an_offer() {
     };
     let old = accepted(&brokers);
     brokers.stalled = true;
-    // More than the copy accepts before it wrote any.
-    for _ in 0..20 {
+    // All that the copy accepts before it wrote any. One more would wait
+    // outside it, and the copy would not ask for what follows that one.
+    for _ in 0..9 {
         brokers.append(&[0], b"unfinished");
     }
-    assert!(accepted(&brokers) > old);
+    assert!(brokers.run_until(|brokers| accepted(brokers).0 == old.0 + 9));
+    for _ in 0..20 {
+        brokers.step(Duration::from_micros(100));
+    }
     brokers.leave_behind(&[0]);
     assert!(brokers.run_until(|brokers| brokers.offers > 0));
     for _ in 0..500 {

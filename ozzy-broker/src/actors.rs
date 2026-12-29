@@ -336,9 +336,8 @@ impl OpenedPartition {
                 let proposal = actor
                     .take_submitter()
                     .ok_or_else(|| error("partition proposal lane already taken".into()))?;
-                let actor =
-                    ScheduledReplica::new(actor).map_err(|failure| error(failure.to_string()))?;
-                (PartitionActor::Replicated(actor), proposal, buffer)
+                let actor = PartitionActor::Replicated(ScheduledReplica::new(actor));
+                (actor, proposal, buffer)
             }
             _ => return Err(error("partition mode differs from actor settings".into())),
         };

@@ -74,10 +74,7 @@ fn create(actor: &ReplicaActor) -> crate::replica_journal::ProposalBuffer {
     buffer
 }
 
-fn cluster(
-    controller: &mut Controller,
-    io: &Local,
-) -> (Vec<Scheduled>, NativeIntake, PendingProposal) {
+fn cluster(controller: &mut Controller, io: &Local) -> (Vec<Actor>, NativeIntake, PendingProposal) {
     cluster_with_window(controller, io, 1)
 }
 
@@ -85,7 +82,7 @@ fn cluster_with_window(
     controller: &mut Controller,
     io: &Local,
     window: usize,
-) -> (Vec<Scheduled>, NativeIntake, PendingProposal) {
+) -> (Vec<Actor>, NativeIntake, PendingProposal) {
     let mut actors = Vec::new();
     let mut intake = None;
     let mut creation = None;
@@ -119,25 +116,25 @@ fn cluster_with_window(
                 .unwrap(),
             );
         }
-        actors.push(Scheduled::new(actor).unwrap());
+        actors.push(Actor::new(actor));
     }
     (actors, intake.unwrap(), creation.unwrap())
 }
 
 fn progress(
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     intake: &mut NativeIntake,
     output: &mut Vec<Message>,
     held: Option<&mut Vec<(usize, Message)>>,
 ) {
     let mut held = held;
-    for (to, message) in collect(actors, Duration::ZERO, false) {
-        if opcode(&message) == Opcode::PrepareFlow
+    for (to, message) in collect(actors, Duration::ZERO) {
+        if is_data(&message)
             && let Some(held) = &mut held
         {
             held.push((to, message));
         } else {
-            actors[to].receive(&message, Duration::ZERO).unwrap();
+            deliver(&mut actors[to], &message, Duration::ZERO);
         }
     }
     intake
@@ -153,7 +150,7 @@ fn progress(
         .unwrap();
 }
 
-fn producer_open(actor: &Scheduled) -> Message {
+fn producer_open(actor: &Actor) -> Message {
     let mut metadata = Vec::with_capacity(256);
     let header = producer::encode_open(
         envelope(Opcode::OpenProducer),
@@ -219,7 +216,7 @@ fn native_producer_open_and_append_require_group_confirmation() {
     );
     assert!(intake.has_work());
     for (to, message) in held {
-        actors[to].receive(&message, Duration::ZERO).unwrap();
+        deliver(&mut actors[to], &message, Duration::ZERO);
     }
     drain(&mut controller, &mut actors, &mut intake, &mut output);
     let message = output.pop().unwrap();
@@ -328,7 +325,7 @@ fn three_pipelined_appends_settle_in_sequence() {
 
 fn drain(
     controller: &mut Controller,
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     intake: &mut NativeIntake,
     output: &mut Vec<Message>,
 ) {
@@ -342,11 +339,11 @@ fn drain(
     panic!("native group intake did not settle");
 }
 
-fn append_request(actor: &Scheduled) -> Message {
+fn append_request(actor: &Actor) -> Message {
     append_request_at(actor, 0)
 }
 
-fn append_request_at(actor: &Scheduled, sequence: u8) -> Message {
+fn append_request_at(actor: &Actor, sequence: u8) -> Message {
     let mut metadata = Vec::with_capacity(1024);
     let payload = b"opaque".as_slice();
     let header = append::encode_append(
@@ -431,12 +428,9 @@ fn validated_follower_batch_waits_for_physical_write_capacity() {
     ];
     drop(cached);
     actors[1].bind_receive_owner(&memory).unwrap();
-    for actor in &mut actors {
-        actor.enable_publication();
-    }
     let (mut publications, mut repairs) = (0, 0);
     let mut network =
-        |actors: &mut [Scheduled], intake: &mut NativeIntake, output: &mut Vec<Message>| {
+        |actors: &mut [Actor], intake: &mut NativeIntake, output: &mut Vec<Message>| {
             super::publications::step(
                 actors,
                 Duration::ZERO,

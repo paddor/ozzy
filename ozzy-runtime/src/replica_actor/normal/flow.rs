@@ -31,7 +31,6 @@ struct ReceiptBinding {
 #[derive(Debug)]
 pub(in crate::replica_actor) struct Flow {
     key: Option<(Scope, JournalGeneration)>,
-    pub(in crate::replica_actor) publication_enabled: bool,
     pub(in crate::replica_actor) publication: Option<Message>,
     pub(in crate::replica_actor) peers: [Option<Transmitter>; 3],
     history: VecDeque<ozzy_replication::flow::Operation>,
@@ -108,7 +107,6 @@ impl Flow {
         receive_progress.advanced(0, Duration::ZERO);
         Ok(Self {
             key,
-            publication_enabled: false,
             publication: None,
             peers,
             history: VecDeque::new(),
@@ -217,12 +215,9 @@ impl Flow {
         self.history.push_back(operation);
     }
 
-    /// The last operation a probe answer lets the primary repair. `None`,
-    /// always so without publication, sets no limit.
+    /// The last operation a probe answer lets the primary repair. `None` sets
+    /// no limit.
     fn repair_limit(&self, received: u64, now: Duration) -> Option<u64> {
-        if !self.publication_enabled {
-            return None;
-        }
         if self.pending_publication.is_some() {
             // The shard already owns the next contiguous frame. Repair cannot
             // make local room for it.

@@ -90,7 +90,7 @@ impl ReplicaActor {
             return None;
         }
         let repair = peer.repair(false);
-        if self.work.flow.publication_enabled && repair.is_none() && !peer.needs_catch_up() {
+        if repair.is_none() && !peer.needs_catch_up() {
             return None;
         }
         let (after, mut limits) = if let Some(repair) = repair {
@@ -98,7 +98,7 @@ impl ReplicaActor {
         } else {
             (sender.sent(), sender.available())
         };
-        if self.work.flow.publication_enabled && repair.is_none() {
+        if repair.is_none() {
             let behind = peer.catch_up_through()?.0.checked_sub(after.op.0)?;
             limits.max_operations = limits
                 .max_operations

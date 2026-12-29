@@ -13,15 +13,12 @@ fn maintenance_leaves_foreground_turns_between_jobs() {
             } else {
                 actor
             };
-            ControlledReplica::new(actor)
+            Actor::new(actor)
         })
         .collect();
     for _ in 0..1000 {
         round(&mut actors, Duration::ZERO);
-        for (id, _) in controller.jobs() {
-            controller.execute(id, Effect::Normal).unwrap();
-            controller.deliver(id).unwrap();
-        }
+        settle(&mut controller, &[]);
         if actors.iter().all(|actor| actor.status().application_ready) {
             break;
         }
@@ -30,14 +27,13 @@ fn maintenance_leaves_foreground_turns_between_jobs() {
     let leader = &mut actors[0];
     for expected in 1..=3 {
         let now = Duration::from_millis(expected);
-        leader.advance(now).unwrap();
-        assert!(drive(&mut controller, leader.complete_disk(now)).unwrap());
-        let status = leader.status();
-        assert_eq!(status.maintenance.validation_steps, expected);
-        // Every maintenance completion reserves a foreground scheduling turn.
-        leader.advance(now).unwrap();
-        assert!(!drive(&mut controller, leader.complete_disk(now)).unwrap());
-        assert_eq!(leader.status().maintenance, status.maintenance);
+        // Each interval admits one job, however many turns it has.
+        for _ in 0..100 {
+            leader.advance(now).unwrap();
+            settle(&mut controller, &[]);
+            observe(leader, now);
+        }
+        assert_eq!(leader.status().maintenance.validation_steps, expected);
     }
     for actor in actors {
         close(&mut controller, actor);

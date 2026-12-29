@@ -31,7 +31,7 @@ impl ReplicaActor {
         // and falls back to probe-paced catch-up. Let one publication carry
         // several live entries, bounded by count and bytes; an unbounded
         // queue exhausted shard memory.
-        if self.work.flow.publication_enabled && self.work.flow.publication.is_none() {
+        if self.work.flow.publication.is_none() {
             let snapshot = require_normal(&self.driver)?.snapshot();
             if let Some(live) = self
                 .work
@@ -157,8 +157,8 @@ impl ReplicaActor {
         if repair.is_none() && peer.repair(false).is_some() {
             return Ok(Err(PacketSend::Wait));
         }
-        // With publication, a fresh send only catches a lagging backup up.
-        let catching_up = self.work.flow.publication_enabled && repair.is_none();
+        // A fresh send only catches a lagging backup up.
+        let catching_up = repair.is_none();
         if catching_up && !peer.needs_catch_up() {
             return Ok(Err(PacketSend::Wait));
         }

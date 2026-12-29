@@ -82,6 +82,5 @@ pub(super) fn prepare_serving(
         .actor
         .bind_receive_owner(&memory.replica)
         .map_err(failure)?;
-    started.actor.enable_publication();
     started.prepare_partition()
 }

@@ -171,23 +171,21 @@ fn step(
         let result = shard.poll_progress(
             &mut Context::from_waker(Waker::noop()),
             now,
-            |_, mut message| {
+            |_, message| {
                 let group = routes.group(from, &message, None);
-                let to = usize::from(message.pop_front().unwrap()[0] - 1);
-                if Some(to) != dead {
-                    messages.push((
-                        to,
-                        group,
-                        Message::with_prefix(bytes::Bytes::from(vec![from as u8 + 1; 16]), message),
-                    ));
-                }
+                messages.extend(
+                    super::route(from, message)
+                        .into_iter()
+                        .filter(|(to, _)| Some(*to) != dead)
+                        .map(|(to, message)| (to, group, message)),
+                );
                 Ok(())
             },
         );
         assert!(result.is_pending(), "actor scheduler stopped: {result:?}");
     }
     for (to, group, message) in messages {
-        shards[to].receive(group, &message, now).unwrap();
+        assert!(deliver_to(&mut shards[to], group, &message, now));
     }
 }
 

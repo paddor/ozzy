@@ -60,7 +60,7 @@ fn history_request_retries_while_an_independent_lookup_owns_the_journal() {
     assert!(actors[1].status().application_ready);
     let mut looked_up = None;
     for _ in 0..10000 {
-        round_at(&mut actors, now, false);
+        round(&mut actors, now);
         settle(&mut controller, &[]);
         if let Poll::Ready(result) = poll(lookup.as_mut()) {
             let positions = result.unwrap().positions;
@@ -75,12 +75,7 @@ fn history_request_retries_while_an_independent_lookup_owns_the_journal() {
     let mut replied = false;
     for _ in 0..10000 {
         actors[1].advance(now).unwrap();
-        {
-            let mut event = std::pin::pin!(actors[1].changed(now));
-            if let Poll::Ready(result) = poll(event.as_mut()) {
-                result.unwrap();
-            }
-        }
+        observe(&mut actors[1], now);
         actors[1]
             .flush(|message| {
                 if opcode(&message) == ozzy_proto::Opcode::Ops {
@@ -101,12 +96,12 @@ fn history_request_retries_while_an_independent_lookup_owns_the_journal() {
     }
 }
 
-fn history_fixture(controller: &mut Controller, io: &Local) -> (Vec<Scheduled>, Duration) {
+fn history_fixture(controller: &mut Controller, io: &Local) -> (Vec<Actor>, Duration) {
     let (mut actors, pending) = cluster_with_operation_count(controller, io, 0, 2);
     let mut pending = std::pin::pin!(pending);
     let mut confirmed = false;
     for _ in 0..10000 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(controller, &[]);
         if !confirmed && let Poll::Ready(result) = poll(pending.as_mut()) {
             assert!(matches!(
@@ -121,7 +116,7 @@ fn history_fixture(controller: &mut Controller, io: &Local) -> (Vec<Scheduled>, 
     }
     assert!(confirmed);
     for _ in 0..100 {
-        round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(controller, &[]);
     }
     let mut now = Duration::from_secs(3);
@@ -132,7 +127,7 @@ fn history_fixture(controller: &mut Controller, io: &Local) -> (Vec<Scheduled>, 
     }
     for step in 0..10000 {
         now = Duration::from_secs(3) + Duration::from_millis(step / 100);
-        round_at(&mut actors, now, false);
+        round(&mut actors, now);
         settle(controller, &[]);
         if actors[1].status().application_ready && actors[1].status().scope.view == 1 {
             break;
@@ -142,10 +137,10 @@ fn history_fixture(controller: &mut Controller, io: &Local) -> (Vec<Scheduled>, 
     assert!(
         actors[1].status().application_ready,
         "{:?}",
-        actors.iter().map(Scheduled::status).collect::<Vec<_>>()
+        actors.iter().map(Actor::status).collect::<Vec<_>>()
     );
     for _ in 0..100 {
-        round_at(&mut actors, now, false);
+        round(&mut actors, now);
         settle(controller, &[]);
     }
     (actors, now)

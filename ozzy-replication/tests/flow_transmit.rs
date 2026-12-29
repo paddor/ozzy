@@ -180,58 +180,33 @@ fn a_new_channel_ends_the_repair_of_the_one_before() {
     let ops = operations();
     sender.record_send(&ops).unwrap();
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(10))
+        .poll_probe(ops[3].prefix, false, ms(90))
         .unwrap()
         .unwrap();
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(11))
+        .observe(receiver.report(), Some(probe.request_id), ms(91))
         .unwrap();
     assert!(sender.repair(false).is_some());
 
     receiver.reinitialize(channel(2), ops[3].prefix).unwrap();
-    sender.observe(receiver.report(), None, ms(12)).unwrap();
+    sender.observe(receiver.report(), None, ms(92)).unwrap();
     assert_eq!(sender.repair(false), None);
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(12))
+        .poll_probe(ops[3].prefix, false, ms(92))
         .unwrap()
         .expect("nothing holds the probe up");
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(13))
+        .observe(receiver.report(), Some(probe.request_id), ms(93))
         .unwrap();
     let candidate = sender.candidate().unwrap();
     let end = ops[3].prefix;
-    assert!(sender.open_verified(candidate, end, end, ms(13)).unwrap());
+    assert!(sender.open_verified(candidate, end, end, ms(93)).unwrap());
     assert_eq!(sender.repair(false), None);
 }
 
 #[test]
-fn new_unsent_work_advertises_receive_demand_without_timer_delay_or_repair() {
-    let (mut sender, mut receiver) = pair();
-    let ops = operations();
-    let probe = sender
-        .poll_probe(ops[0].prefix, false, ms(1))
-        .unwrap()
-        .expect("new work must advertise demand before the idle probe deadline");
-    assert_eq!(probe.tail, Prefix::GENESIS);
-    assert_eq!(probe.available, ops[0].prefix.op);
-    sender
-        .observe(receiver.report(), Some(probe.request_id), ms(1))
-        .unwrap();
-    assert_eq!(
-        sender.poll_probe(ops[0].prefix, false, ms(2)).unwrap(),
-        None
-    );
-    assert!(sender.repair(false).is_none());
-    sender.observe(receiver.report(), None, ms(2)).unwrap();
-    sender.record_send(&ops[..1]).unwrap();
-    receiver.retain(channel(1), &ops[..1]).unwrap();
-    assert_eq!(receiver.report().received, ops[0].prefix);
-}
-
-#[test]
-fn broadcast_new_work_waits_for_the_probe_delay() {
+fn new_work_waits_for_the_probe_delay() {
     let (mut sender, _receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     // The opening exchange completed at 0 ms; receipt of PUB work comes unasked.
     assert_eq!(
@@ -243,23 +218,22 @@ fn broadcast_new_work_waits_for_the_probe_delay() {
         .poll_probe(ops[0].prefix, false, ms(10))
         .unwrap()
         .expect("a due probe still looks for loss");
-    assert_eq!(probe.available, ops[0].prefix.op);
+    assert_eq!(probe.tail, ops[0].prefix);
 }
 
 #[test]
-fn availability_hint_cannot_extend_repair_into_work_sent_after_the_probe() {
+fn a_repair_ends_before_work_sent_after_the_probe() {
     let (mut sender, receiver) = pair();
     let ops = operations();
     sender.record_send(&ops[..1]).unwrap();
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(10))
+        .poll_probe(ops[0].prefix, false, ms(90))
         .unwrap()
         .unwrap();
     assert_eq!(probe.tail, ops[0].prefix);
-    assert_eq!(probe.available, ops[3].prefix.op);
     sender.record_send(&ops[1..3]).unwrap();
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(11))
+        .observe(receiver.report(), Some(probe.request_id), ms(91))
         .unwrap();
     assert_eq!(sender.repair(false).unwrap().through, ops[0].prefix);
     assert_eq!(sender.sender().unwrap().sent(), ops[2].prefix);
@@ -271,7 +245,7 @@ fn replacing_session_preserves_spent_credit_and_fences_pending_history_verificat
     let ops = operations();
     sender.record_send(&ops).unwrap();
     let old = sender
-        .poll_probe(ops[3].prefix, false, ms(10))
+        .poll_probe(ops[3].prefix, false, ms(90))
         .unwrap()
         .unwrap();
     let replacement = Receiver::new(
@@ -285,41 +259,41 @@ fn replacing_session_preserves_spent_credit_and_fences_pending_history_verificat
     .unwrap();
     assert_eq!(
         sender
-            .observe(replacement.report(), Some(old.request_id), ms(10))
+            .observe(replacement.report(), Some(old.request_id), ms(90))
             .unwrap(),
         StatusOutcome::Verify
     );
     let candidate = sender.candidate().unwrap();
     let before = sender.sender().unwrap().available();
-    sender.replace_session(ms(11)).unwrap();
+    sender.replace_session(ms(91)).unwrap();
     assert_eq!(sender.sender().unwrap().available(), before);
     assert_eq!(sender.sender().unwrap().sent(), ops[3].prefix);
     assert_eq!(sender.sender().unwrap().outstanding().count(), 4);
     assert!(sender.candidate().is_none());
     assert!(
         !sender
-            .open_verified(candidate, Prefix::GENESIS, Prefix::GENESIS, ms(11))
+            .open_verified(candidate, Prefix::GENESIS, Prefix::GENESIS, ms(91))
             .unwrap()
     );
     let current = sender
-        .poll_probe(ops[3].prefix, false, ms(11))
+        .poll_probe(ops[3].prefix, false, ms(91))
         .unwrap()
         .unwrap();
     assert_ne!(current.request_id, old.request_id);
     assert_eq!(
         sender
-            .observe(replacement.report(), Some(old.request_id), ms(11))
+            .observe(replacement.report(), Some(old.request_id), ms(91))
             .unwrap(),
         StatusOutcome::Ignored
     );
     // The same receiver still owns the original ledger. Reconnection provides
     // no fresh credit; its correlated report requests repair of the lost tail.
     sender
-        .observe(receiver.report(), Some(current.request_id), ms(11))
+        .observe(receiver.report(), Some(current.request_id), ms(91))
         .unwrap();
     assert_eq!(sender.repair(false).unwrap().through, ops[3].prefix);
     let repair = sender.repair(false);
-    sender.replace_session(ms(12)).unwrap();
+    sender.replace_session(ms(92)).unwrap();
     assert_eq!(sender.repair(false), repair);
     assert_eq!(sender.sender().unwrap().available(), before);
 }
@@ -354,50 +328,51 @@ fn lost_tail_and_lost_repair_retry_only_after_correlated_gap_reports() {
     sender.observe(receiver.report(), None, ms(1)).unwrap();
     assert_eq!(sender.repair(false), None); // Partial receipt alone is not loss evidence.
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(10))
+        .poll_probe(ops[3].prefix, false, ms(90))
         .unwrap()
         .unwrap();
     assert_eq!(sender.repair(false), None); // Timer emits no payload action.
     let retry = sender
-        .poll_probe(ops[3].prefix, false, ms(20))
+        .poll_probe(ops[3].prefix, false, ms(100))
         .unwrap()
         .unwrap();
     assert_eq!(retry, probe); // First response was lost.
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(21))
+        .observe(receiver.report(), Some(probe.request_id), ms(101))
         .unwrap();
     let repair = sender.repair(false).unwrap();
     assert_eq!(repair.after, ops[0].prefix);
     assert_eq!(repair.through, ops[3].prefix);
     assert_eq!(sender.repair(true), None); // Locally queued data cannot be duplicated.
     assert_eq!(
-        sender.poll_probe(ops[3].prefix, false, ms(100)).unwrap(),
+        sender.poll_probe(ops[3].prefix, false, ms(180)).unwrap(),
         None
     );
     sender.record_repair(repair, ops[1].prefix).unwrap();
     receiver.retain(channel(1), &ops[1..2]).unwrap();
-    sender.observe(receiver.report(), None, ms(101)).unwrap();
+    sender.observe(receiver.report(), None, ms(181)).unwrap();
     let remaining = sender.repair(false).unwrap();
     assert_eq!(remaining.after, ops[1].prefix);
     sender.record_repair(remaining, ops[3].prefix).unwrap(); // Lost retry packet.
     assert_eq!(sender.sender().unwrap().outstanding().count(), 2);
-    // Receipt progress at 101 ms holds the probe one delay.
+    // Receipt progress at 181 ms holds the probe one delay, and the next repair
+    // until receipt is quiet.
     assert_eq!(
-        sender.poll_probe(ops[3].prefix, false, ms(102)).unwrap(),
+        sender.poll_probe(ops[3].prefix, false, ms(182)).unwrap(),
         None
     );
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(111))
+        .poll_probe(ops[3].prefix, false, ms(270))
         .unwrap()
         .unwrap();
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(112))
+        .observe(receiver.report(), Some(probe.request_id), ms(271))
         .unwrap();
     let repair = sender.repair(false).unwrap();
     assert_eq!(repair.after, ops[1].prefix);
     receiver.retain(channel(1), &ops[2..]).unwrap();
     sender.record_repair(repair, ops[3].prefix).unwrap();
-    sender.observe(receiver.report(), None, ms(113)).unwrap();
+    sender.observe(receiver.report(), None, ms(272)).unwrap();
     assert_eq!(sender.sender().unwrap().received(), ops[3].prefix);
     assert_eq!(sender.sender().unwrap().outstanding().count(), 0);
     assert_eq!(receiver.report().received_bytes, 100);
@@ -507,15 +482,15 @@ fn local_backpressure_and_new_views_fence_probe_and_repair_ownership() {
     let ops = operations();
     sender.record_send(&ops).unwrap();
     assert_eq!(
-        sender.poll_probe(ops[3].prefix, true, ms(10)).unwrap(),
+        sender.poll_probe(ops[3].prefix, true, ms(90)).unwrap(),
         None
     );
     let probe = sender
-        .poll_probe(ops[3].prefix, false, ms(20))
+        .poll_probe(ops[3].prefix, false, ms(100))
         .unwrap()
         .unwrap();
     sender
-        .observe(receiver.report(), Some(probe.request_id), ms(21))
+        .observe(receiver.report(), Some(probe.request_id), ms(101))
         .unwrap();
     let old_repair = sender.repair(false).unwrap();
     sender
@@ -524,7 +499,7 @@ fn local_backpressure_and_new_views_fence_probe_and_repair_ownership() {
                 view: 1,
                 ..channel(1).scope
             },
-            ms(22),
+            ms(102),
         )
         .unwrap();
     assert!(sender.sender().is_none());
@@ -535,13 +510,13 @@ fn local_backpressure_and_new_views_fence_probe_and_repair_ownership() {
     );
     assert_eq!(
         sender
-            .observe(receiver.report(), Some(probe.request_id), ms(23))
+            .observe(receiver.report(), Some(probe.request_id), ms(103))
             .unwrap(),
         StatusOutcome::Ignored
     );
     assert_eq!(sender.record_send(&ops), Err(FlowError::Channel));
     let next = sender
-        .poll_probe(Prefix::GENESIS, false, ms(23))
+        .poll_probe(Prefix::GENESIS, false, ms(103))
         .unwrap()
         .unwrap();
     assert_ne!(next.request_id, probe.request_id);
@@ -549,9 +524,8 @@ fn local_backpressure_and_new_views_fence_probe_and_repair_ownership() {
 }
 
 #[test]
-fn broadcast_progress_requires_history_but_no_send_reservations() {
+fn publication_progress_requires_history_but_no_send_reservations() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     receiver.retain(channel(1), &ops[..2]).unwrap();
     assert_eq!(
@@ -582,7 +556,6 @@ fn broadcast_progress_requires_history_but_no_send_reservations() {
 #[test]
 fn lost_unreserved_publication_opens_bounded_peer_repair() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     let probe = sender
         .poll_probe(ops[3].prefix, false, ms(10))
@@ -617,9 +590,8 @@ fn lost_unreserved_publication_opens_bounded_peer_repair() {
 }
 
 #[test]
-fn broadcast_overtaking_peer_repair_retires_only_verified_reservations() {
+fn a_publication_overtaking_peer_repair_retires_only_verified_reservations() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     sender.record_send(&ops[..2]).unwrap();
     receiver.retain(channel(1), &ops).unwrap();
@@ -644,9 +616,8 @@ fn broadcast_overtaking_peer_repair_retires_only_verified_reservations() {
 }
 
 #[test]
-fn broadcast_receiver_epoch_and_scope_still_require_fences() {
+fn a_receiver_epoch_and_scope_still_require_fences() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     receiver.retain(channel(1), &ops[..1]).unwrap();
     sender.observe(receiver.report(), None, ms(1)).unwrap();
@@ -671,7 +642,6 @@ fn broadcast_receiver_epoch_and_scope_still_require_fences() {
     );
     assert!(!sender.needs_catch_up());
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     receiver.reinitialize(channel(2), Prefix::GENESIS).unwrap();
     receiver.retain(channel(2), &ops[..1]).unwrap();
     assert_eq!(
@@ -698,7 +668,6 @@ fn broadcast_receiver_epoch_and_scope_still_require_fences() {
 #[test]
 fn delayed_publication_verification_cannot_erase_newer_peer_reservations() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     receiver.retain(channel(1), &ops[..1]).unwrap();
     sender.observe(receiver.report(), None, ms(1)).unwrap();
@@ -719,7 +688,6 @@ fn delayed_publication_verification_cannot_erase_newer_peer_reservations() {
 #[test]
 fn held_publication_bounds_correlated_repair_before_its_predecessor() {
     let (mut sender, receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     let probe = sender
         .poll_probe(ops[3].prefix, false, ms(10))
@@ -756,7 +724,6 @@ fn held_publication_bounds_correlated_repair_before_its_predecessor() {
 #[test]
 fn capacity_blocked_publication_requests_no_missing_data() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     receiver.retain(channel(1), &ops[..1]).unwrap();
     sender.observe(receiver.report(), None, ms(1)).unwrap();
@@ -784,7 +751,6 @@ fn capacity_blocked_publication_requests_no_missing_data() {
 #[test]
 fn advancing_peer_catch_up_is_not_retransmitted_by_a_probe() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     sender.record_send(&ops).unwrap();
     for index in 0..3 {
@@ -818,7 +784,6 @@ fn advancing_peer_catch_up_is_not_retransmitted_by_a_probe() {
 #[test]
 fn unasked_publication_receipts_hold_the_loss_probe() {
     let (mut sender, mut receiver) = pair();
-    sender.enable_broadcast();
     let ops = operations();
     for (index, at) in [(0, 6), (1, 14), (2, 22)] {
         receiver.retain(channel(1), &ops[index..=index]).unwrap();

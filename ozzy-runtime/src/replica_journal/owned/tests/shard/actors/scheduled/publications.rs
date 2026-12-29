@@ -5,7 +5,7 @@ use ozzy_proto::Opcode;
 /// The simulator supplies the same lossy PUB and reliable bounded PEER boundary
 /// as the broker frontend. It keeps partition authority inside each actor.
 pub(super) fn step(
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     now: Duration,
     drop_publication: bool,
     slow: &[usize],
@@ -29,7 +29,7 @@ enum PublicationDelay<'a> {
 }
 
 fn network_step(
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     now: Duration,
     drop_publication: bool,
     slow: &[usize],
@@ -40,63 +40,39 @@ fn network_step(
     let mut deliveries = Vec::new();
     for (from, actor) in actors.iter_mut().enumerate() {
         actor.advance(now).unwrap();
-        {
-            let mut event = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(event.as_mut()) {
-                result.unwrap();
-            }
-        }
+        observe(actor, now);
         actor
-            .flush(|mut message| {
-                let command = opcode(&message);
-                if command == Opcode::PreparePub {
+            .flush(|message| {
+                if opcode(&message) == Opcode::PreparePub {
                     if let Some(PublicationDelay::Handoff(held)) = &mut delayed {
                         held.push((from, message.clone()));
                         return Err(omq_tokio::TrySendError::Full(message));
                     }
                     *publication_count += 1;
                     if !drop_publication {
-                        message.pop_front();
-                        for to in 0..3 {
-                            if to != from && !slow.contains(&to) {
-                                let message = Message::with_prefix(
-                                    Bytes::from(vec![from as u8 + 1; 16]),
-                                    message.clone(),
-                                );
-                                if let Some(PublicationDelay::Transport(delayed)) = &mut delayed {
-                                    delayed.push((to, message));
-                                } else {
-                                    deliveries.push((to, message, true));
-                                }
-                            }
+                        let heard =
+                            (route(from, message).into_iter()).filter(|(to, _)| !slow.contains(to));
+                        match &mut delayed {
+                            Some(PublicationDelay::Transport(delayed)) => delayed.extend(heard),
+                            _ => deliveries.extend(heard),
                         }
                     }
                     return Ok(());
                 }
-                let route = message.part_slice(0).unwrap();
-                let to = usize::from(route[0] - 1);
-                if command == Opcode::PrepareFlow {
+                if opcode(&message) == Opcode::PrepareFlow {
+                    let to = usize::from(message.part_slice(0).unwrap()[0] - 1);
                     if slow.contains(&to) {
                         return Err(omq_tokio::TrySendError::Full(message));
                     }
                     *repair_count += 1;
                 }
-                message.pop_front();
-                deliveries.push((
-                    to,
-                    Message::with_prefix(Bytes::from(vec![from as u8 + 1; 16]), message),
-                    command == Opcode::PrepareFlow,
-                ));
+                deliveries.extend(route(from, message));
                 Ok(())
             })
             .unwrap();
     }
-    for (to, message, data) in deliveries {
-        if data {
-            assert!(actors[to].receive_data(&message, now).unwrap());
-        } else {
-            actors[to].receive(&message, now).unwrap();
-        }
+    for (to, message) in deliveries {
+        deliver(&mut actors[to], &message, now);
     }
 }
 
@@ -113,9 +89,6 @@ fn local_publication_pressure_retries_the_same_frame_before_lossy_transport() {
 fn delayed_publication(handoff: bool) {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    for actor in &mut actors {
-        actor.enable_publication();
-    }
     let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut delayed = Vec::new();
@@ -193,9 +166,6 @@ fn delayed_publication(handoff: bool) {
 fn lost_final_publication_repairs_and_confirms_without_another_append() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    for actor in &mut actors {
-        actor.enable_publication();
-    }
     let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut confirmed = false;
@@ -229,9 +199,6 @@ fn lost_final_publication_repairs_and_confirms_without_another_append() {
 fn one_slow_follower_does_not_gate_the_healthy_pair() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    for actor in &mut actors {
-        actor.enable_publication();
-    }
     let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut confirmed = false;
@@ -286,9 +253,6 @@ fn one_slow_follower_does_not_gate_the_healthy_pair() {
 fn both_slow_followers_cannot_confirm_from_transport_or_receipts() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    for actor in &mut actors {
-        actor.enable_publication();
-    }
     let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     for turn in 0..1000 {
@@ -362,54 +326,39 @@ fn blocked_data(publication: bool) {
         .unwrap();
     let blocked = futures::executor::block_on(owner.lease(4096)).unwrap();
     actors[1].bind_receive_owner(&owner).unwrap();
+    let wanted = if publication {
+        Opcode::PreparePub
+    } else {
+        Opcode::PrepareFlow
+    };
+    let mut now = Duration::ZERO;
     let mut held = None;
     for _ in 0..1000 {
-        for (to, message) in collect(&mut actors, Duration::ZERO, false) {
-            if to == 1 && opcode(&message) == Opcode::PrepareFlow {
-                held = Some(message);
+        for (to, message) in collect(&mut actors, now) {
+            if to == 1 && is_data(&message) {
+                held = held.or(Some(message).filter(|message| opcode(message) == wanted));
             } else {
-                actors[to].receive(&message, Duration::ZERO).unwrap();
+                deliver(&mut actors[to], &message, now);
             }
         }
         settle(&mut controller, &[]);
         if held.is_some() {
             break;
         }
+        now += Duration::from_millis(1);
     }
-    let mut held = held.expect("follower data reached transport");
-    if publication {
-        actors[1].enable_publication();
-        let mut metadata = vec![0; 4096];
-        let encoded = ozzy_replication::wire::encode_publication(
-            NodeId::from_bytes([1; 16]),
-            (
-                held.part_slice(2).unwrap(),
-                held.part_slice(3).unwrap().len(),
-            ),
-            Prefix::GENESIS,
-            &mut metadata,
-            ozzy_replication::wire::WireLimits::default(),
-        )
-        .unwrap();
-        held = Message::multipart([
-            held.part_bytes(0).unwrap(),
-            Bytes::copy_from_slice(&encoded.header),
-            Bytes::copy_from_slice(&metadata[..encoded.metadata_bytes]),
-            held.part_bytes(3).unwrap(),
-        ]);
-    }
-    actors[1].advance(Duration::ZERO).unwrap();
-    assert!(!actors[1].receive_data(&held, Duration::ZERO).unwrap());
+    let held = held.expect("follower data reached transport");
+    actors[1].advance(now).unwrap();
+    assert!(!actors[1].receive_data(&held, now).unwrap());
     {
-        let changed = std::pin::pin!(actors[1].changed(Duration::ZERO));
+        let changed = std::pin::pin!(actors[1].changed(now));
         assert!(
             poll(changed).is_pending(),
             "full follower data must not spin"
         );
     }
-    let mut now = Duration::ZERO;
     if publication {
-        now = Duration::from_millis(200);
+        now += Duration::from_millis(200);
         let tail = actors[0].status().normal.unwrap().accepted;
         let response = probe_follower(
             &mut actors[1],
@@ -443,7 +392,7 @@ fn blocked_data(publication: bool) {
 }
 
 fn probe_follower(
-    actor: &mut Scheduled,
+    actor: &mut Actor,
     tail: Prefix,
     session: LinkSessionId,
     now: Duration,
@@ -458,7 +407,6 @@ fn probe_follower(
             scope: actor.status().scope,
             request_id,
             tail,
-            available: tail.op,
         },
         &mut metadata,
         ozzy_replication::wire::WireLimits::default(),
@@ -511,52 +459,23 @@ fn assert_no_repeats(sent: &[(usize, usize, Opcode, Bytes)], opcodes: &[Opcode])
 /// one turn that delivers every message, publications to both backups.
 type Sent = Vec<(usize, usize, Opcode, Bytes)>;
 
-fn publication_turn(actors: &mut [Scheduled], now: Duration, sent: &mut Sent) {
-    let mut deliveries = Vec::new();
-    for (from, actor) in actors.iter_mut().enumerate() {
-        actor.advance(now).unwrap();
-        {
-            let mut event = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(event.as_mut()) {
-                result.unwrap();
-            }
+fn publication_turn(actors: &mut [Actor], now: Duration, sent: &mut Sent) {
+    let messages = collect(actors, now);
+    for (to, message) in &messages {
+        if message.len() == 4 && opcode(message) != Opcode::PreparePub {
+            let from = usize::from(message.part_slice(0).unwrap()[0] - 1);
+            sent.push((from, *to, opcode(message), message.part_bytes(2).unwrap()));
         }
-        actor
-            .flush(|mut message| {
-                let command = opcode(&message);
-                let route = message.pop_front().unwrap();
-                let source = Bytes::from(vec![from as u8 + 1; 16]);
-                if command == Opcode::PreparePub {
-                    for to in (0..3).filter(|to| *to != from) {
-                        let message = Message::with_prefix(source.clone(), message.clone());
-                        deliveries.push((to, message, true));
-                    }
-                    return Ok(());
-                }
-                let to = usize::from(route[0] - 1);
-                if message.len() == 3 {
-                    let metadata = Bytes::copy_from_slice(message.part_slice(1).unwrap());
-                    sent.push((from, to, command, metadata));
-                }
-                let data = command == Opcode::PrepareFlow;
-                deliveries.push((to, Message::with_prefix(source, message), data));
-                Ok(())
-            })
-            .unwrap();
     }
-    for (to, message, data) in deliveries {
-        if data {
-            assert!(actors[to].receive_data(&message, now).unwrap());
-        } else {
-            actors[to].receive(&message, now).unwrap();
-        }
+    for (to, message) in messages {
+        deliver(&mut actors[to], &message, now);
     }
 }
 
 /// Turns at `now` until the proposal confirms, then 30 more.
 fn confirm_publication(
     controller: &mut Controller,
-    actors: &mut [Scheduled],
+    actors: &mut [Actor],
     mut pending: std::pin::Pin<&mut PendingProposal>,
     now: Duration,
     sent: &mut Sent,
@@ -585,9 +504,6 @@ fn confirm_publication(
 fn settled_publication_repeats_no_commit_or_vote_within_an_instant() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
-    for actor in &mut actors {
-        actor.enable_publication();
-    }
     let pending = std::pin::pin!(pending);
     let mut sent = Vec::new();
     let now = Duration::from_millis(1);
@@ -617,9 +533,7 @@ fn a_commit_no_prepare_carried_goes_alone_after_the_wait() {
                 .unwrap();
             pending = Some(actor.take_submitter().unwrap().try_submit(buffer).unwrap());
         }
-        let mut actor = Scheduled::new(actor).unwrap();
-        actor.enable_publication();
-        actors.push(actor);
+        actors.push(Actor::new(actor));
     }
     let pending = std::pin::pin!(pending.unwrap());
     let mut sent = Vec::new();

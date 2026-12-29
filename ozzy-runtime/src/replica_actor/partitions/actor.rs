@@ -108,13 +108,6 @@ impl PartitionActor {
         }
     }
 
-    /// Select the shared frontend's follower publication transport.
-    pub fn enable_publication(&mut self) {
-        if let Self::Replicated(actor) = self {
-            actor.enable_publication();
-        }
-    }
-
     /// Immutable group identity, independent of current role.
     pub fn group(&self) -> GroupId {
         match self {

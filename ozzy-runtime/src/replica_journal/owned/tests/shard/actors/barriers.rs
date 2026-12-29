@@ -32,12 +32,12 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
                     }
                 }
             }
-            scheduled::settle(controller, &held);
+            settle(controller, &held);
         }
     };
     let mut bootstrap = std::pin::pin!(bootstrap);
     for _ in 0..10000 {
-        scheduled::round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut devices, false);
         if poll(bootstrap.as_mut()).is_ready() {
             break;
@@ -49,7 +49,7 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
         .unwrap();
     let mut pending = std::pin::pin!(lane.try_submit(buffer).unwrap());
     for _ in 0..2000 {
-        scheduled::round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut devices, true);
         assert!(poll(pending.as_mut()).is_pending());
     }
@@ -58,7 +58,7 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
     }
     assert_eq!(actors[0].status().normal.unwrap().applied, committed);
     for _ in 0..10000 {
-        scheduled::round(&mut actors, false);
+        round(&mut actors, Duration::ZERO);
         settle(&mut devices, false);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(matches!(
@@ -66,7 +66,7 @@ fn durable_commit_waits_for_the_leaders_own_barrier_after_follower_acks() {
                 ProposalOutcome::Committed { .. }
             ));
             for (actor, (controller, _)) in actors.into_iter().zip(&mut devices) {
-                scheduled::close(controller, actor);
+                close(controller, actor);
             }
             return;
         }

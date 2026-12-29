@@ -1,7 +1,6 @@
 use super::*;
 use crate::replica_actor::{
     ActorConfig, PendingProposal, ProposalOutcome, ReplicaActor, SyncBatchTarget,
-    simulation::ControlledReplica,
 };
 use crate::replica_journal::{ClockReading, InstallationConfig};
 use crate::replica_transport::QueueLimits;
@@ -12,10 +11,11 @@ mod dedup;
 mod delay;
 mod identities;
 mod maintenance;
+pub(in crate::replica_journal::owned::tests) mod network;
 mod recovery;
 pub(in crate::replica_journal::owned::tests) mod scheduled;
 
-type Actor = ControlledReplica;
+use network::*;
 
 pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
     ActorConfig {
@@ -90,55 +90,9 @@ fn cluster_with_proposals(
             }
             submitter = Some(lane);
         }
-        actors.push(ControlledReplica::new(actor));
+        actors.push(Actor::new(actor));
     }
     (actors, pending, submitter.unwrap())
-}
-
-fn round(actors: &mut [Actor], now: Duration) {
-    round_without(actors, now, None);
-}
-
-fn round_without(actors: &mut [Actor], now: Duration, missing: Option<usize>) {
-    round_with_observer(actors, now, missing, |_| {});
-}
-
-fn round_with_observer(
-    actors: &mut [Actor],
-    now: Duration,
-    missing: Option<usize>,
-    mut observe: impl FnMut(&Message),
-) {
-    let mut messages = Vec::new();
-    for (from, actor) in actors.iter_mut().enumerate() {
-        if Some(from) == missing {
-            continue;
-        }
-        actor.advance(now).unwrap();
-        {
-            let mut disk = std::pin::pin!(actor.complete_disk(now));
-            if let Poll::Ready(result) = poll(disk.as_mut()) {
-                result.unwrap();
-            }
-        }
-        actor
-            .flush(|mut message| {
-                observe(&message);
-                let route = message.pop_front().unwrap();
-                let to = usize::from(route[0] - 1);
-                messages.push((
-                    to,
-                    Message::with_prefix(bytes::Bytes::from(vec![from as u8 + 1; 16]), message),
-                ));
-                Ok(())
-            })
-            .unwrap();
-    }
-    for (to, message) in messages {
-        if Some(to) != missing {
-            actors[to].receive(&message, now).unwrap();
-        }
-    }
 }
 
 #[test]
@@ -153,10 +107,7 @@ fn shard_owned_production_actors_confirm_independent_groups_with_different_leade
         for group in &mut groups {
             round(group, now);
         }
-        for (id, _) in controller.jobs() {
-            controller.execute(id, Effect::Normal).unwrap();
-            controller.deliver(id).unwrap();
-        }
+        settle(&mut controller, &[]);
         for result in &mut results {
             if let Some(pending) = result
                 && let Poll::Ready(reply) = poll(pending.as_mut())
@@ -180,21 +131,6 @@ fn shard_owned_production_actors_confirm_independent_groups_with_different_leade
     }
 }
 
-fn close(controller: &mut Controller, actor: Actor) {
-    let mut close = std::pin::pin!(actor.shutdown());
-    for _ in 0..10000 {
-        if let Poll::Ready(result) = poll(close.as_mut()) {
-            result.unwrap();
-            return;
-        }
-        for (id, _) in controller.jobs() {
-            controller.execute(id, Effect::Normal).unwrap();
-            controller.deliver(id).unwrap();
-        }
-    }
-    panic!("actor shutdown did not drain");
-}
-
 #[test]
 fn shard_owned_actor_leader_change_preserves_confirmed_history() {
     let (mut controller, io) = setup();
@@ -203,10 +139,7 @@ fn shard_owned_actor_leader_change_preserves_confirmed_history() {
     let mut confirmed = false;
     for step in 0..10000 {
         round(&mut actors, Duration::from_millis(step / 100));
-        for (id, _) in controller.jobs() {
-            controller.execute(id, Effect::Normal).unwrap();
-            controller.deliver(id).unwrap();
-        }
+        settle(&mut controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(
                 matches!(reply.unwrap().outcome, ProposalOutcome::Committed { through, .. } if through.op.0 == 1)
@@ -220,10 +153,7 @@ fn shard_owned_actor_leader_change_preserves_confirmed_history() {
     for step in 0..20000 {
         let now = Duration::from_secs(3) + Duration::from_millis(step / 100);
         round_without(&mut actors, now, Some(0));
-        for (id, _) in controller.jobs() {
-            controller.execute(id, Effect::Normal).unwrap();
-            controller.deliver(id).unwrap();
-        }
+        settle(&mut controller, &[]);
         if actors[1..].iter().all(|actor| {
             let status = actor.status();
             status.application_ready

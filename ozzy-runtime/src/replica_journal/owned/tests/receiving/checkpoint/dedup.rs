@@ -6,7 +6,7 @@ use crate::replica_actor::{
 use crate::replica_journal::owned::tests::{
     dedup::{limits, replica},
     proposal::{dedup::resolved, request},
-    shard::actors::{actor_config, scheduled},
+    shard::actors::{actor_config, network},
     writeback::{admit_encoded, finish, initialize_writer, prepare, settle, synchronize},
 };
 use ozzy_journal::operation::{
@@ -129,15 +129,8 @@ fn round(actors: &mut [PartitionActors], now: Duration) {
         let result = actors.poll_progress(
             &mut Context::from_waker(Waker::noop()),
             now,
-            |_, mut message| {
-                let to = usize::from(message.pop_front().unwrap()[0] - 1);
-                messages.push((
-                    to,
-                    omq_tokio::Message::with_prefix(
-                        bytes::Bytes::from(vec![broker as u8 + 1; 16]),
-                        message,
-                    ),
-                ));
+            |_, message| {
+                messages.extend(network::route(broker, message));
                 Ok(())
             },
         );
@@ -147,7 +140,7 @@ fn round(actors: &mut [PartitionActors], now: Duration) {
         );
     }
     for (to, message) in messages {
-        actors[to].receive(group, &message, now).unwrap();
+        assert!(network::deliver_to(&mut actors[to], group, &message, now));
     }
 }
 
@@ -160,7 +153,7 @@ fn complete(
     let mut pending = std::pin::pin!(pending);
     for _ in 0..10000 {
         round(actors, now);
-        scheduled::settle(controller, &[]);
+        network::settle(controller, &[]);
         if let Poll::Ready(reply) = poll(pending.as_mut()) {
             let reply = reply.unwrap();
             assert!(
@@ -308,9 +301,7 @@ fn recovered_cluster(
         actor.enable_recovery();
         actors.push(
             PartitionActors::new(
-                vec![PartitionActor::Replicated(
-                    ScheduledReplica::new(actor).unwrap(),
-                )],
+                vec![PartitionActor::Replicated(ScheduledReplica::new(actor))],
                 1,
                 1,
             )
@@ -343,7 +334,7 @@ fn exercise_cluster(unconfirmed_tail: bool) {
         // Advancing every turn would time out healthy multi-step recovery.
         now = Duration::from_millis(500 * (step / 2000));
         round(&mut actors, now);
-        scheduled::settle(&mut controller, &[]);
+        network::settle(&mut controller, &[]);
         if actors.iter().all(|actor| status(actor).application_ready) {
             break;
         }

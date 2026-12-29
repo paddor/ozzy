@@ -1,7 +1,5 @@
 use super::*;
-use crate::replica_actor::{ScheduleError, ScheduledReplica};
-
-type Scheduled = ScheduledReplica;
+use crate::replica_actor::ScheduleError;
 
 mod activation;
 mod disconnected;
@@ -31,7 +29,11 @@ impl StepRoutes {
         message: &Message,
         stalled: Option<ozzy_proto::GroupId>,
     ) -> ozzy_proto::GroupId {
-        let to = usize::from(message.part_slice(0).expect("routed message")[0] - 1);
+        let first = message.part_slice(0).expect("routed message");
+        if opcode(message) == ozzy_proto::Opcode::PreparePub {
+            return ozzy_proto::GroupId::from_bytes(first.try_into().unwrap());
+        }
+        let to = usize::from(first[0] - 1);
         if message.len() == 2 {
             let state = ozzy_replication::wire::CompactState::decode(
                 message.part_slice(1).expect("compact receipt"),
@@ -64,11 +66,7 @@ impl StepRoutes {
     }
 }
 
-fn cluster(
-    controller: &mut Controller,
-    io: &Local,
-    group: u8,
-) -> (Vec<Scheduled>, PendingProposal) {
+fn cluster(controller: &mut Controller, io: &Local, group: u8) -> (Vec<Actor>, PendingProposal) {
     cluster_with_operation_count(controller, io, group, 1)
 }
 
@@ -77,7 +75,7 @@ fn cluster_with_operation_count(
     io: &Local,
     group: u8,
     operations: u8,
-) -> (Vec<Scheduled>, PendingProposal) {
+) -> (Vec<Actor>, PendingProposal) {
     let mut actors = Vec::new();
     let mut pending = None;
     for broker in 0..3 {
@@ -94,52 +92,9 @@ fn cluster_with_operation_count(
             }
             pending = Some(actor.take_submitter().unwrap().try_submit(buffer).unwrap());
         }
-        actors.push(Scheduled::new(actor).unwrap());
+        actors.push(Actor::new(actor));
     }
     (actors, pending.unwrap())
-}
-
-pub(super) fn round(actors: &mut [Scheduled], blocked: bool) {
-    round_at(actors, Duration::ZERO, blocked);
-}
-
-pub(super) fn round_at(actors: &mut [Scheduled], now: Duration, blocked: bool) {
-    for (to, message) in collect(actors, now, blocked) {
-        actors[to].receive(&message, now).unwrap();
-    }
-}
-
-pub(super) fn collect(
-    actors: &mut [Scheduled],
-    now: Duration,
-    blocked: bool,
-) -> Vec<(usize, Message)> {
-    let mut messages = Vec::new();
-    for (from, actor) in actors.iter_mut().enumerate() {
-        actor.advance(now).unwrap();
-        {
-            // Every poll cancels its observation, not the accepted file work.
-            let mut event = std::pin::pin!(actor.changed(now));
-            if let Poll::Ready(result) = poll(event.as_mut()) {
-                result.unwrap();
-            }
-        }
-        actor
-            .flush(|mut message| {
-                if blocked {
-                    return Err(omq_tokio::TrySendError::Full(message));
-                }
-                let route = message.pop_front().unwrap();
-                let to = usize::from(route[0] - 1);
-                messages.push((
-                    to,
-                    Message::with_prefix(bytes::Bytes::from(vec![from as u8 + 1; 16]), message),
-                ));
-                Ok(())
-            })
-            .unwrap();
-    }
-    messages
 }
 
 #[test]
@@ -147,15 +102,16 @@ fn session_replacement_fences_stale_frames_and_repairs_outstanding_proposals() {
     let (mut controller, io) = setup();
     let (mut actors, pending) = cluster(&mut controller, &io, 0);
     let mut pending = std::pin::pin!(pending);
+    let mut now = Duration::ZERO;
     let mut stale = None;
+    // Every publication is lost, so the leader repairs each follower.
     for _ in 0..1000 {
-        for (to, message) in collect(&mut actors, Duration::ZERO, false) {
-            if opcode(&message) == ozzy_proto::Opcode::PrepareFlow {
-                if to == 1 {
-                    stale = Some(message);
-                }
-            } else {
-                actors[to].receive(&message, Duration::ZERO).unwrap();
+        now += Duration::from_millis(1);
+        for (to, message) in collect(&mut actors, now) {
+            if opcode(&message) == ozzy_proto::Opcode::PrepareFlow && to == 1 {
+                stale = Some(message);
+            } else if !is_data(&message) {
+                deliver(&mut actors[to], &message, now);
             }
         }
         settle(&mut controller, &[]);
@@ -170,30 +126,23 @@ fn session_replacement_fences_stale_frames_and_repairs_outstanding_proposals() {
     let before = actors[0].status();
     for (actor, peer) in [(0, 1), (1, 0)] {
         let peer = NodeId::from_bytes([peer + 1; 16]);
-        assert!(
-            actors[actor]
-                .replace_session(peer, old, new, Duration::ZERO)
-                .unwrap()
-        );
-        assert!(
-            !actors[actor]
-                .replace_session(peer, old, new, Duration::ZERO)
-                .unwrap()
-        );
+        assert!(actors[actor].replace_session(peer, old, new, now).unwrap());
+        assert!(!actors[actor].replace_session(peer, old, new, now).unwrap());
         assert!(matches!(
-            actors[actor].replace_session(peer, old, old, Duration::ZERO),
+            actors[actor].replace_session(peer, old, old, now),
             Err(ScheduleError::Binding)
         ));
     }
     assert_eq!(actors[0].status().scope, before.scope);
     assert_eq!(actors[0].status().normal, before.normal);
-    actors[1].receive(&stale, Duration::ZERO).unwrap();
-    drain_stale(&mut controller, &mut actors[1]);
+    deliver(&mut actors[1], &stale, now);
+    drain_stale(&mut controller, &mut actors[1], now);
     assert_eq!(actors[1].status().normal.unwrap().accepted, Prefix::GENESIS);
     let mut repaired = false;
     let mut confirmed = false;
     for _ in 0..10000 {
-        for (to, message) in collect(&mut actors, Duration::ZERO, false) {
+        now += Duration::from_millis(1);
+        for (to, message) in collect(&mut actors, now) {
             let from = usize::from(message.part_slice(0).unwrap()[0] - 1);
             let expected = if (from, to) == (0, 1) || (from, to) == (1, 0) {
                 new
@@ -203,14 +152,13 @@ fn session_replacement_fences_stale_frames_and_repairs_outstanding_proposals() {
             if message.len() == 4 {
                 assert_eq!(envelope(&message).session, Some(expected));
             }
-            if opcode(&message) == ozzy_proto::Opcode::PrepareFlow {
+            if is_data(&message) {
                 if to == 2 {
                     continue;
                 } // No copy through the other follower.
-                assert_eq!(envelope(&message).session, Some(new));
                 repaired = true;
             }
-            actors[to].receive(&message, Duration::ZERO).unwrap();
+            deliver(&mut actors[to], &message, now);
         }
         settle(&mut controller, &[]);
         if let Poll::Ready(result) = poll(pending.as_mut()) {
@@ -232,79 +180,14 @@ fn session_replacement_fences_stale_frames_and_repairs_outstanding_proposals() {
     }
 }
 
-fn drain_stale(controller: &mut Controller, actor: &mut Scheduled) {
+fn drain_stale(controller: &mut Controller, actor: &mut Actor, now: Duration) {
     // Give invalid old traffic enough backend turns to reveal a queued mutation.
     // No newly stamped network traffic reaches this follower during this drain.
     for _ in 0..32 {
-        actor.advance(Duration::ZERO).unwrap();
-        let mut changed = std::pin::pin!(actor.changed(Duration::ZERO));
-        if let Poll::Ready(result) = poll(changed.as_mut()) {
-            result.unwrap();
-        }
+        actor.advance(now).unwrap();
+        observe(actor, now);
         settle(controller, &[]);
     }
-}
-
-fn envelope(message: &Message) -> ozzy_proto::Envelope {
-    let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
-    ozzy_proto::decode_packet(&frames, ozzy_proto::EnvelopeLimits::default())
-        .unwrap()
-        .envelope
-}
-
-fn opcode(message: &Message) -> ozzy_proto::Opcode {
-    if message.len() == 2 {
-        ozzy_proto::Opcode::ReplicaReceipt
-    } else {
-        envelope(message).opcode
-    }
-}
-
-pub(in crate::replica_journal::owned::tests) fn settle(
-    controller: &mut Controller,
-    held: &[JobId],
-) {
-    for (id, _) in controller.jobs() {
-        if !held.contains(&id) {
-            controller.execute(id, Effect::Normal).unwrap();
-            controller.deliver(id).unwrap();
-        }
-    }
-}
-
-pub(super) fn close(controller: &mut Controller, actor: Scheduled) {
-    let mut closing = std::pin::pin!(actor.shutdown());
-    for _ in 0..10000 {
-        if let Poll::Ready(result) = poll(closing.as_mut()) {
-            result.unwrap();
-            return;
-        }
-        settle(controller, &[]);
-    }
-    panic!("scheduled actor shutdown did not drain");
-}
-
-/// Drain `actors` together, as a shard does: jobs that wait for the lane
-/// they share are polled when woken.
-pub(super) fn close_all(controller: &mut Controller, actors: impl IntoIterator<Item = Scheduled>) {
-    let mut closing: Vec<_> = (actors.into_iter())
-        .map(|actor| Some(Box::pin(actor.shutdown())))
-        .collect();
-    for _ in 0..10000 {
-        for slot in &mut closing {
-            if let Some(drain) = slot
-                && let Poll::Ready(result) = poll(drain.as_mut())
-            {
-                result.unwrap();
-                *slot = None;
-            }
-        }
-        if closing.iter().all(Option::is_none) {
-            return;
-        }
-        settle(controller, &[]);
-    }
-    panic!("scheduled actors did not drain");
 }
 
 #[test]
@@ -318,7 +201,7 @@ fn shared_scheduler_preserves_other_groups_under_stalled_storage_and_full_transp
     let mut third = Box::pin(third);
     // Reach a real write for the first partition before holding its jobs.
     for _ in 0..1000 {
-        round(&mut blocked, false);
+        round(&mut blocked, Duration::ZERO);
         if controller.jobs().iter().any(|(id, _)| {
             matches!(
                 controller.operation(*id).unwrap().unprotected(),
@@ -333,9 +216,9 @@ fn shared_scheduler_preserves_other_groups_under_stalled_storage_and_full_transp
     assert!(!held.is_empty(), "stalled partition must own file work");
     let mut confirmed = [false; 2];
     for _ in 0..10000 {
-        round(&mut blocked, true);
-        round(&mut middle, false);
-        round(&mut last, false);
+        round_blocked(&mut blocked);
+        round(&mut middle, Duration::ZERO);
+        round(&mut last, Duration::ZERO);
         settle(&mut controller, &held);
         for (done, reply) in confirmed.iter_mut().zip([&mut second, &mut third]) {
             if !*done && let Poll::Ready(result) = poll(reply.as_mut()) {
@@ -356,7 +239,7 @@ fn shared_scheduler_preserves_other_groups_under_stalled_storage_and_full_transp
     // Release both forms of backpressure and finish the original request.
     let mut confirmed = false;
     for _ in 0..10000 {
-        round(&mut blocked, false);
+        round(&mut blocked, Duration::ZERO);
         settle(&mut controller, &[]);
         if let Poll::Ready(result) = poll(first.as_mut()) {
             assert!(matches!(
@@ -378,7 +261,7 @@ fn shared_scheduler_preserves_other_groups_under_stalled_storage_and_full_transp
 fn external_scheduler_rejects_reversed_time_without_changing_observed_authority() {
     let (mut controller, io) = setup();
     let actor = unstarted_actor(&mut controller, &io, 1, 0, 64);
-    let mut actor = Scheduled::new(actor).unwrap();
+    let mut actor = Actor::new(actor);
     let now = Duration::from_millis(5);
     actor.advance(now).unwrap();
     let before = actor.status();
@@ -411,7 +294,7 @@ fn scheduled_idle_wait_wakes_for_intake_and_cancellation_cannot_lose_it() {
         buffer
             .push(ozzy_journal::operation::OperationKind::Barrier, &[77; 16])
             .unwrap();
-        let mut actor = Scheduled::new(actor).unwrap();
+        let mut actor = Actor::new(actor);
         actor.advance(Duration::ZERO).unwrap();
         let wake = Arc::new(WakeCount(AtomicUsize::new(0)));
         let waker = Waker::from(wake.clone());

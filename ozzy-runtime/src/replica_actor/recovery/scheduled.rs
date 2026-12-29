@@ -251,7 +251,7 @@ impl ScheduledRecovery {
             }
             Transition::Normal(actor) => {
                 let prior = actor.config.sessions;
-                let mut actor = ScheduledReplica::new(*actor).map_err(schedule_actor)?;
+                let mut actor = ScheduledReplica::new(*actor);
                 for (slot, &peer) in self.configuration.voters().iter().enumerate() {
                     if peer == self.local || prior[slot] == self.sessions[slot] {
                         continue;

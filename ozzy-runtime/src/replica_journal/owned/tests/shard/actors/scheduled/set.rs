@@ -11,23 +11,22 @@ fn step(
     let mut messages = Vec::new();
     for (broker, shard) in shards.iter_mut().enumerate() {
         let mut cx = Context::from_waker(Waker::noop());
-        let result = shard.poll_progress(&mut cx, Duration::ZERO, |_, mut message| {
+        let result = shard.poll_progress(&mut cx, Duration::ZERO, |_, message| {
             let group = routes.group(broker, &message, blocked);
             if Some(group) == blocked {
                 return Err(omq_tokio::TrySendError::Full(message));
             }
-            let to = usize::from(message.pop_front().unwrap()[0] - 1);
-            messages.push((
-                to,
-                group,
-                Message::with_prefix(bytes::Bytes::from(vec![broker as u8 + 1; 16]), message),
-            ));
+            messages.extend(
+                route(broker, message)
+                    .into_iter()
+                    .map(|(to, message)| (to, group, message)),
+            );
             Ok(())
         });
         assert!(result.is_pending(), "scheduler stopped: {result:?}");
     }
     for (to, group, message) in messages {
-        shards[to].receive(group, &message, Duration::ZERO).unwrap();
+        assert!(deliver_to(&mut shards[to], group, &message, Duration::ZERO));
     }
 }
 
@@ -39,7 +38,7 @@ fn bounded_actor_sets_preserve_healthy_groups_under_stalled_io_and_full_transpor
     let (last, third) = cluster(&mut controller, &io, 2);
     let blocked = stalled[0].status().scope.group_id;
     for _ in 0..1000 {
-        round(&mut stalled, false);
+        round(&mut stalled, Duration::ZERO);
         if controller.jobs().iter().any(|(id, _)| {
             matches!(
                 controller.operation(*id).unwrap().unprotected(),
@@ -115,9 +114,13 @@ fn actor_turn_bound_survives_observer_cancellation_and_preserves_idle_sleep() {
     let (mut controller, io) = setup();
     let actors: Vec<_> = (0..3)
         .map(|group| {
-            PartitionActor::Replicated(
-                Scheduled::new(unstarted_actor(&mut controller, &io, group, 0, 64)).unwrap(),
-            )
+            PartitionActor::Replicated(Actor::new(unstarted_actor(
+                &mut controller,
+                &io,
+                group,
+                0,
+                64,
+            )))
         })
         .collect();
     let groups: Vec<_> = actors.iter().map(PartitionActor::group).collect();
@@ -174,24 +177,23 @@ fn budgeted_step(
     for (broker, shard) in shards.iter_mut().enumerate() {
         let mut cx = Context::from_waker(Waker::noop());
         let mut admitted = 0;
-        let result = shard.poll_progress(&mut cx, now, |_, mut message| {
+        let result = shard.poll_progress(&mut cx, now, |_, message| {
             if admitted == budget {
                 return Err(omq_tokio::TrySendError::Full(message));
             }
             admitted += 1;
             let group = routes.group(broker, &message, None);
-            let to = usize::from(message.pop_front().unwrap()[0] - 1);
-            messages.push((
-                to,
-                group,
-                Message::with_prefix(bytes::Bytes::from(vec![broker as u8 + 1; 16]), message),
-            ));
+            messages.extend(
+                route(broker, message)
+                    .into_iter()
+                    .map(|(to, message)| (to, group, message)),
+            );
             Ok(())
         });
         assert!(result.is_pending(), "scheduler stopped: {result:?}");
     }
     for (to, group, message) in messages {
-        shards[to].receive(group, &message, now).unwrap();
+        assert!(deliver_to(&mut shards[to], group, &message, now));
     }
 }
 
@@ -482,8 +484,7 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
                 first.push(Box::pin(submitter.try_submit(now).unwrap()));
                 later.push((submitter, next));
             }
-            assigned[usize::from(broker)]
-                .push(PartitionActor::Replicated(Scheduled::new(actor).unwrap()));
+            assigned[usize::from(broker)].push(PartitionActor::Replicated(Actor::new(actor)));
         }
     }
     let groups: [_; 2] = std::array::from_fn(|slot| assigned[0][slot].group());
@@ -576,12 +577,13 @@ fn held_step(
     for (broker, shard) in shards.iter_mut().enumerate() {
         let before = jobs(controller);
         let mut cx = Context::from_waker(Waker::noop());
-        let result = shard.poll_progress(&mut cx, now, |_, mut message| {
+        let result = shard.poll_progress(&mut cx, now, |_, message| {
             let group = routes.group(broker, &message, None);
-            let to = usize::from(message.pop_front().unwrap()[0] - 1);
-            let message =
-                Message::with_prefix(bytes::Bytes::from(vec![broker as u8 + 1; 16]), message);
-            messages.push((to, group, message));
+            messages.extend(
+                route(broker, message)
+                    .into_iter()
+                    .map(|(to, message)| (to, group, message)),
+            );
             Ok(())
         });
         assert!(result.is_pending(), "scheduler stopped: {result:?}");
@@ -596,7 +598,7 @@ fn held_step(
         }
     }
     for (to, group, message) in messages {
-        shards[to].receive(group, &message, now).unwrap();
+        assert!(deliver_to(&mut shards[to], group, &message, now));
     }
     settle(controller, held.as_deref().map_or(&[], Vec::as_slice));
 }

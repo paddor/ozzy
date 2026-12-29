@@ -29,10 +29,9 @@ impl Transmitter {
             self.probes.completion_deadline(probe.scope, id, now)?;
             Some(probe)
         } else {
-            if !self.broadcast
-                || self
-                    .sender()
-                    .is_none_or(|sender| sender.channel() != request.report.channel)
+            if self
+                .sender()
+                .is_none_or(|sender| sender.channel() != request.report.channel)
             {
                 return Ok(false);
             }
@@ -53,13 +52,11 @@ impl Transmitter {
         }
         if let Some(probe) = probe {
             self.probes.complete(probe.scope, probe.request_id, now)?;
-            if self.broadcast {
-                let target = self
-                    .candidate_limit
-                    .unwrap_or(probe.tail.op)
-                    .min(probe.tail.op);
-                self.catch_up = (report.received.op < target).then_some(target);
-            }
+            let target = self
+                .candidate_limit
+                .unwrap_or(probe.tail.op)
+                .min(probe.tail.op);
+            self.catch_up = (report.received.op < target).then_some(target);
         }
         self.active = true;
         self.clear_candidate();
@@ -87,9 +84,7 @@ impl Transmitter {
         same_channel: bool,
     ) -> Result<bool, FlowError> {
         match &mut self.sender {
-            Some(sender) if self.broadcast && same_channel => {
-                sender.observe_publication(report, received)
-            }
+            Some(sender) if same_channel => sender.observe_publication(report, received),
             Some(sender) => sender.reopen(report, received).map(|()| true),
             None => {
                 self.sender = Some(Sender::from_checked_report(report, self.limits));

@@ -41,18 +41,13 @@ fn scheduler() -> ProbeScheduler {
 fn lost_probes_retry_one_frozen_small_request_with_a_bounded_backoff() {
     let mut scheduler = scheduler();
     let first = scheduler
-        .poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO)
+        .poll(scope(), Prefix::GENESIS, Duration::ZERO)
         .unwrap()
         .unwrap();
     for (due, next) in [(10, 30), (30, 70), (70, 150), (150, 230), (230, 310)] {
         assert_eq!(
             scheduler
-                .poll(
-                    scope(),
-                    Prefix::GENESIS,
-                    OpNumber(0),
-                    Duration::from_millis(due - 1)
-                )
+                .poll(scope(), Prefix::GENESIS, Duration::from_millis(due - 1))
                 .unwrap(),
             None
         );
@@ -62,24 +57,14 @@ fn lost_probes_retry_one_frozen_small_request_with_a_bounded_backoff() {
         };
         assert_eq!(
             scheduler
-                .poll(
-                    scope(),
-                    later_tail,
-                    later_tail.op,
-                    Duration::from_millis(due)
-                )
+                .poll(scope(), later_tail, Duration::from_millis(due))
                 .unwrap(),
             Some(first)
         );
         assert_eq!(scheduler.pending(), Some(first));
         assert_eq!(
             scheduler
-                .poll(
-                    scope(),
-                    later_tail,
-                    later_tail.op,
-                    Duration::from_millis(next - 1)
-                )
+                .poll(scope(), later_tail, Duration::from_millis(next - 1))
                 .unwrap(),
             None
         );
@@ -90,7 +75,7 @@ fn lost_probes_retry_one_frozen_small_request_with_a_bounded_backoff() {
 fn stale_responses_do_not_postpone_retry_or_complete_a_replacement_probe() {
     let mut scheduler = scheduler();
     let first = scheduler
-        .poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO)
+        .poll(scope(), Prefix::GENESIS, Duration::ZERO)
         .unwrap()
         .unwrap();
     let wrong = RequestId::from_bytes([99; 16]);
@@ -101,12 +86,7 @@ fn stale_responses_do_not_postpone_retry_or_complete_a_replacement_probe() {
     );
     assert_eq!(
         scheduler
-            .poll(
-                scope(),
-                Prefix::GENESIS,
-                OpNumber(0),
-                Duration::from_millis(10)
-            )
+            .poll(scope(), Prefix::GENESIS, Duration::from_millis(10))
             .unwrap(),
         Some(first)
     );
@@ -117,22 +97,12 @@ fn stale_responses_do_not_postpone_retry_or_complete_a_replacement_probe() {
     );
     assert_eq!(
         scheduler
-            .poll(
-                scope(),
-                Prefix::GENESIS,
-                OpNumber(0),
-                Duration::from_millis(20)
-            )
+            .poll(scope(), Prefix::GENESIS, Duration::from_millis(20))
             .unwrap(),
         None
     );
     let next = scheduler
-        .poll(
-            scope(),
-            Prefix::GENESIS,
-            OpNumber(0),
-            Duration::from_millis(21),
-        )
+        .poll(scope(), Prefix::GENESIS, Duration::from_millis(21))
         .unwrap()
         .unwrap();
     assert_ne!(next.request_id, first.request_id);
@@ -148,27 +118,17 @@ fn stale_responses_do_not_postpone_retry_or_complete_a_replacement_probe() {
 fn scope_invalidation_discards_old_correlation_without_reusing_ids() {
     let mut scheduler = scheduler();
     let first = scheduler
-        .poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO)
+        .poll(scope(), Prefix::GENESIS, Duration::ZERO)
         .unwrap()
         .unwrap();
     let later = Scope { view: 1, ..scope() };
     assert_eq!(
-        scheduler.poll(
-            later,
-            Prefix::GENESIS,
-            OpNumber(0),
-            Duration::from_millis(10)
-        ),
+        scheduler.poll(later, Prefix::GENESIS, Duration::from_millis(10)),
         Err(ProbeError::Scope)
     );
     scheduler.invalidate(Duration::from_millis(10)).unwrap();
     let next = scheduler
-        .poll(
-            later,
-            Prefix::GENESIS,
-            OpNumber(0),
-            Duration::from_millis(10),
-        )
+        .poll(later, Prefix::GENESIS, Duration::from_millis(10))
         .unwrap()
         .unwrap();
     assert_ne!(first.request_id, next.request_id);
@@ -184,16 +144,11 @@ fn scope_invalidation_discards_old_correlation_without_reusing_ids() {
 fn clock_regression_and_overflow_leave_live_request_intact() {
     let mut scheduler = scheduler();
     let first = scheduler
-        .poll(
-            scope(),
-            Prefix::GENESIS,
-            OpNumber(0),
-            Duration::from_millis(10),
-        )
+        .poll(scope(), Prefix::GENESIS, Duration::from_millis(10))
         .unwrap()
         .unwrap();
     assert_eq!(
-        scheduler.poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO),
+        scheduler.poll(scope(), Prefix::GENESIS, Duration::ZERO),
         Err(ProbeError::Clock)
     );
     assert_eq!(
@@ -202,7 +157,7 @@ fn clock_regression_and_overflow_leave_live_request_intact() {
     );
     assert_eq!(scheduler.invalidate(Duration::ZERO), Err(ProbeError::Clock));
     assert_eq!(
-        scheduler.poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::MAX),
+        scheduler.poll(scope(), Prefix::GENESIS, Duration::MAX),
         Err(ProbeError::TimeExhausted)
     );
     assert_eq!(
@@ -226,19 +181,14 @@ fn exhausted_request_ids_do_not_wrap_or_revive_retired_requests() {
     )
     .unwrap();
     let last = scheduler
-        .poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO)
+        .poll(scope(), Prefix::GENESIS, Duration::ZERO)
         .unwrap()
         .unwrap();
     scheduler
         .complete(scope(), last.request_id, Duration::ZERO)
         .unwrap();
     assert_eq!(
-        scheduler.poll(
-            scope(),
-            Prefix::GENESIS,
-            OpNumber(0),
-            Duration::from_millis(10)
-        ),
+        scheduler.poll(scope(), Prefix::GENESIS, Duration::from_millis(10)),
         Err(ProbeError::IdsExhausted)
     );
     assert_eq!(scheduler.pending(), None);
@@ -252,7 +202,7 @@ fn receipt_progress_holds_the_next_idle_probe_but_not_a_pending_retry() {
         digest: Digest::from_bytes([3; 32]),
     };
     let first = scheduler
-        .poll(scope(), Prefix::GENESIS, OpNumber(0), Duration::ZERO)
+        .poll(scope(), Prefix::GENESIS, Duration::ZERO)
         .unwrap()
         .unwrap();
     // A pending request keeps its retry deadline.
@@ -263,14 +213,13 @@ fn receipt_progress_holds_the_next_idle_probe_but_not_a_pending_retry() {
             .complete(scope(), first.request_id, Duration::from_millis(6))
             .unwrap()
     );
-    scheduler.pace_new_work();
     // Each receipt advance pushes the next probe one delay further.
     for at in [12, 20, 28] {
         scheduler.progressed(Duration::from_millis(at)).unwrap();
         assert_eq!(scheduler.due(), Duration::from_millis(at + 10));
         assert_eq!(
             scheduler
-                .poll(scope(), tail, OpNumber(1), Duration::from_millis(at + 5))
+                .poll(scope(), tail, Duration::from_millis(at + 5))
                 .unwrap(),
             None
         );
@@ -278,7 +227,7 @@ fn receipt_progress_holds_the_next_idle_probe_but_not_a_pending_retry() {
     // Once receipt stalls, the probe still looks for loss.
     assert!(
         scheduler
-            .poll(scope(), tail, OpNumber(1), Duration::from_millis(38))
+            .poll(scope(), tail, Duration::from_millis(38))
             .unwrap()
             .is_some()
     );

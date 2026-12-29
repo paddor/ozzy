@@ -346,10 +346,7 @@ impl Broker {
             let mut actor = ReplicaActor::new_with_ids(journal, startup, config, ids)
                 .map_err(|error| format!("broker {index}: actor: {error}"))?;
             actor.enable_recovery();
-            let mut actor = PartitionActor::Replicated(
-                ScheduledReplica::new(actor).map_err(|error| format!("broker {index}: {error}"))?,
-            );
-            actor.enable_publication();
+            let mut actor = PartitionActor::Replicated(ScheduledReplica::new(actor));
             if group == 0 {
                 lanes_out = lanes(&mut actor, clients)?;
             }
@@ -535,7 +532,6 @@ impl Broker {
                 .startup_actor(group)
                 .map_err(failure)?
                 .ok_or_else(|| format!("broker {index}: unpublished recovery handoff"))?;
-            actor.enable_publication();
             let slot = GROUPS
                 .iter()
                 .position(|known| *known == group)

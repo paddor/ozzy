@@ -69,9 +69,6 @@ pub use recovery::{RecoveryActor, RecoveryTiming, ScheduledRecovery};
 use status::SharedStatus;
 pub use status::{ActorStatus, CheckpointWait, MaintenanceStatus};
 
-#[cfg(feature = "simulation")]
-pub mod simulation;
-
 pub use ingress::{
     PendingProposal, ProposalOutcome, ProposalReply, ProposalStopped, ProposalSubmitError,
     ProposalSubmitter, UnsubmittedProposal,

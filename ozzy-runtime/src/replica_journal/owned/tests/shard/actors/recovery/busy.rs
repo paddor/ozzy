@@ -75,13 +75,11 @@ fn donor_during_sync() {
     let mut confirmed = false;
     let mut replied = false;
     for _ in 0..10000 {
-        round_with_observer(&mut actors, now, None, |message| {
-            let frames = std::array::from_fn::<_, 3, _>(|i| message.part_slice(i + 1).unwrap());
-            let packet =
-                ozzy_proto::decode_packet(&frames, ozzy_proto::EnvelopeLimits::default()).unwrap();
-            replied |= packet.envelope.opcode == ozzy_proto::Opcode::RecoveryState
-                && packet.envelope.request_id == Some(request.request_id);
-        });
+        for (to, message) in collect(&mut actors, now) {
+            replied |= opcode(&message) == ozzy_proto::Opcode::RecoveryState
+                && envelope(&message).request_id == Some(request.request_id);
+            deliver(&mut actors[to], &message, now);
+        }
         finish_jobs(&mut controller, false);
         if !confirmed && let Poll::Ready(reply) = poll(pending.as_mut()) {
             assert!(
@@ -149,11 +147,9 @@ fn donor_fixture(
     buffer
         .push(ozzy_journal::operation::OperationKind::Barrier, &[31; 16])
         .unwrap();
-    actors.push(ControlledReplica::new(leader));
+    actors.push(Actor::new(leader));
     for broker in 1..3 {
-        actors.push(ControlledReplica::new(unstarted_actor(
-            controller, io, 0, broker, 64,
-        )));
+        actors.push(Actor::new(unstarted_actor(controller, io, 0, broker, 64)));
     }
     (actors, submitter, buffer)
 }
@@ -219,7 +215,7 @@ fn pending_donor() -> (Controller, Vec<Actor>, RecoveryRequest) {
         if actors[0].status().disk_pending {
             break;
         }
-        let mut disk = std::pin::pin!(actors[0].complete_disk(now));
+        let mut disk = std::pin::pin!(actors[0].changed(now));
         if let Poll::Ready(result) = poll(disk.as_mut()) {
             result.unwrap();
         }
@@ -227,7 +223,7 @@ fn pending_donor() -> (Controller, Vec<Actor>, RecoveryRequest) {
     }
     assert!(actors[0].status().disk_pending);
     {
-        let mut disk = std::pin::pin!(actors[0].complete_disk(now));
+        let mut disk = std::pin::pin!(actors[0].changed(now));
         assert!(poll(disk.as_mut()).is_pending());
     }
     assert!(!controller.jobs().is_empty(), "pin must own physical work");
@@ -263,7 +259,7 @@ fn complete_pin(controller: &mut Controller, actor: &mut Actor, now: Duration) {
     let mut completed = false;
     for _ in 0..1000 {
         finish_jobs(controller, false);
-        let mut disk = std::pin::pin!(actor.complete_disk(now));
+        let mut disk = std::pin::pin!(actor.changed(now));
         if let Poll::Ready(result) = poll(disk.as_mut()) {
             result.expect("a superseded recovery pin must not stop a healthy donor");
             completed = true;
@@ -296,12 +292,7 @@ fn assert_latest_response(
     .unwrap();
     for _ in 0..1000 {
         actor.advance(Duration::ZERO).unwrap();
-        {
-            let mut disk = std::pin::pin!(actor.complete_disk(Duration::ZERO));
-            if let Poll::Ready(result) = poll(disk.as_mut()) {
-                result.unwrap();
-            }
-        }
+        observe(actor, Duration::ZERO);
         finish_jobs(controller, false);
         let mut replied = false;
         actor
@@ -334,24 +325,10 @@ fn recovery_pin_completion_after_view_change_releases_the_old_source() {
     let (mut controller, mut actors, _) = pending_donor();
     let now = Duration::from_secs(30);
     for _ in 0..1000 {
-        let mut messages = Vec::new();
-        for (from, actor) in actors.iter_mut().enumerate().skip(1) {
-            actor.advance(now).unwrap();
-            {
-                let mut disk = std::pin::pin!(actor.complete_disk(now));
-                if let Poll::Ready(result) = poll(disk.as_mut()) {
-                    result.unwrap();
-                }
-            }
-            actor
-                .flush(|message| {
-                    messages.push(replace_sender(message, from));
-                    Ok(())
-                })
-                .unwrap();
-        }
+        let mut messages = turn(&mut actors[1], 1, now);
+        messages.extend(turn(&mut actors[2], 2, now));
         for (to, message) in messages {
-            actors[to].receive(&message, now).unwrap();
+            deliver(&mut actors[to], &message, now);
         }
         finish_jobs(&mut controller, false);
         if actors[0].status().scope.view > 0 {

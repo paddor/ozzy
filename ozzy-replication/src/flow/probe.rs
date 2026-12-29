@@ -5,7 +5,7 @@ use std::time::Duration;
 use ozzy_proto::RequestId;
 
 use super::prefix_valid;
-use crate::{Digest, OpNumber, Prefix, Scope};
+use crate::{Digest, Prefix, Scope};
 
 /// One immutable status request, including the tail needed to detect a lost last batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,11 +14,8 @@ pub struct Probe {
     pub scope: Scope,
     /// Unique exchange identity, frozen across retries and retired after completion.
     pub request_id: RequestId,
-    /// Primary's outstanding tail at request creation, not a commit assertion.
+    /// Primary's accepted tail at request creation, not a commit assertion.
     pub tail: Prefix,
-    /// Highest locally available operation, including unsent publications.
-    /// Availability hint only, never a repair or commit boundary.
-    pub available: OpNumber,
 }
 
 /// Independent status-query pacing, not election or durable-progress timing.
@@ -54,9 +51,9 @@ pub enum ProbeError {
 ///
 /// Poll only when the adapter needs receipt status. Opening is immediate;
 /// unanswered small requests back off to an explicit ceiling. Repeated calls at
-/// one instant emit at most one pending request. New work after a completed
-/// exchange opens immediately unless paced; unchanged status retains its pacing delay.
-/// A fresh valid response resets pacing.
+/// one instant emit at most one pending request. A receiver reports receipt
+/// unasked, so new work waits for the pacing delay too: a probe only has to find
+/// loss. A fresh valid response resets pacing.
 /// No observation changes durable ACKs, quorum state, or commit-progress deadlines.
 #[derive(Debug)]
 pub struct ProbeScheduler {
@@ -66,8 +63,6 @@ pub struct ProbeScheduler {
     due: Duration,
     delay: Duration,
     pending: Option<Probe>,
-    advertised: OpNumber,
-    pace_new_work: bool,
 }
 
 impl ProbeScheduler {
@@ -90,21 +85,12 @@ impl ProbeScheduler {
             due: now,
             delay: timing.initial,
             pending: None,
-            advertised: OpNumber(0),
-            pace_new_work: false,
         })
     }
 
-    /// When an unchanged exchange is next sent or retried. New work after a
-    /// completed exchange opens one sooner unless paced.
+    /// When an exchange is next sent or retried.
     pub const fn due(&self) -> Duration {
         self.due
-    }
-
-    /// Hold new work to the pacing delay too, for a receiver that reports
-    /// receipt unasked. A probe then only has to find loss.
-    pub fn pace_new_work(&mut self) {
-        self.pace_new_work = true;
     }
 
     /// Currently outstanding frozen request, for exact response/history-work matching.
@@ -114,16 +100,13 @@ impl ProbeScheduler {
 
     /// Emit a new small probe when due, or retry the exact pending request.
     ///
-    /// Changed `tail` or `available` does not mutate a live exchange. After
-    /// completion new availability bypasses the idle delay unless paced, and
-    /// the next request captures both.
-    /// A returned request remains owned
-    /// here even if transport admission fails; retry keeps its request identity.
+    /// A changed `tail` does not mutate a live exchange; the next one takes it.
+    /// A returned request remains owned here even if transport admission fails;
+    /// retry keeps its request identity.
     pub fn poll(
         &mut self,
         scope: Scope,
         tail: Prefix,
-        available: OpNumber,
         now: Duration,
     ) -> Result<Option<Probe>, ProbeError> {
         self.check_time(now)?;
@@ -131,16 +114,13 @@ impl ProbeScheduler {
             || scope.configuration_digest == Digest::ZERO
             || !prefix_valid(tail)
             || tail.op.0 == u64::MAX
-            || available < tail.op
-            || available.0 == u64::MAX
         {
             return Err(ProbeError::Invalid);
         }
         if self.pending.is_some_and(|request| request.scope != scope) {
             return Err(ProbeError::Scope);
         }
-        let new_work = !self.pace_new_work && self.pending.is_none() && available > self.advertised;
-        if now < self.due && !new_work {
+        if now < self.due {
             self.now = now;
             return Ok(None);
         }
@@ -155,8 +135,6 @@ impl ProbeScheduler {
                 Probe {
                     scope,
                     tail,
-                    available,
-
                     request_id: RequestId::from_bytes(self.next_id.to_be_bytes()),
                 },
                 next_id,
@@ -170,7 +148,6 @@ impl ProbeScheduler {
         self.delay = self.delay.saturating_mul(2).min(self.timing.maximum);
         self.next_id = next_id;
         self.pending = Some(request);
-        self.advertised = request.available;
         Ok(Some(request))
     }
 

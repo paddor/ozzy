@@ -5,17 +5,6 @@ mod deadline;
 mod receive;
 mod requests;
 mod scheduled;
-#[cfg(feature = "simulation")]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "simulation test support"
-)]
-pub(super) mod simulation;
 pub use scheduled::ScheduledRecovery;
 
 use super::fetching::{CheckpointFetch, Repeated};

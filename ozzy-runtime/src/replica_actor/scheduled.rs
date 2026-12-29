@@ -85,22 +85,14 @@ impl ScheduledReplica {
         self.actor.shrink();
     }
 
-    /// The adapter provides group PUB delivery and bounded PEER gap repair.
-    pub fn enable_publication(&mut self) {
-        self.actor.work.flow.publication_enabled = true;
-        for peer in self.actor.work.flow.peers.iter_mut().flatten() {
-            peer.enable_broadcast();
-        }
-    }
-
     /// Transfer an actor without per-partition socket services.
-    pub fn new(actor: ReplicaActor) -> Result<Self, ScheduleError> {
-        Ok(Self {
+    pub fn new(actor: ReplicaActor) -> Self {
+        Self {
             actor: Box::new(actor),
             now: Duration::ZERO,
             active: true,
             handover: None,
-        })
+        }
     }
 
     /// One bounded scheduling turn, including timers and journal admission.
@@ -278,8 +270,8 @@ impl ScheduledReplica {
     /// sampled from a backend or reconstructed from physical completion time.
     pub async fn changed(&mut self, now: Duration) -> Result<(), ScheduleError> {
         self.observe(now)?;
-        let result = self.actor.observe_journal(now, true).await;
-        self.finish(result).map(|_| ())
+        let result = self.actor.observe_journal(now).await;
+        self.finish(result)
     }
 
     /// Coalesced observation only, never a substitute for partition authority.
