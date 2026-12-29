@@ -462,7 +462,8 @@ Only the leader releases, one step at a time.
   `open_handles` has room. When the share is spent, the handles used
   longest ago give their descriptors up and open their paths again at the
   next use. The backend follows its own renames and removals. A file whose
-  name is gone and a locked file keep their descriptors. Another file at a
+  name is gone and a locked file keep their descriptors. A locked file, one
+  per configured partition, takes no share. Another file at a
   parked handle's path fails the next use.
 - A leader keeps its latest committed batches for a copy that lacks some. All
   partitions of a shard share an eighth of the leader memory for that, in bytes
@@ -526,8 +527,8 @@ partition with one writer, reached only through its `Log` handle from
   and the segment size of a log whose spec names none. A spec may name its
   own: small segments for many idle logs, large ones for a busy or large
   log. A log keeps the sizes it was created with.
-- An empty log holds one segment. Its spare is allocated once the active
-  segment is a quarter full.
+- An empty log, like any partition, holds one segment. Its spare is allocated
+  once the active segment is a quarter full.
 - The dispatcher routes only broker traffic to a runtime log and holds no
   leader observation of it. Followers check the view of every PREPARE.
 
@@ -789,15 +790,15 @@ the broker plan. Startup rejects conflicting active contexts.
 | `max_inflight` | Ordinary physical jobs in execution |
 | `queued_jobs`, `queued_bytes` | Retained ordinary jobs and bytes |
 | `progress_jobs`, `progress_bytes` | Reserved progress jobs and bytes |
-| `open_handles` | Open file and directory descriptors; idle handles give theirs up |
+| `open_handles` | Open file and directory descriptors besides locks; idle handles give theirs up |
 
 A controller divides its jobs evenly among its shards. Each shard has two of
 each kind at least, also when `queued_jobs` or `progress_jobs` is lower.
 
 A broker raises its process's limit of open files to the hard limit. It does
-not start if that is below the `open_handles` of its controllers, four
-connections for each of `max_clients`, and 256 more: 4864 with the defaults and
-one controller.
+not start if that is below the `open_handles` of its controllers, one lock for
+each configured partition, four connections for each of `max_clients`, and 256
+more: 4864 and the partitions with the defaults and one controller.
 
 [Storage](STORAGE.md#operator-tuning) covers the tradeoffs.
 

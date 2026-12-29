@@ -2,6 +2,7 @@ use super::writeback::{
     Replica, admit, finish, prepare, replica_with_pending, settle, synchronize,
 };
 use super::*;
+use crate::replica_journal::owned::spare::Spare;
 use crate::replica_journal::{OwnedWriteStep, ProposalValidation, ShardJournalConfig};
 use ozzy_journal::operation::{CanonicalOperation, OperationKind};
 use ozzy_replication::{Admission, OpNumber};
@@ -68,7 +69,8 @@ fn a_lazy_spare_waits_for_the_fill_mark_or_a_held_write() {
     let (mut controller, io) = setup();
     // One operation per 4 KiB group in a 32 KiB segment: the mark is 8 KiB.
     let mut replica = replica_with_pending(&mut controller, io, 0, 16, 64);
-    replica.journal.space.spare = crate::replica_journal::owned::spare::Spare::new(true);
+    // The fixture allocated a spare. This store starts without one.
+    replica.journal.space.spare = Spare::default();
     assert!(!spare_job(&mut controller, &mut replica, 0));
     assert!(!replica.journal.space.spare.ready());
     // Records still fit beside the reserve a missing spare calls for.
@@ -103,6 +105,7 @@ fn full_device_refuses_records_in_the_tail_and_holds_writes_without_faulting() {
     let work = replica.journal.begin_roll(16).unwrap();
     let done = drive(&mut controller, work.publish());
     replica.journal.complete_roll(done).unwrap();
+    assert!(!replica.journal.space.spare.claim());
     assert!(spare_job(&mut controller, &mut replica, 0));
     assert!(!replica.journal.space.spare.ready());
     assert!(!replica.journal.is_faulted());

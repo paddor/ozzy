@@ -286,7 +286,7 @@ impl OwnedJournal {
             images,
             committed_base: None,
             room: room::Room::default(),
-            space: space::Space::new(config.lazy_spare),
+            space: space::Space::default(),
             indexing: indexing::Indexing::default(),
             dedup: dedup::State::new(config.deduplication),
             delay: config.delay,

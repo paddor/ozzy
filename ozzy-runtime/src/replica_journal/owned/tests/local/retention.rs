@@ -378,7 +378,7 @@ fn an_aged_active_segment_rolls_into_a_spare_allocated_for_it() {
         max_bytes: None,
     };
     limit(&mut controller, &mut journal, &mut driver, day);
-    journal.space.spare = crate::replica_journal::owned::spare::Spare::new(true);
+    journal.space.spare = crate::replica_journal::owned::spare::Spare::default();
     let mut allocated = Vec::new();
     for (turn, now) in [(1, 1000), (2, u64::MAX / 2), (3, u64::MAX / 2)] {
         let done = drive(

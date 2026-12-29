@@ -99,9 +99,10 @@ impl Files {
     fn remove(&mut self, key: u64) -> Option<Opened> {
         let open = self.handles.remove(&key)?;
         self.closed |= self.orphans.contains(&open.inode);
-        self.used[open.origin] -= 1;
         if self.locks.get(&open.inode) == Some(&key) {
             self.locks.remove(&open.inode);
+        } else {
+            self.used[open.origin] -= 1;
         }
         Some(open)
     }
@@ -351,7 +352,10 @@ impl Execution<'_> {
     }
 
     fn lock(&mut self, handle: &Handle) -> io::Result<Outcome> {
-        let inode = self.files.get(handle)?.inode;
+        let (inode, origin) = {
+            let open = self.files.get(handle)?;
+            (open.inode, open.origin)
+        };
         let key = self.files.key(handle)?;
         if self
             .files
@@ -361,7 +365,9 @@ impl Execution<'_> {
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.files.locks.insert(inode, key);
+        if self.files.locks.insert(inode, key).is_none() {
+            self.files.used[origin] -= 1;
+        }
         Ok(Outcome::Done)
     }
 

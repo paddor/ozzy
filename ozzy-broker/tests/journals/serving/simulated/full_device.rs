@@ -5,7 +5,6 @@
 use super::retention::selected;
 use super::*;
 use ozzy_runtime::replicated::ReaderStart;
-use ozzy_sim::broker::Control;
 use std::path::PathBuf;
 
 /// The fixture topic's `segment_bytes`.
@@ -23,21 +22,6 @@ fn active(image: &Image, directory: &Path) -> (usize, usize) {
         .rposition(|byte| *byte != 0)
         .map_or(0, |last| (last + 1).next_multiple_of(4096));
     (manifest.segments.len(), end)
-}
-
-/// Poll the device image until `done` holds.
-async fn until(
-    brokers: &[Broker],
-    control: &Control,
-    stage: &str,
-    mut done: impl FnMut(&Image) -> bool,
-) {
-    live_many(brokers, stage, async {
-        while !done(&control.image().await) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
 }
 
 fn record(number: u128) -> RecordInput {
@@ -69,19 +53,23 @@ async fn single_durable_full_device_holds_records_until_space_returns() {
     )
     .await
     .unwrap();
-    // A new spare enters the durable directory only after its allocation.
+    // The spare is allocated once the segment is a quarter full. It enters the
+    // durable directory only after its allocation.
     // Limited space would refuse an allocation still queued.
-    until(&brokers, &controls[0], "allocate the spare", |image| {
-        image.exists(&spare, true)
-    })
-    .await;
+    let mut sent = 0;
+    while !controls[0].image().await.exists(&spare, true) {
+        sent += 1;
+        let pending = writer.send(record(sent), None).await.unwrap();
+        live_many(&brokers, "fill to the mark", pending.confirmed())
+            .await
+            .unwrap();
+    }
     // Room for metadata, none for another segment.
     controls[0].limit_free_space(Some(64 * 1024));
 
     // The roll takes the allocated spare. Allocating the next one fails, so
     // records stop before the second segment's last sixteenth: the SDK sends
     // a refused record again after a backoff.
-    let mut sent = 0;
     let pending = loop {
         sent += 1;
         let pending = writer.send(record(sent), None).await.unwrap();

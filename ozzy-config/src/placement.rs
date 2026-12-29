@@ -276,8 +276,9 @@ impl ValidatedDeployment {
     }
 
     /// Application shards of one configured broker.
-    /// Whether the process may open the files of every storage controller and
-    /// the connections of every client. A broker without a descriptor for a
+    /// Whether the process may open the files of every storage controller,
+    /// the lock of every configured partition, and the connections of every
+    /// client. A broker without a descriptor for a
     /// file it needs stops, so it must not come to that.
     fn check_open_files(
         &self,
@@ -290,10 +291,12 @@ impl ValidatedDeployment {
             (&device.controller, handles)
         });
         let controllers: BTreeMap<_, _> = controllers.collect();
+        let topics = self.deployment.topics.values();
+        let locks = topics.map(|topic| u64::from(topic.partitions)).sum();
         let clients = self.deployment.limits.max_clients as u64;
         let needed = controllers
             .into_values()
-            .chain([clients.saturating_mul(CLIENT_FILES), OWN_FILES])
+            .chain([locks, clients.saturating_mul(CLIENT_FILES), OWN_FILES])
             .fold(0, u64::saturating_add);
         if needed > host.open_files {
             return Err(invalid(
@@ -301,7 +304,8 @@ impl ValidatedDeployment {
                 format!(
                     "the broker may need {needed} open files, and this process may have {}. \
                      Raise that limit (LimitNOFILE= in systemd, ulimit -Hn in a shell), or \
-                     lower open_handles of the storage workers or max_clients",
+                     lower open_handles of the storage workers, max_clients, or the partitions \
+                     of the topics",
                     host.open_files
                 ),
             ));

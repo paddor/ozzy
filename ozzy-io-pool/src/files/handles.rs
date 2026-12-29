@@ -3,7 +3,7 @@ use std::{
     io,
     ops::Deref,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -70,7 +70,9 @@ pub struct OwnedFile {
     file: File,
     locked: AtomicBool,
     process: u32,
-    _reservation: Reservation,
+    /// None once locked. A lock keeps its descriptor for good, so it takes
+    /// no room from the handles that can give theirs up.
+    reservation: Mutex<Option<Reservation>>,
 }
 
 impl OwnedFile {
@@ -79,7 +81,7 @@ impl OwnedFile {
             file,
             locked: AtomicBool::new(false),
             process: std::process::id(),
-            _reservation: reservation,
+            reservation: Mutex::new(Some(reservation)),
         }
     }
 
@@ -91,6 +93,7 @@ impl OwnedFile {
     pub(super) fn lock(&self) -> Result<(), TryLockError> {
         self.file.try_lock()?;
         self.locked.store(true, Ordering::Release);
+        drop(ozzy_io::lock_unpoisoned(&self.reservation).take());
         Ok(())
     }
 }
