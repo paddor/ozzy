@@ -172,7 +172,7 @@ impl NativeIntake {
     fn earlier_append_pending(&self, index: usize, confirmed: append::stream::Confirmed) -> bool {
         let stride = self.stride();
         let first = index / stride * stride;
-        self.slots[first + 1..first + stride].iter().any(|slot| {
+        self.slots.used(first + 1..first + stride).any(|(_, slot)| {
             let request = slot
                 .pending
                 .as_ref()

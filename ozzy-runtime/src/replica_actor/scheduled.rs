@@ -63,6 +63,14 @@ impl ScheduledReplica {
         self.actor.lease_proposal_buffer_with_limits(limits)
     }
 
+    /// Set `count` native request arenas aside, each made by its first use.
+    pub fn reserve_proposal_arenas(
+        &self,
+        count: usize,
+    ) -> Result<super::ProposalArenas, ActorError> {
+        self.actor.reserve_proposal_arenas(count)
+    }
+
     /// Bind normal follower payload allocations directly to the shard budget.
     /// Call before serving. All replacement arenas keep the same owner.
     pub fn bind_receive_owner(&mut self, owner: &crate::memory::Owner) -> Result<(), ActorError> {

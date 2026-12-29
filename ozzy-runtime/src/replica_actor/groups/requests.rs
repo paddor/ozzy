@@ -268,7 +268,7 @@ impl GroupCoordinator {
                 Opcode::GroupInspected,
             ),
             &reply,
-            &mut self.metadata,
+            self.metadata.room(),
             requester.send,
         )?;
         self.queue(requester, header);
@@ -386,7 +386,7 @@ impl GroupCoordinator {
         let header = group::encode_deleted(
             response::reply_envelope(requester.envelope, self.config.local, Opcode::GroupDeleted),
             reply,
-            &mut self.metadata,
+            self.metadata.room(),
             requester.send,
         )?;
         self.queue(requester, header);
@@ -401,7 +401,7 @@ impl GroupCoordinator {
         let header = group::encode_joined(
             response::reply_envelope(requester.envelope, self.config.local, Opcode::GroupJoined),
             reply,
-            &mut self.metadata,
+            self.metadata.room(),
             requester.send,
         )?;
         self.queue(requester, header);
@@ -434,7 +434,7 @@ impl GroupCoordinator {
             hint: requester.hint,
             detail: &[],
         };
-        let frame = response::nack_frame(self.config.local, &nack, &mut self.metadata)?;
+        let frame = response::nack_frame(self.config.local, &nack, self.metadata.room())?;
         self.replies.push_back(Reply {
             peer: requester.envelope.sender,
             session: requester.session,

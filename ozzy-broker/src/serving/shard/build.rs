@@ -5,8 +5,9 @@ use super::parts::{
 use super::{
     Arc, BTreeMap, Bootstrap, COORDINATOR_PLANS, Config, DataReceiver, GroupCoordinator,
     GroupCoordinatorConfig, GroupId, Handles, JournalConfig, JournalPlan, Lanes, NativeAccess,
-    NativeIntake, NativeIntakeConfig, Outbound, PartitionActors, Policy, ShardContext, ShardMemory,
-    StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS, failure, frontend, reserve,
+    NativeArenas, NativeIntake, NativeIntakeConfig, Outbound, PartitionActors, Policy,
+    ShardContext, ShardMemory, StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS,
+    failure, frontend, reserve,
 };
 use ozzy_runtime::replica_actor::PartitionActor;
 use std::time::Duration;
@@ -451,29 +452,12 @@ fn native_intake(
     let count = native
         .required_buffers()
         .ok_or_else(|| failure("native arena overflow"))?;
-    // Each writer's slots start with its writer-open arena.
-    let stride = native.requests_per_writer + 1;
-    let buffers = (0..count)
-        .map(|index| {
-            let mut buffer = actor
-                .lease_proposal_buffer_with_limits(
-                    native
-                        .buffer_limits(index)
-                        .ok_or_else(|| failure("native arena slot outside its layout"))?,
-                )
-                .map_err(failure)?;
-            if index >= WRITERS * stride || index.is_multiple_of(stride) {
-                buffer.bind_owner(control).map_err(failure)?;
-            } else {
-                buffer.bind_owner(data_memory).map_err(failure)?;
-            }
-            Ok(buffer)
-        })
-        .collect::<Result<Vec<_>, StartupError>>()?;
+    let arenas = actor.reserve_proposal_arenas(count).map_err(failure)?;
+    let arenas = NativeArenas::new(arenas).charged(data_memory.clone(), control.clone());
     let submitter = actor
         .take_submitter()
         .ok_or_else(|| failure("missing native proposal lane"))?;
-    NativeIntake::new(native, submitter, buffers).map_err(failure)
+    NativeIntake::new(native, submitter, arenas).map_err(failure)
 }
 
 /// Consumer progress updates one partition proposal carries at most.

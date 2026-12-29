@@ -20,7 +20,9 @@ pub const MAX_PARTITIONS: usize = 1024;
 /// `partitions` partitions to `members` members. A broker appends it like a
 /// producer batch.
 pub const fn plan_bytes(members: usize, partitions: usize) -> usize {
-    341 + 48 * members + 122 * partitions
+    let members = members.saturating_mul(48);
+    let partitions = partitions.saturating_mul(122);
+    341_usize.saturating_add(members).saturating_add(partitions)
 }
 /// Partitions of the largest topic that groups can read where one append
 /// holds `max_append_bytes`: a plan names all of them. Zero if not even one

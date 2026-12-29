@@ -211,13 +211,13 @@ impl AppendBuffer {
             progress_riders: Vec::new(),
             owner_generation,
             limits,
-            entries: Vec::with_capacity(limits.max_operations),
+            entries: Vec::new(),
             bodies: memory.map_or_else(
                 || body::Body::new(limits.max_body_bytes),
                 |allocator| body::Body::charged(allocator.with_limit(limits.max_body_bytes)),
             ),
-            prepared: Vec::with_capacity(limits.max_operations),
-            body_digests: Vec::with_capacity(limits.max_operations),
+            prepared: Vec::new(),
+            body_digests: Vec::new(),
             _lease: lease,
         }
     }

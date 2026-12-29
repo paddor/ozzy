@@ -39,6 +39,7 @@ pub use owned::{
 };
 mod assignment;
 mod producer;
+pub(crate) use arenas::ReservedArenas;
 pub use assignment::{GroupAssignError, GroupAssignRequest, GroupAssignState};
 mod progress;
 pub use progress::{GroupAssignment, GroupProgressError, GroupProgressRequest, GroupProgressState};

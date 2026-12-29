@@ -275,6 +275,17 @@ impl ReplicaJournal {
         self.arenas.lease(limits, self.append_memory.clone())
     }
 
+    /// Set `count` arenas of the pool aside. Each is made on demand.
+    pub(crate) fn reserve_append_buffers(
+        &self,
+        count: usize,
+    ) -> Result<super::ReservedArenas, SubmitError> {
+        if self.execution.is_closed() {
+            return Err(SubmitError::Stopped);
+        }
+        self.arenas.reserve(count, self.append_memory.clone())
+    }
+
     /// Validate a fresh contiguous suffix against an exact driver image on the owner.
     /// No write or application mutation occurs. Recheck the returned ticket with
     /// `ReplicaDriver::prepare_validated` before sending PREPARE or submitting a write.

@@ -43,7 +43,7 @@ impl SharedReaders {
                 && let Some(link) = self.links.get(slot.peer)
             {
                 let limits = self.config.limits.intersection(link.send);
-                match output(slot, &mut visit, limits, &mut self.metadata, cx) {
+                match output(slot, &mut visit, limits, self.metadata.room(), cx) {
                     Ok(changed) => served |= changed,
                     Err(error) => {
                         let slot = self.slots.remove(index);

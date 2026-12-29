@@ -57,19 +57,8 @@ type Pooled = Option<LentSlot<Arena, AtomicWaker>>;
 pub(crate) struct PartitionReadBuffer(Rc<RefCell<Lent<Arena, AtomicWaker>>>);
 
 impl PartitionReadBuffer {
+    /// The first read reserves the descriptors.
     pub(crate) fn new(
-        buffer: AppendBuffer,
-        limits: PartitionReadLimits,
-        wake: Arc<AtomicWaker>,
-    ) -> Result<Self, JournalError> {
-        let mut arena = Arena::new(buffer);
-        arena.reserve(limits)?;
-        arena.bounds = Some((limits.max_records, limits.max_parts));
-        Ok(Self(Rc::new(RefCell::new(Lent::new(arena, wake)))))
-    }
-
-    /// Like `new`, but the descriptors are reserved by the first read.
-    pub(crate) fn lazy(
         buffer: AppendBuffer,
         limits: PartitionReadLimits,
         wake: Arc<AtomicWaker>,
@@ -189,8 +178,9 @@ mod tests {
             max_parts: 8,
             max_payload_bytes: 4096,
         };
-        let pool = PartitionReadBuffer::new(buffer, limits, Arc::new(AtomicWaker::new())).unwrap();
+        let pool = PartitionReadBuffer::new(buffer, limits, Arc::new(AtomicWaker::new()));
         let mut lease = pool.try_lease().unwrap();
+        lease.prepare(limits).unwrap();
         lease.push_read_part(b"pending bytes").unwrap();
         let payload = lease.read_bytes().as_ptr();
         let records = lease.0.records.as_ptr();

@@ -6,6 +6,7 @@ mod publication;
 mod receive;
 
 use super::{ActorError, NativeReceive, PartitionActor, reader_cursor::Cursor};
+use crate::scratch::Scratch;
 use crate::transport::Frames;
 use crate::{
     frontend::{Kind, Link, Links, ShardGrants},
@@ -78,12 +79,12 @@ pub(super) struct SharedReaders {
     local: NodeId,
     config: SharedReaderConfig,
     links: Links,
-    /// Installed subscriptions, preallocated. With `live`, at most
+    /// Installed subscriptions. With `live`, at most
     /// `config.subscriptions`.
     slots: Vec<Slot>,
     live: Vec<LiveReader>,
     pool: PartitionReadBuffer,
-    metadata: Vec<u8>,
+    metadata: Scratch,
     rejection: Option<Message>,
     next: usize,
     observed: Option<(Scope, JournalGeneration, Prefix)>,
@@ -137,16 +138,16 @@ impl SharedReaders {
                 max_payload_bytes: config.limits.envelope.max_payload_bytes,
             },
             wake.clone(),
-        )?;
+        );
         let publication = publication::Publication::new(journal, config, wake.clone())?;
         Ok(Self {
             local,
             config,
             links,
-            slots: Vec::with_capacity(config.subscriptions),
+            slots: Vec::new(),
             live: Vec::new(),
             pool,
-            metadata: Vec::with_capacity(config.limits.envelope.max_metadata_bytes),
+            metadata: Scratch::new(config.limits.envelope.max_metadata_bytes),
             rejection: None,
             next: 0,
             observed: None,

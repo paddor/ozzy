@@ -1,6 +1,7 @@
 //! Leader-only, applied-record publication without a partition-owned socket.
 
 use super::{ActorError, Cursor, Payload, SharedReaderConfig, Visit, output::flush};
+use crate::scratch::Scratch;
 use crate::{
     reader_service::publication_frame,
     replica_actor::response,
@@ -25,7 +26,7 @@ pub(super) struct Publication {
     cursor: Cursor,
     schedule: ReadScheduler,
     payload: Payload,
-    metadata: Vec<u8>,
+    metadata: Scratch,
     pending: Option<Message>,
 }
 
@@ -47,13 +48,13 @@ impl Publication {
                 max_payload_bytes: config.limits.envelope.max_payload_bytes,
             },
             wake.clone(),
-        )?;
+        );
         Ok(Self {
             cursor: Cursor::new(pool.clone(), None),
             pool,
             schedule: ReadScheduler::new(),
             payload: Payload::waking(config.limits.envelope.max_payload_bytes, wake),
-            metadata: Vec::with_capacity(config.limits.envelope.max_metadata_bytes),
+            metadata: Scratch::new(config.limits.envelope.max_metadata_bytes),
             pending: None,
         })
     }
@@ -157,7 +158,7 @@ impl Publication {
                 session: None,
             },
             header,
-            &mut self.metadata,
+            self.metadata.room(),
             &mut payload.body,
             config.limits,
         )
