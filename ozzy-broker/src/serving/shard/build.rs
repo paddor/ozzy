@@ -404,7 +404,7 @@ fn coordinator_service(
     control: &ozzy_runtime::memory::Owner,
 ) -> Result<GroupCoordinator, StartupError> {
     let (_, body_bytes, group) = profile(&plan.config);
-    let fixed = 341 + 122 * topology.partitions.len();
+    let fixed = ozzy_proto::group::plan_bytes(0, topology.partitions.len());
     let max_members = body_bytes
         .saturating_sub(fixed)
         .checked_div(48)

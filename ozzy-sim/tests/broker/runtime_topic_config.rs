@@ -172,6 +172,41 @@ async fn a_created_topic_outlives_a_change_of_the_class() {
     .expect("a deployment with a changed class made no bounded progress");
 }
 
+/// A topic with more partitions than a consumer group can plan is refused
+/// before anything of it is kept, so the brokers start again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_too_large_for_groups_leaves_nothing_behind() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        for mode in [DeploymentMode::Single, DeploymentMode::Three] {
+            let mut cluster = broker::Cluster::configured(mode, None, |_| {}).await;
+            let configured = configured_wave(&cluster).await;
+            let class = TopicClass {
+                max_partitions: 4096,
+                ..class()
+            };
+            let roomy = |config: &mut Deployment| config.runtime_topics = Some(class);
+            restart_with(&mut cluster, roomy).await;
+            let most = ozzy_proto::group::max_partitions(class.max_append_bytes);
+            let large = ozzy_broker::TopicSpec {
+                partitions: u32::try_from(most).unwrap() + 1,
+                ..spec(2, "large")
+            };
+            let refused = cluster.brokers[0].create_topic(&large).await;
+            assert!(
+                matches!(&refused, Err(ozzy_broker::CreateError::Invalid(reason))
+                    if reason.contains("partitions")),
+                "{refused:?}"
+            );
+            settled(&cluster.brokers, &[]).await;
+            restart_with(&mut cluster, |_| {}).await;
+            serves_a_created_topic(&cluster, configured).await;
+            cluster.shutdown().await;
+        }
+    })
+    .await
+    .expect("brokers asked for a topic too large made no bounded progress");
+}
+
 /// Brokers with keys have a catalog for their principals before they have
 /// the class. It takes the topics too once they get it.
 #[tokio::test(flavor = "current_thread")]

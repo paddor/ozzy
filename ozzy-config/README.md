@@ -141,6 +141,9 @@ says what each mode confirms.
   logs hold, and changes nothing. Small appends keep half their bytes for
   payload. A record in the log above that stays there, but consumers cannot
   read past it until `max_append_bytes` is raised again.
+- One topic has at most 1,024 partitions, because a consumer group plans all of
+  them together. Such a plan is one append of 122 bytes per partition and 389
+  more, so a smaller `max_append_bytes` allows fewer: 533 with 64 KiB.
 - `[logs]` is the class of every log an embedder creates at run time. Its
   sizes follow the topic rules, and `max_logs` plus the configured
   partitions fit `max_partitions`. Without the table a broker creates none.

@@ -341,7 +341,7 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
 | A new topic's | Rule |
 | --- | --- |
 | Name | 1 to 128 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with a letter or digit. Kafka also takes capitals and a leading `_`; here they answer error 17 |
-| Partitions | -1 means 1. The count is fixed: there is no `CreatePartitions` |
+| Partitions | -1 means 1. At most 1,024, fewer with a `max_append_bytes` of `[runtime_topics]` below 123 KiB. The count is fixed: there is no `CreatePartitions` |
 | Replication factor | -1, or the broker count: every broker holds every partition. Else error 38 |
 | Replica assignment | Refused with error 39: the brokers place partitions |
 | Room | `max_topics` and `max_partitions` of `[runtime_topics]`. Beyond them error 44 |

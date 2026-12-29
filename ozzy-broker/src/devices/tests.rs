@@ -11,7 +11,7 @@ fn plan(partitions: u32, backend: IoBackend) -> BrokerPlan {
     .unwrap();
     let topic = config.topics.get_mut("orders").unwrap();
     topic.partitions = partitions;
-    topic.max_append_bytes = 1024;
+    topic.max_append_bytes = 16 * 1024;
     let broker = config.brokers.get_mut("laptop").unwrap();
     let device = broker.devices.get_mut("ssd").unwrap();
     device.workers.backend = backend;

@@ -334,6 +334,8 @@ impl LogSetup {
         topic
             .validate(record.segment_bytes)
             .map_err(|error| CreateError::Invalid(error.to_string()))?;
+        ozzy_config::check_partitions(topic.partitions, record.max_append_bytes)
+            .map_err(CreateError::Invalid)?;
         if ozzy_config::runtime_partition_ids(topic.id, topic.number)
             != (record.log, record.incarnation)
         {

@@ -88,7 +88,7 @@ pub struct GroupCoordinatorConfig {
 impl GroupCoordinatorConfig {
     /// Canonical body bytes of the largest plan this coordinator may propose.
     pub fn plan_bytes(&self) -> usize {
-        341 + 48 * self.max_members + 122 * self.topology.partitions.len()
+        group::plan_bytes(self.max_members, self.topology.partitions.len())
     }
 
     fn validate(&self) -> Result<(), NativeIntakeError> {

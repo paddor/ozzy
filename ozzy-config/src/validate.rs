@@ -254,6 +254,8 @@ fn validate_topics(config: &Deployment, ids: &mut BTreeSet<Uuid>) -> Result<(), 
             (topic.max_append_bytes, &path),
             (topic.segment_bytes, &path),
         )?;
+        check_partitions(topic.partitions, topic.max_append_bytes)
+            .map_err(|reason| invalid(format!("{path}.partitions"), reason))?;
         validate_policies(
             &Policies {
                 segment_bytes: topic.segment_bytes,
@@ -266,6 +268,20 @@ fn validate_topics(config: &Deployment, ids: &mut BTreeSet<Uuid>) -> Result<(), 
         )?;
     }
     Ok(())
+}
+
+/// Whether one topic may have `partitions` partitions where one append holds
+/// `max_append_bytes`. A group's plan names all partitions of its topic, and
+/// the broker appends it in one piece.
+pub fn check_partitions(partitions: u32, max_append_bytes: u64) -> Result<(), String> {
+    let most = ozzy_proto::group::max_partitions(max_append_bytes);
+    if partitions as usize <= most {
+        return Ok(());
+    }
+    Err(format!(
+        "one topic has at most {most} partitions with appends of {max_append_bytes} bytes, \
+         not {partitions}"
+    ))
 }
 
 /// The policies of one topic, configured or created at run time.

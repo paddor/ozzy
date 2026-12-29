@@ -342,6 +342,31 @@ fn no_incidental_256_partition_limit() {
 }
 
 #[test]
+fn a_topic_has_no_more_partitions_than_a_group_can_plan() {
+    let validate = |partitions, max_append_bytes| {
+        let mut config = single();
+        let topic = config.topics.get_mut("orders").unwrap();
+        topic.partitions = partitions;
+        topic.max_append_bytes = max_append_bytes;
+        config
+            .validate()
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(validate(1024, 8 << 20), Ok(()));
+    let refused = validate(1025, 8 << 20).unwrap_err();
+    assert!(refused.contains("topics.orders.partitions"), "{refused}");
+    assert!(refused.contains("at most 1024 partitions"), "{refused}");
+    // The plan of a group names every partition within one append.
+    let fits = ozzy_proto::group::max_partitions(64 << 10);
+    assert!(ozzy_proto::group::plan_bytes(1, fits) <= 64 << 10);
+    assert!(ozzy_proto::group::plan_bytes(1, fits + 1) > 64 << 10);
+    let fits = u32::try_from(fits).unwrap();
+    assert_eq!(validate(fits, 64 << 10), Ok(()));
+    assert!(validate(fits + 1, 64 << 10).is_err());
+}
+
+#[test]
 fn explicit_ids_are_constraints_and_generation_must_be_unique_nonzero() {
     let mut config = single();
     config.cluster.id = Some(Uuid::from_u128(1000));

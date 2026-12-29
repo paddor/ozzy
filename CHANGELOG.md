@@ -203,6 +203,10 @@
 
 ### Fixed
 
+- A topic with too many partitions for consumer groups is refused, with the most
+  it may have: 1,024, or fewer with small appends. Before, `format` made such a
+  topic and `serve` did not start. One created on running brokers was
+  never served, and kept the brokers from starting again.
 - Writers take memory for the batches they send. Each took up to 16 MiB for a
   partition with its first batch, however small. A Kafka gateway that served 200
   partitions held 2.9 GB, and now 650 MB.
