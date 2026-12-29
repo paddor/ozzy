@@ -1,13 +1,17 @@
 use super::Journal;
 use crate::directory::ReplayError;
 use crate::{
-    CanonicalRecoveryLimits, CanonicalStateRecoveryError as Error, JournalIdentityIndex,
-    JournalIndexSnapshot,
+    CanonicalRecoveryLimits, CanonicalStateRecoveryError as Error, DecodedOperation,
+    JournalIdentityIndex, JournalIndexSnapshot,
 };
 use ozzy_core::state::{
-    CanonicalState, IdentityClaim, IdentityIndex, IdentityIndexError, IdentityKey,
+    CanonicalImagesError, CanonicalState, IdentityClaim, IdentityIndex, IdentityIndexError,
+    IdentityKey, TransitionPlan,
 };
-use ozzy_journal::operation::OperationBody;
+use ozzy_journal::operation::{
+    OperationBody, OperationKind, OperationLimits, decode_append_summary, decode_operation_body,
+    decode_resolved_append,
+};
 
 impl Journal {
     /// The selected checkpoint's canonical state, or empty state without one.
@@ -32,6 +36,37 @@ pub(super) fn identities(
         limits.retained_identities,
         limits.retained_identities,
     )
+}
+
+/// What `op` changes in `state`, which holds all before it, and the identity it
+/// claims.
+pub(super) async fn plan(
+    state: &CanonicalState,
+    op: &DecodedOperation<'_>,
+    snapshot: &JournalIndexSnapshot,
+    limits: OperationLimits,
+) -> Result<(TransitionPlan, Resolved), Error> {
+    let (number, bytes) = (op.op_number, &op.body);
+    let mut resolved = Resolved(None);
+    // Records change only positions. They stay packed: the leader unpacked them
+    // when it took them in, and their digest was just checked.
+    let plan = match op.kind {
+        OperationKind::Append => {
+            state.prepare_append_summary(number, &decode_append_summary(bytes, limits)?)
+        }
+        OperationKind::ResolvedAppend => {
+            let append = decode_resolved_append(bytes, limits)?;
+            state.prepare_resolved_append_summary(number, append.batch.summary, append.results)
+        }
+        kind => {
+            let body = decode_operation_body(kind, bytes, limits)?;
+            resolved = Resolved::new(snapshot, &body, state.revision()).await?;
+            // Historical progress can refer to the preceding private prefix,
+            // never future operations. This does not make that prefix visible.
+            state.prepare(number, &body, &resolved)
+        }
+    };
+    Ok((plan.map_err(CanonicalImagesError::from)?, resolved))
 }
 
 /// One operation's exact pre-resolved identity. No history-sized overlay and no

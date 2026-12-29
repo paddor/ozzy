@@ -1,13 +1,13 @@
 use super::{
     Journal,
-    replay::{Resolved, finish_replay, identities},
+    replay::{finish_replay, identities, plan},
 };
 use crate::{
     CanonicalRecoveryLimits, CanonicalStateRecoveryError as Error, CurrentReference,
     JournalIdentityIndex, LogPosition,
 };
 use ozzy_core::state::{CanonicalImages, CanonicalImagesError, CanonicalState};
-use ozzy_journal::{operation::decode_operation_body, progress::JournalGeneration};
+use ozzy_journal::progress::JournalGeneration;
 
 /// Validated selected history, private until its exact whole-tail confirmation
 /// is published. No consensus authority or live admission is supplied here.
@@ -77,14 +77,8 @@ impl Journal {
             (selected.revision() == committed_position.op_number).then(|| selected.clone());
         finish_replay(
             self.replay_accepted_after_async(start, async |op| {
-                let body = decode_operation_body(op.kind, &op.body, self.limits.operations)?;
-                let mut replay =
-                    Resolved::new(&accepted_snapshot, &body, selected.revision()).await?;
-                // Historical progress can refer to the preceding private prefix,
-                // never future operations. This does not make that prefix visible.
-                let plan = selected
-                    .prepare(op.op_number, &body, &replay)
-                    .map_err(CanonicalImagesError::from)?;
+                let (plan, mut replay) =
+                    plan(&selected, op, &accepted_snapshot, self.limits.operations).await?;
                 selected
                     .apply(plan, &mut replay)
                     .map_err(CanonicalImagesError::from)?;
