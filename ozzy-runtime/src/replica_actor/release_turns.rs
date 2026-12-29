@@ -86,11 +86,6 @@ impl Releases {
         }
     }
 
-    /// The running step, to await.
-    pub(super) fn step(&mut self) -> Option<&mut JournalCompletion<ReleaseTurn>> {
-        self.running.as_mut()
-    }
-
     /// Wait before the next step after a maintenance proposal was not
     /// admitted, so a release that keeps failing cannot spin.
     pub(super) fn back_off(&mut self, now: Duration, refused: bool) {
@@ -182,11 +177,6 @@ impl HeldLoads {
 
     pub(super) const fn running(&self) -> bool {
         self.running.is_some()
-    }
-
-    /// The running load, to await.
-    pub(super) fn step(&mut self) -> Option<&mut JournalCompletion<ReleaseTurn>> {
-        self.running.as_mut()
     }
 
     /// Finish a load. One that read nothing waits before the next.

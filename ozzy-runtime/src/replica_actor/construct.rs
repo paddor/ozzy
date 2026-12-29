@@ -97,7 +97,7 @@ impl ReplicaActor {
             arenas: super::arenas::Arenas::new(buffer),
             pending: None,
             pending_replay: None,
-            writes: super::io::Writes::with_capacity(config.pipeline.max_operations),
+            writes: super::io::Writes::default(),
             storage: super::io::StorageProgress::default(),
             promise: None,
             start: None,
@@ -199,14 +199,11 @@ fn start_protocol(
 
 /// Reject an actor whose pipeline the journal cannot hold or command.
 fn check_journal_limits(journal: &ReplicaJournal, config: &ActorConfig) -> Result<(), ActorError> {
-    if journal.command_capacity() < 2 {
-        return Err(ActorError::Limits);
-    }
     let backlog = journal.backlog();
     // A backup can hold its whole retained window accepted but unapplied.
     if config.pipeline.max_operations > backlog.max_operations
         || config.pipeline.max_body_bytes > backlog.max_body_bytes
-        || config.pipeline.backup().max_operations > journal.unapplied_operations()
+        || !journal.holds(2, config.pipeline.backup().max_operations)
     {
         return Err(ActorError::Limits);
     }

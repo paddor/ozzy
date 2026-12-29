@@ -104,9 +104,6 @@ pub enum FlowError {
     /// A cumulative counter cannot advance; fence and establish a new epoch.
     #[error("replica flow counter exhausted")]
     Exhausted,
-    /// Startup could not reserve the configured metadata capacity.
-    #[error("replica flow metadata allocation failed")]
-    Allocation,
 }
 
 fn capacities(limits: PipelineLimits) -> Result<(u64, u64), FlowError> {
@@ -117,15 +114,6 @@ fn capacities(limits: PipelineLimits) -> Result<(u64, u64), FlowError> {
         u64::try_from(limits.max_operations).map_err(|_| FlowError::Invalid)?,
         u64::try_from(limits.max_body_bytes).map_err(|_| FlowError::Invalid)?,
     ))
-}
-
-fn ledger(limits: PipelineLimits) -> Result<VecDeque<Operation>, FlowError> {
-    capacities(limits)?;
-    let mut entries = VecDeque::new();
-    entries
-        .try_reserve_exact(limits.max_operations)
-        .map_err(|_| FlowError::Allocation)?;
-    Ok(entries)
 }
 
 fn prefix_valid(prefix: Prefix) -> bool {

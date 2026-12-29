@@ -144,6 +144,10 @@ says what each mode confirms.
 - One topic has at most 1,024 partitions, because a consumer group plans all of
   them together. Such a plan is one append of 122 bytes per partition and 389
   more, so a smaller `max_append_bytes` allows fewer: 533 with 64 KiB.
+- One broker can hold about 10,000 partitions over all its topics. An idle one
+  takes about 100 KB of memory, and an empty one a whole `segment_bytes` on
+  disk. The default of 256 MiB would take 2.5 TB for 10,000, so give topics with
+  many partitions a small one.
 - `[logs]` is the class of every log an embedder creates at run time. Its
   sizes follow the topic rules, and `max_logs` plus the configured
   partitions fit `max_partitions`. Without the table a broker creates none.

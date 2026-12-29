@@ -409,6 +409,12 @@ impl NativeIntake {
         self.progress_riders
     }
 
+    /// Request slots that hold an arena.
+    #[cfg(test)]
+    pub(crate) fn made_slots(&self) -> usize {
+        self.slots.made()
+    }
+
     /// Cursor-update proposals this intake submitted.
     #[cfg(test)]
     pub(crate) const fn progress_proposals(&self) -> usize {

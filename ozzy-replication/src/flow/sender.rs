@@ -1,5 +1,5 @@
 use super::{
-    Channel, FlowError, Operation, PipelineLimits, Prefix, Report, VecDeque, batch, ledger,
+    Channel, FlowError, Operation, PipelineLimits, Prefix, Report, VecDeque, batch, capacities,
 };
 
 #[cfg(test)]
@@ -8,7 +8,7 @@ mod tests;
 /// One peer's absolute send reservations and bounded sent-but-unreceipted ledger.
 ///
 /// No payload ownership or quorum state lives here. Keep one instance per peer;
-/// a slow peer cannot consume another peer's local capacity. Updates allocate no memory.
+/// a slow peer cannot consume another peer's local capacity..
 #[derive(Debug)]
 pub struct Sender {
     report: Report,
@@ -40,26 +40,24 @@ impl Sender {
         if report.received != verified_received {
             return Err(FlowError::History);
         }
-        Ok(Self::from_checked_report(report, limits, ledger(limits)?))
+        capacities(limits)?;
+        Ok(Self::from_checked_report(report, limits))
     }
 
-    pub(super) fn from_checked_report(
-        report: Report,
-        limits: PipelineLimits,
-        pending: VecDeque<Operation>,
-    ) -> Self {
+    /// The ledger grows with use, at most to the operations of `limits`.
+    pub(super) const fn from_checked_report(report: Report, limits: PipelineLimits) -> Self {
         Self {
             report,
             sent: report.received,
             sent_bytes: report.received_bytes,
-            pending,
+            pending: VecDeque::new(),
             limits,
         }
     }
 
     /// Replace an explicitly retired channel after a fresh, history-verified open.
     ///
-    /// Preserves startup metadata capacity instead of allocating another ledger.
+    /// Keeps the ledger's metadata capacity instead of allocating another.
     /// The adapter must fence old payload ownership, validate probe/session/scope
     /// correlation, and independently verify both reported base and receipt history.
     /// `verified_received` has the same requirements as in `open`.

@@ -43,7 +43,7 @@ impl Recent {
 
     pub(super) fn new(limits: PipelineLimits) -> Self {
         Self {
-            entries: VecDeque::with_capacity(limits.max_operations),
+            entries: VecDeque::new(),
             limits,
             operations: 0,
             retained_bytes: 0,

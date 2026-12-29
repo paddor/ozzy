@@ -170,6 +170,12 @@
 
 ### Changed
 
+- A broker holds many more partitions. An idle one takes about 100 KB of memory
+  instead of 1.7 MB, so one broker serves 10,000 of them with 1 GB. Buffers for
+  requests and readers come with their first use.
+- An empty partition of a configured topic takes one segment on disk instead of
+  two. The next one is allocated once the first is a quarter full, as created
+  topics already did.
 - Only `q` quits `ozzy-tui`. Esc closes what is open, and no longer the console
   when it is pressed once too often.
 - A partition with many delayed records holds up writes less when it rolls a
@@ -203,6 +209,10 @@
 
 ### Fixed
 
+- A broker with more than 4,096 configured partitions on one storage controller
+  did not start and said `operation would block`. The lock file that each
+  partition keeps open no longer counts against `open_handles`. The start check
+  of the process's open file limit counts them.
 - A topic with too many partitions for consumer groups is refused, with the most
   it may have: 1,024, or fewer with small appends. Before, `format` made such a
   topic and `serve` did not start. One created on running brokers was

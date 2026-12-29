@@ -9,7 +9,7 @@ use ozzy_proto::RequestId;
 
 use super::{
     Channel, FlowError, Operation, PipelineLimits, Prefix, Probe, ProbeError, ProbeScheduler,
-    ProbeTiming, Report, Scope, Sender, VecDeque, ledger,
+    ProbeTiming, Report, Scope, Sender,
 };
 
 /// Exact report awaiting independently verified local history.
@@ -62,7 +62,7 @@ pub enum TransmitError {
     Probe(#[from] ProbeError),
 }
 
-/// One peer's preallocated local ledger, correlated probes, and bounded repair.
+/// One peer's local ledger, correlated probes, and bounded repair.
 ///
 /// The actor and simulator share this policy. Neither timer expiry nor an
 /// unsolicited partial receipt schedules a retransmission. Only a valid response
@@ -75,8 +75,6 @@ pub struct Transmitter {
     probes: ProbeScheduler,
     sender: Option<Sender>,
     announced_channel: Option<Channel>,
-    // Reserved before the first open; moved into Sender without allocating.
-    spare: VecDeque<Operation>,
     active: bool,
     candidate: Option<OpenRequest>,
     candidate_limit: Option<OpNumber>,
@@ -90,14 +88,13 @@ impl Transmitter {
     /// Give the unused part of the reserved window back. It grows again as
     /// operations are sent. For a replica that expects to stay idle.
     pub fn shrink(&mut self) {
-        self.spare.shrink_to_fit();
         if let Some(sender) = &mut self.sender {
             sender.shrink();
         }
     }
 
-    /// Reserve this sender's local metadata window and start fresh probe correlation.
-    /// Remote receipt reports cannot increase this allocation.
+    /// Check this sender's local metadata window and start fresh probe correlation.
+    /// Remote receipt reports cannot increase that window.
     pub fn new(
         scope: Scope,
         limits: PipelineLimits,
@@ -105,6 +102,7 @@ impl Transmitter {
         timing: ProbeTiming,
         now: Duration,
     ) -> Result<Self, TransmitError> {
+        super::capacities(limits)?;
         // The initial probe validates scope before any network or ledger action.
         let probes = ProbeScheduler::new(first, timing, now)?;
         Ok(Self {
@@ -113,7 +111,6 @@ impl Transmitter {
             probes,
             sender: None,
             announced_channel: None,
-            spare: ledger(limits)?,
             active: false,
             candidate: None,
             candidate_limit: None,

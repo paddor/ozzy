@@ -288,12 +288,6 @@ impl ReplicaJournal {
         self.backlog
     }
 
-    /// Operations the canonical images and dedup index can hold accepted but
-    /// not yet applied.
-    pub(crate) const fn unapplied_operations(&self) -> usize {
-        self.unapplied
-    }
-
     pub(crate) const fn operation_limits(&self) -> OperationLimits {
         self.operations
     }
@@ -341,9 +335,11 @@ impl ReplicaJournal {
         self.execution.admits_checkpoint(anchor)
     }
 
-    /// Configured outstanding command bound, including executing work.
-    pub(crate) const fn command_capacity(&self) -> usize {
-        self.slots.total()
+    /// Whether `commands` may be outstanding, executing work included, while
+    /// the canonical images and the dedup index hold `unapplied` operations
+    /// accepted but not yet applied.
+    pub(crate) const fn holds(&self, commands: usize, unapplied: usize) -> bool {
+        self.slots.total() >= commands && self.unapplied >= unapplied
     }
 }
 

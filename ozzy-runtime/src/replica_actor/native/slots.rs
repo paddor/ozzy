@@ -120,6 +120,12 @@ impl Slots {
         self.made.len()
     }
 
+    /// Slots some request used, each with its arena.
+    #[cfg(test)]
+    pub(super) fn made(&self) -> usize {
+        self.made.iter().flatten().count()
+    }
+
     /// Whether `index` owns its arena and neither a proposal nor a reply.
     pub(super) fn idle(&self, index: usize) -> bool {
         self.made[index].as_ref().is_none_or(|slot| slot.idle())
