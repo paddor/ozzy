@@ -111,7 +111,7 @@ impl Args {
         Ok(())
     }
 
-    /// An external system's history bounds, partitions, and endpoint.
+    /// An external system's segment bound, partitions, and endpoint.
     fn external_flags(
         &self,
         argv: &mut Argv,
@@ -119,8 +119,6 @@ impl Args {
         endpoint: Option<&str>,
         size: u64,
     ) -> Result<()> {
-        argv.add("--history-mib", self.disk_history_mib.to_string());
-        argv.add("--history-operations", 262_144.to_string());
         argv.add(
             "--segment-decoded-mib",
             default_segment_mib(size).to_string(),

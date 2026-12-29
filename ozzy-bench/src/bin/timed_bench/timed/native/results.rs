@@ -40,7 +40,7 @@ fn workload_labels(config: &Config, settings: &super::Settings) -> Value {
         "writer_batch_records_max": config.writer_limits().max_records,
         "writer_batch_payload_bytes_max": config.writer_limits().envelope.max_payload_bytes,
         "writer_inflight_appends": config.args.writer_inflight_appends,
-        "writer_linger_us": config.args.writer_linger_us,
+        "writer_linger_us": 0,
         "reader_records_max": config.reader_records(),
         "reader_payload_bytes_max": config.reader_limits().envelope.max_payload_bytes,
         "reader_queue_messages": config.live_queue_messages(),

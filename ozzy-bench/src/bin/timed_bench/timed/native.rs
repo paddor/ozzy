@@ -216,7 +216,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn default_production_writer_profile_reserves_its_control_window() {
-        let config = Config::production(Args::parse_from([
+        let config = Config::new(Args::parse_from([
             "bench",
             "--processes",
             "--network-ingress",

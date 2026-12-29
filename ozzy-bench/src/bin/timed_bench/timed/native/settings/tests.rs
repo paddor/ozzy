@@ -40,7 +40,7 @@ fn broker_specs(root: &std::path::Path, count: usize) -> Vec<Broker> {
 fn small_segments_bound_broker_frames_and_sdk_payloads_for_large_records() {
     for policy in ["single-durable", "disk-quorum"] {
         for size in ["4096", "8192"] {
-            let config = Config::production(args(&[
+            let config = Config::new(args(&[
                 "--system",
                 policy,
                 "--segment-mib",
@@ -74,7 +74,7 @@ fn small_segments_bound_broker_frames_and_sdk_payloads_for_large_records() {
 #[test]
 fn production_deployment_round_trips_independent_counts_and_shared_budgets() {
     for policy in ["single-durable", "disk-quorum"] {
-        let config = Config::production(args(&[
+        let config = Config::new(args(&[
             "--system",
             policy,
             "--window",
@@ -136,7 +136,7 @@ fn production_deployment_round_trips_independent_counts_and_shared_budgets() {
         assert_eq!(topic.segment_bytes, 64 * 1024 * 1024);
         assert_eq!(
             topic.max_append_bytes,
-            config.history.operation.max_body_bytes as u64
+            config.operation.max_body_bytes as u64
         );
         let host = ozzy_broker::host_resources().unwrap();
         for broker in &brokers {
@@ -178,7 +178,7 @@ fn production_deployment_round_trips_independent_counts_and_shared_budgets() {
 
 #[test]
 fn production_defaults_keep_sixteen_shared_partitions() {
-    let config = Config::production(args(&["--window", "2"])).unwrap();
+    let config = Config::new(args(&["--window", "2"])).unwrap();
     assert_eq!(config.writers, 2);
     assert_eq!(config.reader_slots(), 16);
     let settings = config.native.as_ref().unwrap();
@@ -196,7 +196,6 @@ fn production_refuses_unimplemented_overrides_and_invalid_admission_before_files
     let directory = tempfile::tempdir().unwrap();
     let invalid: &[&[&str]] = &[
         &["--segment-decoded-mib", "32"],
-        &["--history-mib", "1024"],
         &["--io-threads", "2"],
         &["--direct-io", "false"],
         &[
@@ -231,7 +230,7 @@ fn production_refuses_unimplemented_overrides_and_invalid_admission_before_files
     for flags in invalid {
         let mut input = args(flags);
         input.storage_dir = directory.path().to_path_buf();
-        assert!(Config::production(input).is_err(), "accepted {flags:?}");
+        assert!(Config::new(input).is_err(), "accepted {flags:?}");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }
@@ -263,6 +262,9 @@ fn retired_timed_switches_are_rejected_at_parse() {
         &["--packing-block-kib", "32"],
         &["--storage-group-kib", "128"],
         &["--writer-linger-us", "100"],
+        &["--history-mib", "1024"],
+        &["--history-operations", "1024"],
+        &["--live-readers"],
         &["--lz4-transport"],
         &["--mode", "latency"],
         &["--omq-profile", "latency"],
@@ -301,7 +303,7 @@ fn lz4_transport_needs_processes_and_excludes_inproc() {
 
 #[test]
 fn native_document_refuses_invalid_fixed_endpoints_and_duplicate_brokers() {
-    let config = Config::production(args(&["--system", "single-durable"])).unwrap();
+    let config = Config::new(args(&["--system", "single-durable"])).unwrap();
     let settings = config.native.as_ref().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let mut brokers = broker_specs(directory.path(), 1);
@@ -330,7 +332,7 @@ fn native_document_refuses_invalid_fixed_endpoints_and_duplicate_brokers() {
 
 #[test]
 fn group_members_reserve_full_topic_subscriptions_and_dedup_uses_production_limits() {
-    let config = Config::production(args(&[
+    let config = Config::new(args(&[
         "--system",
         "single-durable",
         "--partitions",
@@ -366,15 +368,14 @@ fn group_members_reserve_full_topic_subscriptions_and_dedup_uses_production_limi
     assert_eq!(dedup.max_bytes, 16_777_216);
     let payload = config.writer_limits().envelope.max_payload_bytes;
     assert!(settings.append_bytes as usize >= 113 + 69 * 2048 + payload);
-    assert!(Config::production(args(&["--groups", "1", "--reader-workers", "2"])).is_err());
+    assert!(Config::new(args(&["--groups", "1", "--reader-workers", "2"])).is_err());
 }
 
 #[test]
 fn delay_holds_records_with_slack_and_reserves_due_metadata() {
     let directory = tempfile::tempdir().unwrap();
     let document = |extra: &[&str]| {
-        let config =
-            Config::production(args(&[&["--system", "single-durable"], extra].concat())).unwrap();
+        let config = Config::new(args(&[&["--system", "single-durable"], extra].concat())).unwrap();
         let settings = config.native.unwrap();
         let document = settings
             .document(&broker_specs(directory.path(), 1))

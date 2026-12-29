@@ -153,11 +153,6 @@ pub(super) async fn connect_shared(
     setup: &Value,
     lanes: Range<usize>,
 ) -> Result<(Vec<Writer>, BrokerLinks)> {
-    if config.args.writer_linger_us != 0 {
-        return Err(error(
-            "shared topic writers currently require --writer-linger-us 0",
-        ));
-    }
     let settings = setup;
     let setup = Setup::parse(config, settings)?;
     let links = setup

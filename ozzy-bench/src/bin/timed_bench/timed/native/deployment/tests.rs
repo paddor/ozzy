@@ -24,7 +24,7 @@ fn configuration(system: &str, storage: &Path) -> Config {
         "4",
     ]);
     args.storage_dir = storage.into();
-    Config::production(args).unwrap()
+    Config::new(args).unwrap()
 }
 
 fn storage() -> tempfile::TempDir {

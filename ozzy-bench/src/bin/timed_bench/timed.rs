@@ -190,11 +190,7 @@ fn configuration(args: Args) -> Result<Config> {
     if std::env::var("OZZY_BENCH_PROFILE").as_deref() == Ok("stages") {
         ozzy_runtime::profiling::enable();
     }
-    #[cfg(feature = "comparisons")]
-    if args.external_system.is_some() {
-        return Config::new(args);
-    }
-    Config::production(args)
+    Config::new(args)
 }
 
 fn preserve_logs(children: [&[Process]; 3]) -> Result<Option<std::path::PathBuf>> {
