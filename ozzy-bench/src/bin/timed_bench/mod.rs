@@ -244,10 +244,6 @@ struct Args {
     /// Native readers subscribed to each partition; each verifies every record.
     #[arg(long, default_value_t = 1)]
     readers_per_partition: usize,
-    /// Disk groups: the leader publishes confirmed records once per partition
-    /// and readers take live records from that publication, history by replay.
-    #[arg(long)]
-    live_readers: bool,
     /// Timed history descriptor cap per broker; exhaustion invalidates the run.
     #[arg(long, default_value_t = 131072)]
     history_operations: usize,

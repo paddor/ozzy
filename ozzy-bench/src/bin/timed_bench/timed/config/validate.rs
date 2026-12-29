@@ -77,7 +77,6 @@ fn clients_valid(args: &Args, sizing: &Sizing) -> bool {
     (1..=32).contains(&writers)
         && (1..=writers).contains(&workers)
         && (1..=32).contains(&args.readers_per_partition)
-        && (production || !args.live_readers || args.system.brokers() == 3)
         // One broker group admits at most 32 preprovisioned readers.
         && (production || reader_slots <= 32)
         && (1..=reader_slots.min(if production { 32 } else { usize::MAX }))

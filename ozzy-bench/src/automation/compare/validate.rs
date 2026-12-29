@@ -55,11 +55,6 @@ impl Args {
         {
             return Err("payload compression control requires Ozzy".into());
         }
-        if self.live_readers
-            && (self.implementation != "ozzy" || self.modes.iter().any(|m| m != "disk-quorum"))
-        {
-            return Err("live readers require Ozzy disk-quorum".into());
-        }
         Ok(())
     }
 

@@ -98,9 +98,6 @@ impl Args {
         if let Some(threads) = self.broker_io_threads {
             config["broker_io_threads"] = json!(threads);
         }
-        if self.live_readers {
-            config["live_readers"] = json!(true);
-        }
         config["native_max_record_bytes"] = json!(1024 * 1024);
         if let Some(direct) = self.direct_io {
             config["disk_direct_io"] = json!(direct);

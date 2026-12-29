@@ -93,10 +93,6 @@ pub struct Args {
     /// Held records per partition before admission backs off.
     #[arg(long, requires = "delay_millis")]
     pub delay_max_entries: Option<u64>,
-    /// Ozzy disk groups: readers take live records from one shared publication
-    /// per partition instead of their own subscription.
-    #[arg(long)]
-    pub live_readers: bool,
     /// Owned OMQ I/O threads in each Ozzy broker process; clients keep one.
     #[arg(long)]
     pub broker_io_threads: Option<u64>,

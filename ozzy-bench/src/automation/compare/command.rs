@@ -223,7 +223,8 @@ impl Args {
         Ok(())
     }
 
-    /// Ozzy-only switches: memory storage, inproc, transport, and readers.
+    /// Ozzy-only switches: memory storage, inproc, transport, placement, and
+    /// compression.
     fn switches(&self, argv: &mut Argv, cluster: bool) {
         if self.memory_storage {
             argv.push("--memory-storage");
@@ -236,9 +237,6 @@ impl Args {
         }
         if !cluster {
             argv.push("--balanced-partitions");
-        }
-        if self.live_readers {
-            argv.push("--live-readers");
         }
         if self.payload_compression != crate::native::PayloadCompression::Adaptive {
             argv.add(

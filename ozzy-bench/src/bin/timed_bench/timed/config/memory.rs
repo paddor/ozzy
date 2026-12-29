@@ -115,14 +115,9 @@ impl Config {
             0
         };
         // Each additional reader owns one disk and one transport arena per
-        // broker. So does each published partition.
-        let lanes = if self.args.live_readers {
-            self.writers
-        } else {
-            0
-        };
+        // broker.
         let readers = owners
-            * (self.reader_slots() - self.writers + lanes) as u64
+            * (self.reader_slots() - self.writers) as u64
             * 2
             * self.reader_limits().envelope.max_payload_bytes as u64;
         // Each broker reserves one APPEND proposal arena per writer slot.

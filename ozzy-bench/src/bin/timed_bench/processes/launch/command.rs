@@ -78,7 +78,6 @@ impl Process {
             (args.balanced_partitions, "--balanced-partitions"),
             (args.random_payload, "--random-payload"),
             (args.json_payload, "--json-payload"),
-            (args.live_readers, "--live-readers"),
             (args.binary_payload, "--binary-payload"),
         ] {
             if enabled {
