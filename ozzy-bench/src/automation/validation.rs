@@ -176,28 +176,7 @@ fn append_window(row: &Value, limit: u64, partitions: &Value) -> Result<()> {
             let peak = lane["protocol_requests"]["max_inflight_appends"]
                 .as_u64()
                 .ok_or("missing observed APPEND window")?;
-            let stats = &lane["protocol_requests"];
-            if stats["data_messages"].as_u64().unwrap_or(0) > 0 {
-                let records = stats["max_inflight_records"]
-                    .as_u64()
-                    .ok_or("missing record window observation")?;
-                let window = stats["record_window"]
-                    .as_u64()
-                    .ok_or("missing negotiated record window")?;
-                let configured = row["request_records"]
-                    .as_u64()
-                    .ok_or("missing record queue capacity")?
-                    .max(1024);
-                if peak != 0
-                    || records == 0
-                    || records > window
-                    || window > configured
-                    || stats["data_messages"] != stats["requests"]
-                    || stats["max_records"] != 1
-                {
-                    return Err("invalid individual-record window observation".into());
-                }
-            } else if !(1..=limit).contains(&peak) {
+            if !(1..=limit).contains(&peak) {
                 return Err("observed APPEND window exceeded configured limit".into());
             }
             lanes += 1;
@@ -223,24 +202,4 @@ fn feeds(config: &Value) -> Result<crate::dedup::Feeds> {
         )?,
         redundant_feeds: u32::try_from(config["redundant_feeds"].as_u64().unwrap_or(0))?,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_lane_reports_its_own_window_and_rejects_mixed_profiles() {
-        let mut row = json!({"writer_inflight_appends":2, "request_records":4096,
-        "writers":[{"lanes":[{"protocol_requests":{
-            "max_inflight_appends":0, "data_messages":100, "requests":100,
-            "max_records":1, "max_inflight_records":32, "record_window":4096
-        }}]}]});
-        assert!(append_window(&row, 2, &json!(1)).is_ok());
-        row["writers"][0]["lanes"][0]["protocol_requests"]["max_inflight_records"] = json!(4097);
-        assert!(append_window(&row, 2, &json!(1)).is_err());
-        row["writers"][0]["lanes"][0]["protocol_requests"]["max_inflight_records"] = json!(32);
-        row["writers"][0]["lanes"][0]["protocol_requests"]["requests"] = json!(101);
-        assert!(append_window(&row, 2, &json!(1)).is_err());
-    }
 }
