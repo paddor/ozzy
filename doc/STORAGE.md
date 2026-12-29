@@ -416,6 +416,9 @@ With the `aio` backend (the Linux default), segment data writes use a separate
   file. ext4 runs such a direct write synchronously in `io_submit`, under the
   exclusive inode lock, so a device's appends run one at a time. Below the
   length, an append into reserved space runs concurrently.
+- On btrfs, `io_submit` blocks for the whole of every `O_DSYNC` write, so a
+  device's partitions write one after another: on one VM, eight confirmed in
+  74 ms where one took 11 ms. Use ext4 or XFS for data directories.
 - A second job beside writes keeps the active segment's length 32 MiB ahead
   of its written and queued bytes: once less than 16 MiB remains, it grows
   the length over the reserved space (`fallocate` without
