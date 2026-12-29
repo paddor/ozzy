@@ -124,7 +124,9 @@ fn a_dense_segment_keeps_one_row_per_batch_and_resolves_every_record() {
         assert_eq!(entry.append_timestamp_millis, time);
     }
     for batch in 0..BATCHES {
-        let row = index.view().batch(batch as usize).unwrap();
+        let view = index.view();
+        let (row, filter) = view.batch(batch as usize).unwrap();
+        assert!(filter.is_empty(), "counted IDs need none");
         assert_eq!(
             row.message_ids,
             MessageIdRange {

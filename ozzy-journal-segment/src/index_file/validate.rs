@@ -29,6 +29,17 @@ pub(super) fn validate_image_header(image: &SegmentIndexImage) -> Result<(), Ind
     if image.partition().is_some() == image.batches().is_empty() {
         return Err(IndexFileError::InvalidPartition);
     }
+    validate_filters(image.batches().last().copied(), image.filters().len())
+}
+
+/// The last batch's filter ends where the filters do.
+pub(super) fn validate_filters(
+    last: Option<BatchIndexEntry>,
+    filters: usize,
+) -> Result<(), IndexFileError> {
+    if last.map_or(0, |last| last.filter_end as usize) != filters {
+        return Err(IndexFileError::InvalidFilters);
+    }
     Ok(())
 }
 
@@ -115,7 +126,7 @@ pub(super) fn section_checks(
         .chain(operation_row_checks(view))
 }
 
-/// Reserved bytes, and each batch row against the one before it.
+/// Each batch row against the one before it.
 fn batch_row_checks(
     view: SegmentIndexView<'_>,
 ) -> impl Iterator<Item = Result<usize, IndexFileError>> + '_ {
@@ -124,8 +135,7 @@ fn batch_row_checks(
     rows.iter().scan(None, move |previous, row| {
         let batch = decode_batch_entry(row, source.first_op_number);
         Some(
-            require_zero(row, 28..32)
-                .and_then(|()| validate_batch(source, previous.replace(batch), batch))
+            validate_batch(source, previous.replace(batch), batch)
                 .map(|()| BATCH_INDEX_ENTRY_BYTES),
         )
     })
@@ -155,6 +165,9 @@ fn validate_batch(
             || (previous.op_number, previous.batch_index) >= (batch.op_number, batch.batch_index))
     {
         return Err(IndexFileError::UnsortedOrDuplicate("batch"));
+    }
+    if previous.is_some_and(|previous| previous.filter_end > batch.filter_end) {
+        return Err(IndexFileError::InvalidFilters);
     }
     Ok(())
 }

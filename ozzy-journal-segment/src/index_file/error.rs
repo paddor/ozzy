@@ -65,6 +65,9 @@ pub enum IndexFileError {
     #[error("batch row's message ID range is not one its records can have")]
     /// Batch row's message ID range is not one its records can have.
     InvalidMessageIds,
+    #[error("segment index ID filters do not match their batch rows")]
+    /// ID filters do not match their batch rows.
+    InvalidFilters,
     #[error("one segment index cannot hold more than one partition")]
     /// One segment index cannot hold more than one partition.
     MixedPartitions,

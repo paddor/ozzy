@@ -14,8 +14,8 @@ use std::ops::Range;
 
 impl Snapshot {
     /// The oldest or newest visible record with `id`. This reads the records of
-    /// every batch between that end of the history and the match whose ID range
-    /// includes `id`: few for a generated ID, all of them for a random one.
+    /// every batch between that end of the history and the match that may hold
+    /// `id` by its ID range and filter, which are few.
     /// Caller-held deletion pins preserve exact files throughout this lookup.
     pub async fn find_id(
         &self,
@@ -87,12 +87,11 @@ impl Snapshot {
         let partition = Some(search.query.partition);
         let all = |held, count| if held == partition { 0..count } else { 0..0 };
         if let Some(active) = self.active.as_ref().filter(|it| it.source() == source) {
-            let batches = active.batches();
-            let rows = rows.get_or_insert(all(active.partition(), batches.len()));
+            let rows = rows.get_or_insert(all(active.partition(), active.batches().len()));
             return search
                 .candidates(
                     rows,
-                    |at| batches.get(at).copied(),
+                    |at| active.batch(at),
                     |number| active.find_operation_number(number),
                 )
                 .ok_or(Error::InconsistentActiveIndex);

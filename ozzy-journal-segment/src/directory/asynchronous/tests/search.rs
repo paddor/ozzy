@@ -166,13 +166,46 @@ fn a_search_for_a_generated_id_reads_one_operation() {
     }
 }
 
+/// An ID anywhere in the ID space, as a random UUID is.
+fn random(offset: u64) -> MessageId {
+    let number = xxhash_rust::xxh3::xxh3_128(&offset.to_be_bytes());
+    MessageId::from_bytes(number.to_be_bytes())
+}
+
+#[test]
+fn a_search_for_a_random_id_reads_little_else() {
+    let (mut controller, snapshot, records) = journal(random);
+    let query = everything(&records);
+    let (mut searches, mut extra) = (0, 0);
+    for order in [SeekOrder::Oldest, SeekOrder::Newest] {
+        for (offset, (_, id)) in (0..).zip(&records) {
+            let (found, reads) = find(&mut controller, &snapshot, query, *id, order);
+            assert_eq!(found, Some(offset));
+            searches += 1;
+            extra += reads - 1;
+        }
+        for absent in 1000..1100 {
+            let (found, reads) = find(&mut controller, &snapshot, query, random(absent), order);
+            assert_eq!(found, None);
+            searches += 1;
+            extra += reads;
+        }
+    }
+    // Ranges alone would admit most batches: at least one read per segment.
+    assert!(
+        extra * 10 < searches,
+        "{extra} reads for nothing in {searches}"
+    );
+}
+
 #[test]
 fn a_search_through_every_record_reads_neighbours_together() {
-    // Each batch of more than one record spans the whole ID space.
-    let wide =
-        |offset: u64| MessageId::from_bytes([if offset.is_multiple_of(2) { 0 } else { 0xff }; 16]);
-    let (mut controller, snapshot, records) = journal(wide);
-    let absent = MessageId::from_bytes([0x77; 16]);
+    // IDs so close together that no batch gets a filter, and all ranges
+    // include the one in the middle.
+    let number = |number: u128| MessageId::from_bytes(number.to_be_bytes());
+    let close = |offset: u64| number(if offset.is_multiple_of(2) { 1 } else { 3 });
+    let (mut controller, snapshot, records) = journal(close);
+    let absent = number(2);
     for order in [SeekOrder::Oldest, SeekOrder::Newest] {
         let query = everything(&records);
         let found = find(&mut controller, &snapshot, query, absent, order);

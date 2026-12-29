@@ -88,6 +88,7 @@ impl SegmentIndex {
             operations: view.operation_count(),
             locations: view.location_count(),
             schedules: view.schedule_count(),
+            filters: view.filter_bytes(),
         };
         Ok((
             view.build_memory_limit(),
@@ -257,6 +258,7 @@ impl StagedBytes {
 struct StagedRows {
     bytes: StagedBytes,
     batches: Vec<BatchIndexEntry>,
+    filters: Vec<u8>,
     operations: Vec<OperationIndexEntry>,
     locations: Vec<OperationLocation>,
     schedules: Vec<ScheduleIndexEntry>,
@@ -267,6 +269,7 @@ impl StagedRows {
         Self {
             bytes,
             batches: Vec::new(),
+            filters: Vec::new(),
             operations: Vec::new(),
             locations: Vec::new(),
             schedules: Vec::new(),
@@ -281,6 +284,7 @@ impl StagedRows {
     ) -> Result<(), IndexBuildError> {
         self.bytes.add(bytes)?;
         self.batches.extend(derived.batches);
+        self.filters.extend(derived.filters);
         self.operations.extend(derived.operation);
         self.locations.push(derived.location);
         self.schedules.extend(derived.schedules);
@@ -297,6 +301,7 @@ struct PendingRuns {
     counts: IndexCounts,
     base: RowBase,
     batch_run: OrderedRun,
+    filter_run: OrderedRun,
     operation_runs: SectionRuns,
     location_run: OrderedRun,
     schedule_runs: SectionRuns,
@@ -315,17 +320,13 @@ impl PendingRuns {
             max_runs,
             fan_in,
             file_limits,
-            counts: IndexCounts {
-                batches: 0,
-                operations: 0,
-                locations: 0,
-                schedules: 0,
-            },
+            counts: IndexCounts::default(),
             base: RowBase {
                 partition: None,
                 first_op_number,
             },
             batch_run: OrderedRun::default(),
+            filter_run: OrderedRun::default(),
             operation_runs: SectionRuns::default(),
             location_run: OrderedRun::default(),
             schedule_runs: SectionRuns::default(),
@@ -341,7 +342,7 @@ impl PendingRuns {
             .requires_flush(derived_entry_bytes(derived)?)
     }
 
-    fn buffer(&mut self, derived: crate::DerivedIndexEntries) -> Result<(), IndexBuildError> {
+    fn buffer(&mut self, mut derived: crate::DerivedIndexEntries) -> Result<(), IndexBuildError> {
         let derived_bytes = derived_entry_bytes(&derived)?;
         if self.staged.bytes.requires_flush(derived_bytes)? {
             return Err(IndexBuildError::InvalidBuildLimits);
@@ -359,7 +360,13 @@ impl PendingRuns {
                 usize::from(derived.operation.is_some()),
             )?,
             schedules: checked_add(self.counts.schedules, derived.schedules.len())?,
+            filters: checked_add(self.counts.filters, derived.filters.len())?,
         };
+        for batch in &mut derived.batches {
+            *batch = batch
+                .with_filters_before(self.counts.filters)
+                .ok_or(IndexFileError::LengthOverflow)?;
+        }
         calculate_index_layout(next_counts, self.file_limits)?;
         self.counts = next_counts;
         self.staged.push(derived, derived_bytes)
@@ -372,6 +379,8 @@ enum RunKind {
     Operation,
     Location,
     Schedule,
+    /// Bytes, not rows.
+    Filter,
 }
 
 impl RunKind {
@@ -381,6 +390,7 @@ impl RunKind {
             Self::Operation => OPERATION_INDEX_ENTRY_BYTES,
             Self::Location => OPERATION_LOCATION_BYTES,
             Self::Schedule => SCHEDULE_INDEX_ENTRY_BYTES,
+            Self::Filter => 1,
         }
     }
 
@@ -390,6 +400,7 @@ impl RunKind {
             // Operation ID, then operation number.
             Self::Operation => 24,
             Self::Schedule => 44,
+            Self::Filter => 0,
         }
     }
 
@@ -399,6 +410,7 @@ impl RunKind {
             Self::Operation => "operation",
             Self::Location => "location",
             Self::Schedule => "schedule",
+            Self::Filter => "filter",
         }
     }
 }
@@ -414,6 +426,7 @@ fn derived_entry_bytes(entries: &crate::DerivedIndexEntries) -> Result<usize, In
             )
         })
         .and_then(|total| total.checked_add(size_of::<OperationLocation>()))
+        .and_then(|total| total.checked_add(entries.filters.len()))
         .and_then(|total| {
             entries
                 .schedules
@@ -432,15 +445,7 @@ fn validate_build_limits(limits: IndexBuildLimits) -> Result<(), IndexBuildError
     {
         return Err(IndexBuildError::InvalidBuildLimits);
     }
-    calculate_index_layout(
-        IndexCounts {
-            batches: 0,
-            operations: 0,
-            locations: 0,
-            schedules: 0,
-        },
-        limits.file,
-    )?;
+    calculate_index_layout(IndexCounts::default(), limits.file)?;
     Ok(())
 }
 

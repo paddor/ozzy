@@ -78,6 +78,7 @@ fn image() -> SegmentIndexImage {
                     batch_index: 1,
                     records: 1,
                     message_ids: ids(0x41, 0x41),
+                    filter_end: 3,
                 },
                 BatchIndexEntry {
                     first_offset: Offset::new(4),
@@ -86,6 +87,7 @@ fn image() -> SegmentIndexImage {
                     batch_index: 0,
                     records: 2,
                     message_ids: ids(0x40, 0x41),
+                    filter_end: 3,
                 },
             ],
             operations: vec![OperationIndexEntry {
@@ -104,6 +106,8 @@ fn image() -> SegmentIndexImage {
                 schedule(0x20, 900, 2),
                 schedule(0x20, 900, 1),
             ],
+            // Of the batch with two records.
+            filters: vec![0xa5; 3],
         },
     )
     .unwrap()
@@ -114,7 +118,7 @@ fn immutable_index_round_trips_and_binary_searches_without_entry_allocation() {
     let image = image();
     let encoded = encode_segment_index(&image, IndexLimits::default()).unwrap();
     assert_eq!(&encoded[..8], b"OZYIDX01");
-    assert_eq!(u16::from_be_bytes(encoded[8..10].try_into().unwrap()), 6);
+    assert_eq!(u16::from_be_bytes(encoded[8..10].try_into().unwrap()), 7);
     assert_eq!(
         u16::from_be_bytes(encoded[10..12].try_into().unwrap()),
         INDEX_HEADER_BYTES as u16
@@ -242,7 +246,7 @@ fn every_truncated_prefix_and_corruption_is_rejected() {
         IndexFileError::DigestMismatch
     );
     let mut reserved = encoded;
-    reserved[340] = 1;
+    reserved[360] = 1;
     assert_eq!(
         decode_segment_index(&reserved, IndexLimits::default()).unwrap_err(),
         IndexFileError::NonZeroReserved
@@ -262,6 +266,7 @@ fn construction_rejects_duplicate_keys_and_invalid_locations() {
                 operations: image.operations().to_vec(),
                 locations: image.locations().to_vec(),
                 schedules: image.schedules().to_vec(),
+                filters: image.filters().to_vec(),
             },
         )
         .unwrap_err()
@@ -333,6 +338,20 @@ fn construction_rejects_duplicate_keys_and_invalid_locations() {
             IndexFileError::InvalidMessageIds
         );
     }
+    // Filters follow each other and end where their bytes do.
+    for (first_end, second_end) in [(4, 3), (3, 2), (3, 4)] {
+        let ending = |filter_end, batch| BatchIndexEntry {
+            filter_end,
+            ..batch
+        };
+        assert_eq!(
+            with_batches(
+                records,
+                vec![ending(first_end, first), ending(second_end, second)]
+            ),
+            IndexFileError::InvalidFilters
+        );
+    }
     assert_eq!(
         with_batches(None, vec![first, second]),
         IndexFileError::InvalidPartition
@@ -349,6 +368,7 @@ fn construction_rejects_duplicate_keys_and_invalid_locations() {
         operations: image.operations().to_vec(),
         locations: image.locations().to_vec(),
         schedules,
+        filters: image.filters().to_vec(),
     };
     assert_eq!(
         SegmentIndexImage::new(
@@ -398,6 +418,7 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
             operations: Vec::new(),
             locations: locations.clone(),
             schedules: Vec::new(),
+            filters: Vec::new(),
         },
     )
     .unwrap();
@@ -434,6 +455,7 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
                 operations: Vec::new(),
                 locations: locations[..2].to_vec(),
                 schedules: Vec::new(),
+                filters: Vec::new(),
             }
         )
         .unwrap_err(),
@@ -451,6 +473,7 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
                 operations: Vec::new(),
                 locations: gap,
                 schedules: Vec::new(),
+                filters: Vec::new(),
             }
         )
         .unwrap_err(),
@@ -468,6 +491,7 @@ fn numeric_selectors_cover_payload_free_operations_near_the_number_limit() {
                 operations: Vec::new(),
                 locations: overlap,
                 schedules: Vec::new(),
+                filters: Vec::new(),
             }
         )
         .unwrap_err(),

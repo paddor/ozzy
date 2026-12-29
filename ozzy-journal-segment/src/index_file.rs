@@ -29,7 +29,9 @@ pub(crate) use sections::{IndexCounts, IndexLayout, calculate_index_layout};
 pub use view::SegmentIndexView;
 
 use rows::{decode_row_base, decode_source};
-use validate::{section_checks, validate_image, validate_location_count, validate_source};
+use validate::{
+    section_checks, validate_filters, validate_image, validate_location_count, validate_source,
+};
 
 use crate::{
     BatchIndexEntry, OffsetIndexEntry, OperationIndexEntry, OperationLocation, ScheduleIndexEntry,
@@ -37,7 +39,7 @@ use crate::{
 use ozzy_proto::{Offset, PartitionIncarnation};
 
 const INDEX_MAGIC: &[u8; 8] = b"OZYIDX01";
-const INDEX_VERSION: u16 = 6;
+const INDEX_VERSION: u16 = 7;
 pub(crate) const INDEX_HASH_CONTEXT: &str = "ozzy segment index file v1";
 pub(crate) const INDEX_DIGEST_START: usize = 256;
 
@@ -117,6 +119,8 @@ pub struct IndexEntries {
     pub locations: Vec<OperationLocation>,
     /// Scheduled-record rows.
     pub schedules: Vec<ScheduleIndexEntry>,
+    /// ID filters of the batch rows, in offset order.
+    pub filters: Vec<u8>,
 }
 
 impl IndexEntries {
@@ -179,6 +183,19 @@ impl SegmentIndexImage {
     /// Scheduled-record rows by partition and release key.
     pub fn schedules(&self) -> &[ScheduleIndexEntry] {
         &self.entries.schedules
+    }
+
+    /// ID filters of the batch rows.
+    pub fn filters(&self) -> &[u8] {
+        &self.entries.filters
+    }
+
+    /// Batch row `at`, in offset order, and its ID filter.
+    pub(crate) fn batch(&self, at: usize) -> Option<(BatchIndexEntry, &[u8])> {
+        let batches = self.batches();
+        let batch = *batches.get(at)?;
+        let previous = at.checked_sub(1).and_then(|at| batches.get(at)).copied();
+        Some((batch, batch.filter(previous, self.filters())?))
     }
 
     /// Exact operation in this validated dense numeric prefix.
@@ -247,6 +264,7 @@ pub fn encode_segment_index(
         operations: image.operations().len(),
         locations: image.locations().len(),
         schedules: image.schedules().len(),
+        filters: image.filters().len(),
     };
     let layout = calculate_index_layout(counts, limits)?;
 
@@ -270,6 +288,7 @@ pub fn encode_segment_index(
         encode_operation_location,
     );
     encode_rows(image.schedules(), sections.schedules, encode_schedule_entry);
+    sections.filters.copy_from_slice(image.filters());
     let digest = index_digest(&output);
     layout::patch(&mut output, INDEX_DIGEST_START, *digest.as_bytes())?;
     Ok(output)
@@ -324,7 +343,7 @@ fn validate_header(input: &[u8], limits: IndexLimits) -> Result<(), IndexFileErr
     require_zero(header, 196..200)?;
     require_zero(header, 236..256)?;
     require_zero(header, 308..320)?;
-    require_zero(header, 336..INDEX_HEADER_BYTES)?;
+    require_zero(header, 352..INDEX_HEADER_BYTES)?;
     if header.u32_at::<144>() != BATCH_INDEX_ENTRY_BYTES as u32
         || header.u32_at::<192>() != OPERATION_INDEX_ENTRY_BYTES as u32
         || header.u32_at::<232>() != OPERATION_LOCATION_BYTES as u32
@@ -357,6 +376,7 @@ fn decode_sections(
         operations: usize_from_u64(header.u64_at::<176>())?,
         locations: usize_from_u64(header.u64_at::<216>())?,
         schedules: usize_from_u64(header.u64_at::<288>())?,
+        filters: usize_from_u64(header.u64_at::<336>())?,
     };
     let expected = calculate_index_layout(counts, limits)?;
     validate_location_count(source, counts.locations)?;
@@ -365,6 +385,7 @@ fn decode_sections(
         operation_start: usize_from_u64(header.u64_at::<184>())?,
         location_start: usize_from_u64(header.u64_at::<224>())?,
         schedule_start: usize_from_u64(header.u64_at::<296>())?,
+        filter_start: usize_from_u64(header.u64_at::<344>())?,
         file_bytes: input.len(),
     };
     if usize_from_u64(header.u64_at::<136>())? != INDEX_HEADER_BYTES || stated != expected {
@@ -376,12 +397,9 @@ fn decode_sections(
     if base.partition.is_some() == sections.batches.is_empty() {
         return Err(IndexFileError::InvalidPartition);
     }
-    Ok(SegmentIndexView::new(
-        source,
-        header.u64_at::<208>(),
-        base,
-        sections,
-    ))
+    let view = SegmentIndexView::new(source, header.u64_at::<208>(), base, sections);
+    validate_filters(view.batches().last(), counts.filters)?;
+    Ok(view)
 }
 
 fn validate_limits(limits: IndexLimits) -> Result<(), IndexFileError> {

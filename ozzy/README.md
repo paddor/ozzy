@@ -167,9 +167,7 @@ ready records with it and await `next` once it returns `None`.
 
 Save a checkpoint only after processing succeeds; it does not make side effects
 transactional. Other starts: `Latest`, `Timestamp` (broker append time, Unix
-ms), and `ReaderStart::record_id`. Brokers find generated message IDs quickly,
-since they ascend with time. For an ID picked at random, a broker reads the
-partition's records until it finds it, which can take minutes in a long history.
+ms), and `ReaderStart::record_id`, for generated message IDs and your own.
 
 To learn where a start resolved, await `subscribed`, then read
 `position(partition)`: the offset the reader starts at and the confirmed end it

@@ -46,6 +46,11 @@ impl SegmentIndexImage {
             (Some(old), Some(new)) if old != new => return Err(IndexFileError::MixedPartitions),
             (old, new) => old.or(new),
         };
+        for batch in &mut entries.batches {
+            *batch = batch
+                .with_filters_before(old.filters.len())
+                .ok_or(IndexFileError::LengthOverflow)?;
+        }
         let entries = IndexEntries {
             partition,
             batches: merge(&old.batches, entries.batches, compare_batch_entries).await,
@@ -57,6 +62,7 @@ impl SegmentIndexImage {
             .await,
             locations: merge(&old.locations, entries.locations, compare_locations).await,
             schedules: merge(&old.schedules, entries.schedules, compare_schedule_entries).await,
+            filters: joined(&old.filters, &entries.filters).await,
         };
         Self {
             source,
@@ -76,6 +82,18 @@ impl SegmentIndexImage {
         }
         Ok(self)
     }
+}
+
+/// `old` and `new` in one new allocation, charging copied bytes.
+async fn joined(old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut joined = Vec::with_capacity(old.len() + new.len());
+    let mut budget = Budget::default();
+    let step = crate::cooperative::TURN_BYTES;
+    for chunk in old.chunks(step).chain(new.chunks(step)) {
+        joined.extend_from_slice(chunk);
+        budget.charge(chunk.len()).await;
+    }
+    joined
 }
 
 /// Merge two sorted runs into a new allocation, charging copied bytes.
