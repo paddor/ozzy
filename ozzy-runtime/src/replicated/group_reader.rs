@@ -6,6 +6,7 @@
 //! window, and releases revoked sources after they drain or a bounded deadline.
 
 mod membership;
+mod pending;
 mod reconcile;
 mod sources;
 
@@ -17,6 +18,7 @@ use super::{
 use crate::signal::{CloseSignal, StateSignal};
 use membership::{Failure, Settings, View};
 use ozzy_proto::{ConsumerMemberId, Offset, PartitionIncarnation, group};
+use pending::Pending;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{Semaphore, watch};
 
@@ -182,10 +184,7 @@ pub struct GroupReader {
     view: watch::Receiver<View>,
     observations: watch::Sender<Vec<sources::Observation>>,
     activity: Arc<StateSignal>,
-    observations_dirty: bool,
-    /// `activity` generation after which a progress pass found every owned
-    /// window settled; see `reconcile_progress`.
-    settled: Option<u64>,
+    pending: Pending,
     leave: CloseSignal,
     membership: Option<tokio::task::JoinHandle<()>>,
     group: Option<ozzy_proto::ConsumerGroupId>,
@@ -257,8 +256,7 @@ impl GroupReader {
             view,
             observations,
             activity,
-            observations_dirty: false,
-            settled: None,
+            pending: Pending::default(),
             leave,
             membership: Some(membership),
             group: None,
@@ -273,6 +271,12 @@ impl GroupReader {
     #[cfg(test)]
     pub(crate) fn activation_retry(&self) -> Option<Duration> {
         self.view.borrow().retry
+    }
+
+    /// Whether an activation waits for a free reader slot.
+    #[cfg(test)]
+    pub(crate) fn waits_for_slot(&self) -> bool {
+        self.pending.slotless()
     }
 
     /// Numeric partitions currently delivered to this member.
@@ -296,14 +300,22 @@ impl GroupReader {
                 reader,
                 sources,
                 activity,
+                pending,
                 ..
             } = self;
+            let links = reader.routes().links().clone();
+            let changed = async {
+                tokio::select! {
+                    () = activity.changed_after(seen) => {}
+                    () = links.reader_slot_free(), if pending.slotless() => {}
+                }
+            };
             let gate = |number| {
                 sources
                     .get(&number)
                     .is_some_and(|source| source.window.has_capacity())
             };
-            let record = match reader.next_or(gate, activity.changed_after(seen)).await {
+            let record = match reader.next_or(gate, changed).await {
                 Err(()) => continue,
                 Ok(Ok(record)) => record,
                 Ok(Err(error)) => {

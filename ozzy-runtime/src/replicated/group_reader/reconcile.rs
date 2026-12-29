@@ -11,7 +11,7 @@ impl GroupReader {
     /// Apply the latest membership view: release revoked sources, activate
     /// confirmed ones, and report what this instance still owns.
     pub(super) fn reconcile(&mut self) -> Result<(), GroupReaderError> {
-        if !self.view.has_changed().unwrap_or(true) {
+        if !self.pending.slotless() && !self.view.has_changed().unwrap_or(true) {
             return self.reconcile_progress();
         }
         let view = self.view.borrow_and_update().clone();
@@ -26,6 +26,7 @@ impl GroupReader {
             }
             self.group = Some(group);
         }
+        self.pending.set_slotless(false);
         for activation in &view.activations {
             if self
                 .sources
@@ -34,6 +35,11 @@ impl GroupReader {
                 || !view.targets(activation.partition, activation.plan_revision)
             {
                 continue;
+            }
+            let links = self.reader.routes().links();
+            if links.reader_slot_later(self.sources.len()) {
+                self.pending.set_slotless(true);
+                break;
             }
             self.activate(activation)?;
         }
@@ -105,7 +111,7 @@ impl GroupReader {
             Some(stop.clone()),
         )?);
         self.reader.attach(activation.number, activation.cursor)?;
-        self.observations_dirty = true;
+        self.pending.sources_changed();
         self.sources.insert(
             activation.number,
             Source {
@@ -121,15 +127,10 @@ impl GroupReader {
     }
 
     fn reconcile_progress(&mut self) -> Result<(), GroupReaderError> {
-        // Confirmations and failures of every window bump `activity`, and each
-        // local source change marks the observations dirty. Without either
-        // since a pass that left nothing to retire or drain, no window can
-        // have stopped or freed room, so `next` skips a visit per source.
         let generation = self.activity.generation();
-        if self.settled == Some(generation) && !self.observations_dirty {
+        if self.pending.settled(generation) {
             return Ok(());
         }
-        self.settled = None;
         while let Some((number, error)) = self
             .sources
             .values()
@@ -146,9 +147,8 @@ impl GroupReader {
         }
         self.drain();
         self.publish_sources();
-        if !backlog && self.draining.is_empty() {
-            self.settled = Some(generation);
-        }
+        let nothing = !backlog && self.draining.is_empty();
+        self.pending.passed(generation, nothing);
         Ok(())
     }
 
@@ -156,7 +156,7 @@ impl GroupReader {
         if self.generation != generation {
             self.generation = generation;
             self.group = None;
-            self.observations_dirty = true;
+            self.pending.sources_changed();
             for mut source in std::mem::take(&mut self.sources).into_values() {
                 self.reader.detach(source.number);
                 source.window.close(ProgressError::Fenced);
@@ -174,7 +174,7 @@ impl GroupReader {
         };
         source.window.flush();
         self.reader.detach(number);
-        self.observations_dirty = true;
+        self.pending.sources_changed();
         self.draining.push(Draining { source });
     }
 
@@ -189,11 +189,13 @@ impl GroupReader {
             }
             true
         });
-        self.observations_dirty |= before != self.draining.len();
+        if before != self.draining.len() {
+            self.pending.sources_changed();
+        }
     }
 
     pub(super) fn publish_sources(&mut self) {
-        if !std::mem::take(&mut self.observations_dirty) {
+        if !self.pending.take_sources() {
             return;
         }
         let observations = self
