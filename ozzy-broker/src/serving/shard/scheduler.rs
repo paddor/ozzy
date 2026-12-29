@@ -38,7 +38,7 @@ impl State {
         self.outbound.poll(cx, &mut binding.port, now)?;
         let _ = self
             .actors
-            .poll_progress(cx, now, |_, message| self.outbound.send(message))
+            .poll_progress(cx, now, |cx, message| self.outbound.send(cx, message))
             .map_err(failure)?;
         // Send what the visits queued in this turn, not at the next wakeup.
         self.outbound.poll(cx, &mut binding.port, now)?;

@@ -1,6 +1,7 @@
 //! Bounded observation and retry of shard-to-dispatcher replies.
 
 mod publications;
+mod waiting;
 
 use super::failure;
 use crate::StartupError;
@@ -21,6 +22,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
+use waiting::{Queue, Room, Waiting};
 
 /// Oldest entries one poll visits.
 const VISITS: usize = 64;
@@ -98,15 +100,24 @@ pub(super) struct Outbound {
     held: Vec<(NodeId, Class)>,
     publications: Publications,
     envelope: EnvelopeLimits,
-    /// A send was refused as full. The next freed slot wakes the shard so
-    /// the refused partition retries; other releases wake nobody.
-    refused: bool,
+    /// Partitions whose send was refused as full.
+    waiting: Waiting,
     /// The port refused a reply or publication in the last poll. Only then
     /// does returning port capacity need to wake the shard.
     port_refused: bool,
     results: Arc<Results>,
     /// `results` as a waker, for polling requests.
     waker: Waker,
+}
+
+/// Most replies of one destination class on their way.
+fn most(class: Class) -> usize {
+    if class == Class::Data { 4 } else { 8 }
+}
+
+/// What a reply is charged to its destination class.
+fn charge(message: &Message) -> usize {
+    message.max_message_size_len().saturating_add(2048)
 }
 
 impl Outbound {
@@ -138,7 +149,7 @@ impl Outbound {
             held: Vec::with_capacity(8),
             publications: Publications::default(),
             envelope,
-            refused: false,
+            waiting: Waiting::default(),
             port_refused: false,
             waker: Waker::from(results.clone()),
             results,
@@ -150,7 +161,8 @@ impl Outbound {
         self.port_refused
     }
 
-    pub(super) fn send(&mut self, message: Message) -> Result<(), TrySendError> {
+    /// Take a message on its way. A refused one wakes `cx` once there is room.
+    pub(super) fn send(&mut self, cx: &Context<'_>, message: Message) -> Result<(), TrySendError> {
         let frames: [&[u8]; 3] =
             std::array::from_fn(|index| message.part_slice(index + 1).unwrap_or_default());
         let opcode = ozzy_proto::decode_packet(&frames, self.envelope)
@@ -167,7 +179,10 @@ impl Outbound {
                 Audience::Readers
             };
             let sent = self.publications.send(audience, message);
-            self.refused |= sent.is_err();
+            if sent.is_err() {
+                let queue = Queue::Publications(audience);
+                self.waiting.add(queue, cx.waker(), 0);
+            }
             return sent;
         }
         let Some(peer) = message
@@ -185,25 +200,27 @@ impl Outbound {
             }
             _ => Class::Control,
         };
-        self.queue(peer, class, message)
+        self.queue(peer, class, message).inspect_err(|error| {
+            if let TrySendError::Full(message) = error {
+                let queue = Queue::Replies(peer, class);
+                self.waiting.add(queue, cx.waker(), charge(message));
+            }
+        })
     }
 
     /// Charge one reply to its destination class and take a free slot, or
     /// refuse it while that class is at its count or byte limit.
     fn queue(&mut self, peer: NodeId, class: Class, message: Message) -> Result<(), TrySendError> {
         let index = usize::from(class != Class::Data);
-        let bytes = message.max_message_size_len().saturating_add(2048);
+        let bytes = charge(&message);
         let (count, charged) = self.usage.get(&(peer, class)).copied().unwrap_or_default();
-        let count_limit = if class == Class::Data { 4 } else { 8 };
         let charged = charged
             .checked_add(bytes)
-            .filter(|&total| count < count_limit && total <= self.limits[index]);
+            .filter(|&total| count < most(class) && total <= self.limits[index]);
         let (Some(charged), Some(sequence)) = (charged, self.sequence.checked_add(1)) else {
-            self.refused = true;
             return Err(TrySendError::Full(message));
         };
         let Some(slot) = self.free[index].pop() else {
-            self.refused = true;
             return Err(TrySendError::Full(message));
         };
         // The count limit above keeps this far from overflow.
@@ -233,13 +250,11 @@ impl Outbound {
         // This poll visits every request whose result the port collects
         // here, unless more entries wait than one poll visits.
         let collecting = (self.order.len() <= VISITS).then(|| Collecting::enter(&self.results));
-        port.poll_progress(cx, self.refused).map_err(failure)?;
+        port.poll_progress(cx, !self.waiting.is_empty())
+            .map_err(failure)?;
         drop(collecting);
         let published = self.publications.poll(port, now)?;
         self.port_refused = published.refused;
-        if published.moved {
-            self.wake_refused(cx);
-        }
         // Visit the oldest entries first, at most 64 per turn. One destination
         // class is handed over in send order: once its oldest unsent reply
         // stays unsent, its later replies wait for a following turn.
@@ -282,16 +297,27 @@ impl Outbound {
         if released {
             let slots = &self.slots;
             self.order.retain(|&(_, index)| slots[index].is_some());
-            self.wake_refused(cx);
         }
+        self.wake_waiting();
         Ok(())
     }
 
-    /// Wake the shard for a partition whose send was refused as full.
-    fn wake_refused(&mut self, cx: &Context<'_>) {
-        if std::mem::take(&mut self.refused) {
-            cx.waker().wake_by_ref();
-        }
+    /// Wake as many of the refused partitions as there is room for now.
+    fn wake_waiting(&mut self) {
+        self.waiting.wake(|queue| match queue {
+            Queue::Publications(audience) => Room {
+                messages: self.publications.room(audience),
+                bytes: 0,
+            },
+            Queue::Replies(peer, class) => {
+                let index = usize::from(class != Class::Data);
+                let (count, bytes) = self.usage.get(&(peer, class)).copied().unwrap_or_default();
+                Room {
+                    messages: (most(class).saturating_sub(count)).min(self.free[index].len()),
+                    bytes: self.limits[index].saturating_sub(bytes),
+                }
+            }
+        });
     }
 
     /// Free a delivered reply's slot and its destination class charge.

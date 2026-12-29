@@ -18,8 +18,9 @@ fn step(shards: &mut [PartitionActors], blocked: Option<ozzy_proto::GroupId>) {
     let mut messages = Vec::new();
     for (broker, shard) in shards.iter_mut().enumerate() {
         let mut cx = Context::from_waker(Waker::noop());
-        let result = shard.poll_progress(&mut cx, Duration::ZERO, |_, message| {
+        let result = shard.poll_progress(&mut cx, Duration::ZERO, |cx, message| {
             if Some(group_of(&message)) == blocked {
+                cx.waker().wake_by_ref();
                 return Err(omq_tokio::TrySendError::Full(message));
             }
             messages.extend(route_group(broker, message));
@@ -119,43 +120,55 @@ fn actor_turn_bound_survives_observer_cancellation_and_preserves_idle_sleep() {
     let counter = Arc::new(Wakes(AtomicUsize::new(0)));
     let waker = Waker::from(counter.clone());
     let mut cx = Context::from_waker(&waker);
-    for _ in 0..20 {
-        // Return Full without arranging a transport wake; the external timer or
-        // adapter will supply it. No shard spill queue or busy retry is allowed.
+    let mut refused = Vec::new();
+    for round in 0..20 {
         for turn in 0..3 {
             let before = counter.0.load(Ordering::Relaxed);
             assert!(
                 shard
-                    .poll_progress(&mut cx, Duration::ZERO, |_, m| Err(
-                        omq_tokio::TrySendError::Full(m)
-                    ))
+                    .poll_progress(&mut cx, Duration::ZERO, |cx, m| {
+                        refused.push(cx.waker().clone());
+                        Err(omq_tokio::TrySendError::Full(m))
+                    })
                     .is_pending()
             );
             let after = counter.0.load(Ordering::Relaxed);
-            if turn < 2 {
-                assert!(after > before);
+            if round == 0 && turn < 2 {
+                assert!(after > before, "more partitions wait than a turn visits");
             }
         }
         settle(&mut controller, &[]);
     }
-    // Once the transport takes every send and no timer is due, nothing turns
-    // the shard again.
-    let mut asleep = 0;
-    for _ in 0..100 {
-        let before = counter.0.load(Ordering::Relaxed);
-        assert!(
-            shard
-                .poll_progress(&mut cx, Duration::ZERO, |_, _| Ok(()))
-                .is_pending()
-        );
-        settle(&mut controller, &[]);
-        let slept = counter.0.load(Ordering::Relaxed) == before;
-        asleep = if slept { asleep + 1 } else { 0 };
-        if asleep == 5 {
-            break;
+    // Nothing turns the shard again while the transport has no room, nor once it
+    // took every send and no timer is due.
+    for room in [false, true] {
+        if room {
+            assert!(!refused.is_empty());
+            refused.drain(..).for_each(Waker::wake);
         }
+        let mut asleep = 0;
+        for _ in 0..100 {
+            let before = counter.0.load(Ordering::Relaxed);
+            assert!(
+                shard
+                    .poll_progress(&mut cx, Duration::ZERO, |cx, message| {
+                        if room {
+                            return Ok(());
+                        }
+                        refused.push(cx.waker().clone());
+                        Err(omq_tokio::TrySendError::Full(message))
+                    })
+                    .is_pending()
+            );
+            settle(&mut controller, &[]);
+            let slept = counter.0.load(Ordering::Relaxed) == before;
+            asleep = if slept { asleep + 1 } else { 0 };
+            if asleep == 5 {
+                break;
+            }
+        }
+        assert_eq!(asleep, 5, "an idle shard keeps turning, room: {room}");
     }
-    assert_eq!(asleep, 5, "an idle shard keeps turning");
     for group in groups {
         let PartitionStatus::Replicated(status) = shard.status(group).unwrap() else {
             panic!("wrong authority")
@@ -170,8 +183,9 @@ fn budgeted_step(shards: &mut [PartitionActors], now: Duration, budget: usize) {
     for (broker, shard) in shards.iter_mut().enumerate() {
         let mut cx = Context::from_waker(Waker::noop());
         let mut admitted = 0;
-        let result = shard.poll_progress(&mut cx, now, |_, message| {
+        let result = shard.poll_progress(&mut cx, now, |cx, message| {
             if admitted == budget {
+                cx.waker().wake_by_ref();
                 return Err(omq_tokio::TrySendError::Full(message));
             }
             admitted += 1;

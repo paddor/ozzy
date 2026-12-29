@@ -203,7 +203,7 @@ impl Harness {
         let _ = self.actors.poll_progress(
             &mut Context::from_waker(Waker::noop()),
             self.now,
-            |_, message| {
+            |cx, message| {
                 if message
                     .part_slice(0)
                     .is_some_and(|prefix| prefix.len() == 32)
@@ -231,6 +231,7 @@ impl Harness {
                             .failures
                             .insert(decoded.envelope.request_id.unwrap());
                         if self.readers.block_failures {
+                            cx.waker().wake_by_ref();
                             return Err(TrySendError::Full(message));
                         }
                     }
@@ -251,7 +252,10 @@ impl Harness {
                         message,
                     )
                     .map_err(|(error, message)| match error {
-                        ReplyError::Full => TrySendError::Full(message),
+                        ReplyError::Full => {
+                            cx.waker().wake_by_ref();
+                            TrySendError::Full(message)
+                        }
                         error => panic!("native reply: {error:?}"),
                     })
             },

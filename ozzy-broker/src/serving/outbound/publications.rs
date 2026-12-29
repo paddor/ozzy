@@ -17,7 +17,7 @@ pub(super) const WAIT: Duration = Duration::from_secs(1);
 const QUEUED: usize = 32;
 
 /// Which subscribers a publication is for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Audience {
     Followers,
     Readers,
@@ -26,8 +26,6 @@ pub(super) enum Audience {
 /// What one poll did.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Polled {
-    /// Some publication left its queue.
-    pub(super) moved: bool,
     /// The port had no room for one.
     pub(super) refused: bool,
 }
@@ -56,6 +54,11 @@ impl Publications {
         Ok(())
     }
 
+    /// How many more publications the queue takes.
+    pub(super) fn room(&self, audience: Audience) -> usize {
+        QUEUED.saturating_sub(self.queues[audience as usize].len())
+    }
+
     /// Hand over what the port has room for, in order. What it refuses stays
     /// for `WAIT`, then drops.
     pub(super) fn poll(&mut self, port: &mut Port, now: Duration) -> Result<Polled, StartupError> {
@@ -75,7 +78,6 @@ impl Publications {
                     }
                     Err((error, _)) => return Err(failure(error)),
                 }
-                polled.moved = true;
             }
         }
         Ok(polled)

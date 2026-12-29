@@ -44,6 +44,8 @@ struct Mark {
     id: usize,
     /// The partition's next timer, as of its last visit.
     deadline: Option<Duration>,
+    /// Its last visit had a send refused, so it waits for room.
+    refused: bool,
 }
 
 #[derive(Debug)]
@@ -128,6 +130,7 @@ impl Wakeups {
             woken,
             id,
             deadline: None,
+            refused: false,
         });
         self.ready.wake();
     }
@@ -185,14 +188,11 @@ impl Wakeups {
         self.pending.test(mark.id) || mark.woken.is_set()
     }
 
-    /// Keep what a visit of `slot` left: a refused send to retry at the
-    /// next turn, the next timer, and whether the role waits for storage.
-    fn record(&mut self, slot: usize, refused: bool, deadline: Option<Duration>, stalled: bool) {
+    /// Keep what a visit of `slot` left: the next timer, and whether the role
+    /// waits for storage.
+    fn record(&mut self, slot: usize, deadline: Option<Duration>, stalled: bool) {
         let mark = &mut self.marks[slot];
         let id = mark.id;
-        if refused {
-            mark.woken.keep();
-        }
         if mark.deadline != deadline {
             if let Some(old) = mark.deadline {
                 self.timers.remove(&(old, id));
@@ -358,8 +358,10 @@ impl PartitionActors {
             if self.wakeups.marked(slot) {
                 continue;
             }
+            // One that waits for room may find some before its turn comes.
+            let waits = self.wakeups.marks[slot].refused;
             let visit = self.visit_woken(slot, now, try_send)?;
-            if visit.progressed {
+            if visit.progressed && !waits {
                 self.wakeups.missed = self.wakeups.missed.saturating_add(1);
                 crate::profiling::event(crate::profiling::Event::PartitionSweepProgress);
             }
@@ -429,7 +431,8 @@ impl PartitionActors {
         }
         let deadline = self.slot_deadline(slot, now);
         let stalled = self.slots[slot].actor.storage_moved().is_some();
-        self.wakeups.record(slot, refused, deadline, stalled);
+        self.wakeups.marks[slot].refused = refused;
+        self.wakeups.record(slot, deadline, stalled);
         visited
     }
 
@@ -492,10 +495,10 @@ mod tests {
         let mut wakeups = Wakeups::new(3, 4);
         wakeups.collect(at(0));
         assert_eq!(pending(&mut wakeups), [0, 1, 2]);
-        wakeups.record(0, false, Some(at(30)), false);
-        wakeups.record(1, false, Some(at(20)), false);
+        wakeups.record(0, Some(at(30)), false);
+        wakeups.record(1, Some(at(20)), false);
         // A later timer replaces the earlier one of the same partition.
-        wakeups.record(1, false, Some(at(40)), false);
+        wakeups.record(1, Some(at(40)), false);
         wakeups.collect(at(29));
         assert_eq!(pending(&mut wakeups), [] as [usize; 0]);
         wakeups.collect(at(30));
@@ -506,14 +509,14 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_send_and_a_wake_mark_only_their_partition() {
+    fn a_wake_and_work_left_over_mark_only_their_partition() {
         let mut wakeups = Wakeups::new(3, 3);
         wakeups.collect(at(0));
         pending(&mut wakeups);
         for mark in &wakeups.marks {
             mark.woken.take();
         }
-        wakeups.record(2, true, None, false);
+        wakeups.marks[2].woken.keep();
         wakeups.marks[0].waker.wake_by_ref();
         assert!(wakeups.marked(0) && !wakeups.marked(1) && wakeups.marked(2));
         wakeups.collect(at(0));
@@ -552,8 +555,8 @@ mod tests {
         assert!(wakeups.full());
         wakeups.collect(at(0));
         pending(&mut wakeups);
-        wakeups.record(0, false, Some(at(10)), true);
-        wakeups.record(2, false, Some(at(20)), true);
+        wakeups.record(0, Some(at(10)), true);
+        wakeups.record(2, Some(at(20)), true);
         let gone = wakeups.marks[0].waker.clone();
         wakeups.swap_remove(0);
         // The last partition took slot 0 with its number, timer and stall.
