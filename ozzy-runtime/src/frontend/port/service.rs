@@ -89,7 +89,11 @@ impl Mailbox {
         }
     }
 
-    fn receive(&mut self) -> Result<Option<(usize, wire::Incoming)>, dispatch::Error> {
+    /// The next command, of the control lane only if `control`.
+    fn receive(
+        &mut self,
+        control: bool,
+    ) -> Result<Option<(usize, wire::Incoming)>, dispatch::Error> {
         if self.closed.is_closed() {
             return Ok(None);
         }
@@ -99,7 +103,7 @@ impl Mailbox {
             if let Some(parked) = self.parked[index].take() {
                 self.send(index, parked.message)?;
             }
-            if self.parked[index].is_some() {
+            if self.parked[index].is_some() || (control && index == 0) {
                 continue;
             }
             match self.lanes[index].try_recv() {
@@ -231,12 +235,15 @@ impl Service {
     }
 
     /// Process one command. Rotate shards and classes after every bounded turn;
-    /// a parked data completion leaves control and other shards runnable.
+    /// a parked data completion leaves control and other shards runnable. The
+    /// data lanes rest while a publication for readers waits: what a shard put
+    /// behind it must not overtake it.
     pub fn poll_command(&mut self) -> Result<bool, dispatch::Error> {
+        let publishing = self.publications.waiting(PublicationSocket::Reader);
         let Some((shard, port)) = self.ports.next() else {
             return Ok(false);
         };
-        let Some((index, incoming)) = port.receive()? else {
+        let Some((index, incoming)) = port.receive(publishing)? else {
             return Ok(false);
         };
         crate::profiling::event(crate::profiling::Event::DispatcherCommand);
@@ -393,7 +400,7 @@ impl Service {
             moved |= admitted;
             // The caller sends publications next. One for followers goes at
             // once: writes wait for it. One for readers goes to each of them,
-            // so replies that are ready leave first.
+            // so control replies that are ready leave first.
             if !admitted || self.publications.waiting(PublicationSocket::Follower) {
                 break;
             }

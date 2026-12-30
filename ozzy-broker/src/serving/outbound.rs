@@ -259,28 +259,35 @@ impl Outbound {
         port.poll_progress(cx, !self.waiting.is_empty())
             .map_err(failure)?;
         drop(collecting);
-        // Writes wait for followers, and OMQ writes to each reader: replies
-        // go between the two.
+        self.reply_refused = [false; 2];
+        self.held.clear();
+        // Writes wait for followers. OMQ writes a publication to each reader,
+        // which a confirmation need not wait for. Replayed records come last:
+        // a reader that gets them live too can drop them.
         let followers = self.publications.poll(Audience::Followers, port, now)?;
-        self.offer_replies(port, now)?;
+        self.offer_replies(Class::Control, port, now)?;
         let readers = self.publications.poll(Audience::Readers, port, now)?;
+        self.offer_replies(Class::Data, port, now)?;
         self.publication_refused = followers || readers;
         self.wake_waiting();
         Ok(())
     }
 
-    /// Hand over the oldest due replies and collect the results of those on
-    /// their way.
-    fn offer_replies(&mut self, port: &mut Port, now: Duration) -> Result<(), StartupError> {
-        self.reply_refused = [false; 2];
+    /// Hand over the oldest due replies of `class` and collect the results of
+    /// those on their way.
+    fn offer_replies(
+        &mut self,
+        class: Class,
+        port: &mut Port,
+        now: Duration,
+    ) -> Result<(), StartupError> {
         // Visit the oldest entries first, at most 64 per turn. One destination
         // class is handed over in send order: once its oldest unsent reply
         // stays unsent, its later replies wait for a following turn.
-        self.held.clear();
         let mut released = false;
         for position in 0..self.order.len().min(VISITS) {
             let index = self.order[position].1;
-            let Some(entry) = self.slots[index].take() else {
+            let Some(entry) = self.slots[index].take_if(|entry| entry.class == class) else {
                 continue;
             };
             // A reply handed over now is polled at once, which registers

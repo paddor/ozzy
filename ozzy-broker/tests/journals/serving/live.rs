@@ -39,17 +39,16 @@ pub(super) async fn check(
     )
     .await
     .unwrap();
-    // Replay is open at first and may bring each record before the live
-    // stream does. A run of publications ends it.
-    let mut waves = 0;
-    while waves < 4 || reader.stats().live_records == 0 {
-        assert!(waves < 32, "reader must use actual broker PUB / SDK SUB");
-        let records = inputs(&metadata, expected, 5 + waves, 1);
+    for wave in 0..4 {
+        let records = inputs(&metadata, expected, wave, 1);
         let writing = write(brokers, writer, records);
         let reading = read(brokers, &mut reader, expected, &mut positions);
         futures::join!(writing, reading);
-        waves += 1;
     }
+    assert!(
+        reader.stats().live_records > 0,
+        "reader must use actual broker PUB / SDK SUB"
+    );
     let stable = reader.checkpoint();
     assert!(
         live_many(

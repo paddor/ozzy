@@ -630,48 +630,57 @@ fn follower_publication(
     ])
 }
 
-/// A reader publication costs one write per reader, which replies to clients
-/// must not wait behind. Writes wait for a follower publication.
+/// A publication for readers costs one write per reader, which confirmations
+/// must not wait behind. Replayed records do, since a reader may get them live
+/// too. Writes wait for a publication for followers.
 #[tokio::test]
-async fn ready_replies_leave_before_reader_but_not_follower_publications() {
-    let context = omq_tokio::Context::new();
-    let (mut service, _lanes, placements) = setup();
-    let (local, placement) = (service.local(), placements[0]);
-    let route = led_by(local, placement);
-    publication_watch(&mut service, route.clone());
-    let mut port = service
-        .port_with_publications(
-            &context,
-            0,
-            publication_capacity(),
-            Budget {
-                queue_slots: 1,
-                retained_messages: 1,
-                bytes: 4096,
-            },
-        )
-        .unwrap();
-    let mut client = remote(1, handshake::PRODUCER);
-    let (binding, _) = begin(&mut service, &mut client, NodeId::from_bytes([1; 16]));
-    while service.flush(|_| Ok(())).unwrap() {}
-    let follower = follower_publication(&service, placement, &route);
-    for (message, socket, replies) in [
-        (publication(&route, local), PublicationSocket::Reader, 1),
-        (follower, PublicationSocket::Follower, 0),
-    ] {
+async fn only_control_replies_overtake_a_publication_and_only_one_for_readers() {
+    for socket in [PublicationSocket::Reader, PublicationSocket::Follower] {
+        let context = omq_tokio::Context::new();
+        let (mut service, _lanes, placements) = setup();
+        let (local, placement) = (service.local(), placements[0]);
+        let route = led_by(local, placement);
+        publication_watch(&mut service, route.clone());
+        let allowance = Budget {
+            queue_slots: 1,
+            retained_messages: 1,
+            bytes: 4096,
+        };
+        let mut port = service
+            .port_with_publications(&context, 0, publication_capacity(), allowance)
+            .unwrap();
+        let mut client = remote(1, handshake::PRODUCER);
+        let (binding, _) = begin(&mut service, &mut client, NodeId::from_bytes([1; 16]));
+        // The lanes take turns: after this one, the data lane is next.
+        port.try_reply(Class::Control, reply(binding, Opcode::Appended), 2048, 0)
+            .unwrap();
+        service.poll_command().unwrap();
+        while service.flush(|_| Ok(())).unwrap() {}
+        let (message, overtaking) = match socket {
+            PublicationSocket::Reader => (publication(&route, local), Some(Opcode::Appended)),
+            PublicationSocket::Follower => {
+                (follower_publication(&service, placement, &route), None)
+            }
+        };
         port.try_publish(message, 2048).unwrap();
         port.try_reply(Class::Data, reply(binding, Opcode::Records), 2048, 0)
             .unwrap();
-        let count = std::cell::Cell::new(0);
-        let send = |_| {
-            count.set(count.get() + 1);
+        if let Some(opcode) = overtaking {
+            port.try_reply(Class::Control, reply(binding, opcode), 2048, 1)
+                .unwrap();
+        }
+        let opcodes = std::cell::RefCell::new(Vec::new());
+        let send = |message: Message| {
+            opcodes.borrow_mut().push(message.part_slice(1).unwrap()[5]);
             Ok(())
         };
-        let turn = service.progress_with(send, |_| Box::pin(std::future::pending()));
-        turn.await.unwrap();
-        assert_eq!(count.get(), replies, "{socket:?}");
-        let (taken, _) = service.take_publication(|_| true).unwrap();
-        assert_eq!(taken, socket);
+        let never = |_| -> Pin<Box<dyn Future<Output = ()>>> { Box::pin(std::future::pending()) };
+        service.progress_with(send, never).await.unwrap();
+        let first: Vec<_> = overtaking.iter().map(|&opcode| opcode as u8).collect();
+        assert_eq!(opcodes.take(), first, "{socket:?}");
+        assert_eq!(service.take_publication(|_| true).unwrap().0, socket);
+        service.progress_with(send, never).await.unwrap();
+        assert_eq!(opcodes.take(), [Opcode::Records as u8], "{socket:?}");
     }
 }
 
