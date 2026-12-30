@@ -29,7 +29,7 @@ impl Directory {
     /// Install the topic catalog and the partition watch registry, with
     /// `states` as each partition's first route observation. While
     /// `loading` is pending a topic the catalog lacks may only be late.
-    pub(super) fn install(
+    pub(in crate::serving) fn install(
         &self,
         service: &mut Service,
         clients: usize,

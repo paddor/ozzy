@@ -15,6 +15,7 @@ peer = "tcp://192.0.2.1:7100" # Control and confirmations.
 data_peer = "tcp://192.0.2.1:7103" # APPENDs and replay data.
 reader_pub = "tcp://192.0.2.1:7101" # Live consumer records.
 follower_pub = "tcp://192.0.2.1:7102" # Live follower replication.
+broker_peer = "tcp://192.0.2.1:7104" # Votes and repair between the brokers.
 # Admin endpoint for ozzy-tui and ozzy-admin. Without keys, any local user
 # can connect and administer.
 # admin = "ipc://@ozzy-admin"
@@ -37,6 +38,7 @@ peer = "tcp://192.0.2.2:7100"
 data_peer = "tcp://192.0.2.2:7103"
 reader_pub = "tcp://192.0.2.2:7101"
 follower_pub = "tcp://192.0.2.2:7102"
+broker_peer = "tcp://192.0.2.2:7104"
 
 [brokers.my_server_2.devices.my_ssd]
 root = "/var/lib/ozzy/data"
@@ -47,6 +49,7 @@ peer = "tcp://192.0.2.3:7100"
 data_peer = "tcp://192.0.2.3:7103"
 reader_pub = "tcp://192.0.2.3:7101"
 follower_pub = "tcp://192.0.2.3:7102"
+broker_peer = "tcp://192.0.2.3:7104"
 
 [brokers.my_server_3.devices.my_ssd]
 root = "/var/lib/ozzy/data"

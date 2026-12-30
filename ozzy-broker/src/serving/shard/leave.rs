@@ -124,7 +124,7 @@ impl Leave {
         let Some(group) = state.partitions.get(index).map(|it| it.group) else {
             return Place::Away;
         };
-        let others: Vec<NodeId> = state.config.remote.control.keys().copied().collect();
+        let others: Vec<NodeId> = state.config.remote.peers.keys().copied().collect();
         let tried = self.tries.get(&group).copied().unwrap_or(0);
         if tried == others.len() {
             // Nobody hands over to itself, but an unfinished try is told first.

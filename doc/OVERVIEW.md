@@ -26,7 +26,7 @@ framing, reconnects, fairness, and transport backpressure.
 | Coordinator | The partition, chosen by group name, whose journal stores a consumer group's membership and plans |
 | Dedup window | Logical time (`window_millis`) in which the first record with a message ID wins on its partition. Repeats do not extend it |
 | Delay | Topic option that lets producers give each record a due time. Off by default |
-| Dispatcher | Broker thread that owns the public sockets and sessions and routes messages to shards |
+| Dispatcher | Broker thread that owns public sockets and sessions and routes messages to shards. One serves clients; with three brokers, a second serves the other brokers |
 | Due time | Absolute Unix milliseconds a producer gives a scheduled record (`RecordInput::with_due_millis`). The leader's clock decides when it is reached |
 | Durable | History protected by the required barriers and restart evidence |
 | Eligible copy | A partition copy that may vote. Copies in recovery or quarantine are nonvoting |

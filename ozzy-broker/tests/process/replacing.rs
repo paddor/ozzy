@@ -287,7 +287,7 @@ pub(super) async fn a_broker_that_lost_its_files_comes_back() {
     links.shutdown().await.unwrap();
 
     // Whoever reads the output of the others sees when it went away.
-    let level_and_thread = "INFO  ozzy/dispatch: ";
+    let level_and_thread = "INFO  ozzy/brokers: ";
     for index in [1, 2] {
         let up = format!("{level_and_thread}the link to broker-0 is up\n");
         processes.logged(index, &up).await;

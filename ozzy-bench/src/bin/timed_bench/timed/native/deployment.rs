@@ -115,7 +115,9 @@ fn specifications(
                 serde_json::from_value(row["endpoints"].clone())?;
             if !directory.is_absolute()
                 || root != directory.join(&name)
-                || endpoints.follower_pub.is_some() != (workers.len() == 3)
+                || [&endpoints.broker_peer, &endpoints.follower_pub]
+                    .iter()
+                    .any(|endpoint| endpoint.is_some() != (workers.len() == 3))
             {
                 return Err(error("invalid prepared broker resources"));
             }
@@ -138,7 +140,8 @@ fn check_endpoints(
 ) -> Result<()> {
     for endpoint in [&endpoints.peer, &endpoints.data_peer, &endpoints.reader_pub]
         .into_iter()
-        .chain(endpoints.follower_pub.iter())
+        .chain(&endpoints.broker_peer)
+        .chain(&endpoints.follower_pub)
     {
         if config.args.inproc {
             if !endpoint.starts_with("inproc://") {

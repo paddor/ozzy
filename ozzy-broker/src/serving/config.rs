@@ -4,19 +4,16 @@ mod routes;
 pub(super) use directory::Directory;
 pub(super) use logs::LogConfig;
 
-use super::{Binding, Registration, failure, outbound};
+use super::failure;
 use crate::{CheckedConfig, StartupError, TransportLimits};
-use ozzy_proto::{NodeId, data::DataLimits, directory::EndpointScheme, handshake};
+use ozzy_proto::{NodeId, data::DataLimits, directory::EndpointScheme};
 use ozzy_runtime::{
     SecretKey,
-    dispatch::{Budget, Budgets, Class},
-    frontend::{
-        self, Access, DataLaneLimits, DataSender, Kind, ReceiveBuffers, ReceiveStorage, Service,
-    },
-    replica_transport::QueueLimits,
+    dispatch::{Budget, Budgets},
+    frontend::{self, DataLaneLimits, Kind, ReceiveBuffers, ReceiveStorage},
     security::BrokerSecurity,
 };
-use routes::{broker_keys, follower_routes, peer_endpoints, require_follower_pub_endpoints};
+use routes::{broker_keys, follower_routes, peer_endpoints, require_broker_endpoints};
 use std::{collections::BTreeMap, time::Duration};
 
 pub(super) const WRITERS: usize = 32;
@@ -47,7 +44,6 @@ pub(super) fn log_limits(append_bytes: usize) -> ozzy_runtime::log::LogLimits {
         read_bytes: append_bytes.min(1 << 20),
     }
 }
-type Handoffs = Vec<(u32, tokio::sync::oneshot::Sender<super::Binding>)>;
 
 /// Who may connect as a client.
 #[derive(Clone)]
@@ -98,11 +94,13 @@ pub(super) struct Config {
     pub limits: DataLimits,
     pub envelope: ozzy_proto::EnvelopeLimits,
     pub buffers: ReceiveBuffers,
+    /// Bounds of the sockets that serve clients.
     pub transport: TransportLimits,
+    /// Bounds of the sockets between the brokers.
+    pub broker_transport: TransportLimits,
     pub remote: crate::RemoteBrokers,
     /// Live reader topics the reader PUB admits, one snapshot per shard.
     pub reader_grants: ozzy_runtime::frontend::ReaderGrants,
-    pub peers: usize,
     pub budgets: BTreeMap<u32, Budgets>,
     /// The configured topics' metadata and the directory's bounds.
     pub directory: Directory,
@@ -118,12 +116,17 @@ pub(super) struct Config {
     pub logs: LogConfig,
     /// Whether the shards hand over what they lead, before the broker stops.
     pub leaving: super::leaving::Leaving,
-    /// Broker peers whose traffic this simulated broker drops.
+    /// Peers whose traffic this simulated broker drops.
     #[cfg(feature = "simulation")]
     pub cut: super::context::CutPeers,
 }
 
 impl Config {
+    /// Whether there are other brokers, which a dispatcher of their own serves.
+    pub(super) fn replicated(&self) -> bool {
+        !self.remote.peers.is_empty()
+    }
+
     /// Admission budgets of one local shard.
     pub(super) fn budget(&self, shard: u32) -> Result<Budgets, StartupError> {
         self.budgets
@@ -179,14 +182,15 @@ impl Config {
             max_metadata_bytes: 64 * 1024,
             max_payload_bytes: body,
         };
-        require_follower_pub_endpoints(checked)?;
+        require_broker_endpoints(checked)?;
         let brokers = peer_endpoints(checked, local)?;
         let logs = LogConfig::new(checked, replacement);
         let followers = follower_routes(checked, local, &brokers, &logs.routes)?;
-        // SDK links, broker links, and the repair lanes of each broker,
-        // each with room for a replaced connection that still drains.
-        let senders = clients + brokers.len() + followers.incoming.len();
-        let transport = transport_limits(body, 2 * senders)?;
+        // Each connection has room for a replaced one that still drains.
+        let transport = transport_limits(body, 2 * clients)?;
+        // The other brokers' links and repair lanes.
+        let links = brokers.len() + followers.incoming.len();
+        let broker_transport = transport_limits(body, 2 * links.max(1))?;
         let storage = receive_storage(checked, body, transport.message_bytes)?;
         let buffers = ReceiveBuffers::new(envelope, storage).map_err(failure)?;
         let tolerance = deployment.cluster.max_clock_offset_millis;
@@ -202,12 +206,12 @@ impl Config {
             envelope,
             buffers,
             transport,
-            peers: clients + brokers.len(),
+            broker_transport,
             reader_grants: ozzy_runtime::frontend::ReaderGrants::new(
                 checked.plan.shards.iter().map(|shard| shard.id),
             ),
             remote: crate::RemoteBrokers {
-                control: brokers,
+                peers: brokers,
                 followers,
             },
             budgets: shard_budgets(checked),
@@ -218,167 +222,6 @@ impl Config {
             #[cfg(feature = "simulation")]
             cut,
         })
-    }
-
-    pub(super) fn handoff(
-        &self,
-        service: &mut Service,
-        handoffs: Handoffs,
-    ) -> Result<(), StartupError> {
-        if let Some(admin) = &self.admin {
-            admin.publish_links(service.links(), self.clocks.trust.clone());
-        }
-        for (id, handoff) in handoffs {
-            let budgets = self.budget(id)?;
-            // Two of the largest, or many small ones: a busy shard sends each
-            // batch on its own way, and subscribers release them late.
-            let messages = (budgets.data.queue_slots / 4).clamp(2, 64);
-            let publications = ozzy_runtime::dispatch::Budget {
-                queue_slots: messages,
-                retained_messages: messages,
-                bytes: (self.transport.message_bytes + 4096) * 2,
-            };
-            let port = service
-                .port_with_publications(&self.omq, id, budgets, publications)
-                .map_err(failure)?;
-            handoff
-                .send(Binding {
-                    links: service.links(),
-                    port,
-                })
-                .map_err(|_| failure("shard handoff observer disappeared"))?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn service(
-        &self,
-        shards: Vec<Registration>,
-    ) -> Result<(Service, Handoffs), StartupError> {
-        let routes = self.routing_table(&shards)?;
-        let states = shards
-            .iter()
-            .flat_map(|shard| shard.routes.clone())
-            .collect::<Vec<_>>();
-        let (dispatcher, handoffs) = self.dispatcher(routes, shards)?;
-        let access = self
-            .remote
-            .control
-            .keys()
-            .map(|&peer| Access {
-                peer,
-                kind: Kind::Broker,
-            })
-            .collect::<Vec<_>>();
-        let mut service = Service::new_with_broker_limits(
-            dispatcher,
-            self.handshake_parameters()?,
-            DataLimits {
-                envelope: self.envelope,
-                ..self.limits
-            },
-            &access,
-            frontend::LinkIds::random(),
-        )
-        .map_err(failure)?
-        .with_clients(self.clients.maximum, self.clients.policy.as_ref())
-        .map_err(failure)?;
-        let loading = self.logs.loading.clone();
-        self.directory
-            .install(&mut service, self.clients.maximum, states, loading)?;
-        Ok((service, handoffs))
-    }
-
-    /// Route every registered partition to its shard.
-    fn routing_table(
-        &self,
-        shards: &[Registration],
-    ) -> Result<frontend::RoutingTable, StartupError> {
-        let placements = shards
-            .iter()
-            .flat_map(|shard| {
-                shard.routes.iter().map(move |route| frontend::Placement {
-                    group: route.group,
-                    partition: route.partition,
-                    shard: shard.id,
-                })
-            })
-            .collect::<Vec<_>>();
-        let ids = shards.iter().map(|shard| shard.id).collect::<Vec<_>>();
-        frontend::RoutingTable::new(
-            &ids,
-            &placements,
-            self.directory.max_partitions,
-            self.envelope,
-        )
-        .map(|table| table.with_runtime(self.logs.routes.clone()))
-        .map_err(failure)
-    }
-
-    /// The dispatcher with each shard's command and data lanes installed,
-    /// plus the handoff that later delivers each shard its binding.
-    fn dispatcher(
-        &self,
-        routes: frontend::RoutingTable,
-        shards: Vec<Registration>,
-    ) -> Result<(frontend::Dispatcher, Handoffs), StartupError> {
-        let mut handoffs = Vec::with_capacity(shards.len());
-        let mut data_lanes = Vec::with_capacity(shards.len());
-        let lanes = shards
-            .into_iter()
-            .map(|shard| {
-                handoffs.push((shard.id, shard.handoff));
-                data_lanes.push((shard.id, shard.data));
-                data_lanes.push((shard.id, shard.replica));
-                data_lanes.push((shard.id, shard.broker_control));
-                (shard.id, shard.sender)
-            })
-            .collect();
-        let mut dispatcher = frontend::Dispatcher::new(
-            self.local,
-            routes,
-            lanes,
-            frontend::DispatcherLimits {
-                peers: self.peers,
-                replies: self.reply_limits(),
-            },
-        )
-        .map_err(failure)?;
-        install_data_lanes(&mut dispatcher, data_lanes)?;
-        Ok((dispatcher, handoffs))
-    }
-
-    /// Queue bounds of replies in the dispatcher, by destination and class.
-    /// Control has room for what every shard hands over at once, and for some
-    /// of the dispatcher's own: a refused vote or commit waits before its
-    /// shard offers it again and holds up those of other partitions.
-    fn reply_limits(&self) -> frontend::ReplyLimits {
-        let handed_over = outbound::most(Class::Control).saturating_mul(self.budgets.len());
-        let control = QueueLimits {
-            messages: handed_over.saturating_add(8),
-            bytes: 1024 * 1024,
-            message_bytes: 128 * 1024,
-        };
-        let data = QueueLimits {
-            messages: outbound::most(Class::Data),
-            bytes: self.transport.message_bytes * 4,
-            message_bytes: self.transport.message_bytes,
-        };
-        frontend::ReplyLimits { data, control }
-    }
-
-    fn handshake_parameters(&self) -> Result<handshake::Parameters, StartupError> {
-        let mut parameters =
-            handshake::Parameters::streaming(self.limits, handshake::OWNER | (1 << 3))
-                .map_err(failure)?;
-        parameters.capabilities |= handshake::OWNER_ROUTING
-            | handshake::OWNER_READ
-            | handshake::OWNER_PROGRESS
-            | handshake::OWNER_GROUPS;
-        // Readers and writers share this endpoint and negotiate independent
-        // command families. SDK profiles require their own capabilities.
-        parameters.required_capabilities = 0;
-        Ok(parameters)
     }
 }
 
@@ -435,16 +278,6 @@ fn shard_budgets(checked: &CheckedConfig) -> BTreeMap<u32, Budgets> {
             (shard.id, budget)
         })
         .collect()
-}
-
-fn install_data_lanes(
-    dispatcher: &mut frontend::Dispatcher,
-    lanes: Vec<(u32, DataSender)>,
-) -> Result<(), StartupError> {
-    for (shard, lane) in lanes {
-        dispatcher.install_data_lane(shard, lane).map_err(failure)?;
-    }
-    Ok(())
 }
 
 /// The append body, header bytes, bytes per record, and record count of

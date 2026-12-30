@@ -288,7 +288,9 @@ fn check_production_storage(row: &serde_json::Value) {
     assert_eq!(row["broker_runtime"], "production-deployment");
     assert_eq!(row["storage_copies"], row["replica_voters"]);
     assert_eq!(row["journals_per_broker"], row["partition_count"]);
-    assert_eq!(row["broker_dispatch_threads"], 1);
+    let brokers = row["brokers"].as_array().unwrap().len();
+    let dispatchers = ozzy_bench::native::dispatcher_threads(brokers);
+    assert_eq!(row["broker_dispatch_threads"], dispatchers);
     for broker in row["brokers"].as_array().unwrap() {
         assert_eq!(broker["event"], "drained");
         assert!(
@@ -481,7 +483,6 @@ fn single_durable_partitions_split_across_application_threads() {
     check_production_storage(&row);
     assert_eq!(row["partition_count"], 6);
     assert_eq!(row["broker_application_shards"], 2);
-    assert_eq!(row["broker_dispatch_threads"], 1);
     assert_eq!(row["broker_omq_io_threads"], 1);
     let partitions = row["brokers"][0]["identity"]["topology"]["partitions"]
         .as_array()

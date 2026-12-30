@@ -21,23 +21,6 @@ const CHECK: Duration = Duration::from_secs(1);
 /// reconnects.
 const REVOCATIONS: usize = 64;
 
-/// Monitors of the publication sockets, taken before bind so they see every
-/// connection.
-#[derive(Debug)]
-pub(in crate::frontend) struct Monitors {
-    reader: MonitorStream,
-    follower: Option<MonitorStream>,
-}
-
-impl Monitors {
-    pub(in crate::frontend) fn new(reader: &Socket, follower: Option<&Socket>) -> Self {
-        Self {
-            reader: reader.monitor(),
-            follower: follower.map(Socket::monitor),
-        }
-    }
-}
-
 /// Monitor capacity of a reader PUB with up to `peers` connections: room for
 /// each one's handshake and a few subscriptions at once, so a reconnect burst
 /// does not lag the watch.
@@ -45,30 +28,32 @@ pub(in crate::frontend) fn monitor_capacity(peers: usize) -> usize {
     peers.saturating_mul(16).clamp(1024, 1 << 16)
 }
 
-pub(super) enum Watched {
-    Reader(Result<MonitorEvent, MonitorRecvError>),
-    Follower(Result<MonitorEvent, MonitorRecvError>),
-    Check,
-}
+/// What the monitor told, or `None` when a check is due.
+type Watched = Option<Result<MonitorEvent, MonitorRecvError>>;
 
 /// Watches the reader PUB's subscriptions and closes connections that keep a
 /// revoked topic. The SUB reconnects, and admission checks its replay.
 pub(super) struct Subscribers<'a> {
     socket: &'a Socket,
     grants: &'a ReaderGrants,
-    monitors: Monitors,
+    /// Taken before bind, so it sees every connection.
+    monitor: MonitorStream,
     held: Held,
     check: tokio::time::Interval,
 }
 
 impl<'a> Subscribers<'a> {
-    pub(super) fn new(socket: &'a Socket, grants: &'a ReaderGrants, monitors: Monitors) -> Self {
+    pub(super) fn new(
+        socket: &'a Socket,
+        grants: &'a ReaderGrants,
+        monitor: MonitorStream,
+    ) -> Self {
         let mut check = tokio::time::interval(CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         Self {
             socket,
             grants,
-            monitors,
+            monitor,
             held: Held::default(),
             check,
         }
@@ -77,39 +62,23 @@ impl<'a> Subscribers<'a> {
     /// The next monitor event, or a due check while any connection exists.
     pub(super) async fn next(&mut self) -> Watched {
         let watching = !self.held.connections.is_empty();
-        let Self {
-            monitors, check, ..
-        } = self;
-        let follower = async {
-            match &mut monitors.follower {
-                Some(monitor) => monitor.recv().await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
-            event = monitors.reader.recv() => Watched::Reader(event),
-            event = follower => Watched::Follower(event),
-            _ = check.tick(), if watching => Watched::Check,
+            event = self.monitor.recv() => Some(event),
+            _ = self.check.tick(), if watching => None,
         }
     }
 
     pub(super) async fn turn(&mut self, watched: Watched) -> Result<(), StartupError> {
         match watched {
-            Watched::Reader(Ok(event)) => {
+            Some(Ok(event)) => {
                 if matches!(event, MonitorEvent::SubscribeRejected { .. }) {
                     profiling::event(Event::ReaderSubscriptionRejected);
                 }
                 self.held.observe(&event);
             }
-            Watched::Reader(Err(MonitorRecvError::Lagged(_))) => self.resync().await?,
-            Watched::Follower(Ok(MonitorEvent::SubscribeRejected { .. })) => {
-                profiling::event(Event::FollowerSubscriptionRejected);
-            }
-            Watched::Follower(Ok(_) | Err(MonitorRecvError::Lagged(_))) => {}
-            Watched::Reader(Err(_)) | Watched::Follower(Err(_)) => {
-                return Err(error("publication monitor closed"));
-            }
-            Watched::Check => self.revoke().await?,
+            Some(Err(MonitorRecvError::Lagged(_))) => self.resync().await?,
+            Some(Err(_)) => return Err(error("publication monitor closed")),
+            None => self.revoke().await?,
         }
         Ok(())
     }
@@ -119,7 +88,7 @@ impl<'a> Subscribers<'a> {
     async fn resync(&mut self) -> Result<(), StartupError> {
         profiling::event(Event::ReaderSubscriptionLag);
         let (monitor, peers) = (self.socket.monitor_with_subscriptions().await).map_err(failure)?;
-        self.monitors.reader = monitor;
+        self.monitor = monitor;
         let peers = (peers.into_iter()).map(|PeerSubscriptions { peer, prefixes }| {
             (peer.connection_id, node(&peer), prefixes)
         });

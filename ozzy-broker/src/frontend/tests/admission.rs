@@ -2,10 +2,7 @@
 
 use super::*;
 use omq_tokio::Message;
-use ozzy_runtime::{
-    frontend::{ReceiveBuffers, ReceiveStorage},
-    profiling::Event,
-};
+use ozzy_runtime::profiling::Event;
 use std::collections::BTreeSet;
 
 /// A SUB of `prefix` claiming `node`, or no identity, connected to `endpoint`.
@@ -86,42 +83,34 @@ async fn publication_sockets_serve_only_granted_readers_and_configured_followers
         grants.set(topic, BTreeSet::from([reader]));
         let plan = plan();
         let (sockets, published) = oneshot::channel();
-        let frontend = start_on(
+        let (to_followers, replicated) = oneshot::channel();
+        let frontend = start_both(
             FrontendPlan {
                 broker: &plan,
                 local: local(),
                 endpoints: &endpoints,
                 limits: limits(),
+                broker_limits: limits(),
                 admission: &admission,
                 security: None,
             },
             omq.clone(),
             move |context| async move {
-                let follower_pub = context.follower_pub.clone().unwrap();
-                sockets
-                    .send((context.reader_pub.clone(), follower_pub))
-                    .unwrap();
+                sockets.send(context.reader_pub.clone()).unwrap();
                 let (service, _receivers) = super::sessions::serving_service(true);
-                let buffers = ReceiveBuffers::new(
-                    ozzy_proto::data::DataLimits::default().envelope,
-                    ReceiveStorage::Inproc {
-                        payload_backing_bytes: 4096,
-                    },
-                )
-                .unwrap();
-                context
-                    .serve(
-                        service,
-                        crate::RemoteBrokers::default(),
-                        buffers,
-                        Duration::from_millis(10),
-                    )
-                    .await
+                context.serve(service, buffers()).await
+            },
+            move |context| async move {
+                to_followers.send(context.follower_pub.clone()).unwrap();
+                let (service, _receiver) = super::stopping::service();
+                let (remote, retry) = (crate::RemoteBrokers::default(), Duration::from_millis(10));
+                context.serve(service, remote, buffers(), retry).await
             },
         )
         .await
         .unwrap();
-        let (reader_pub, follower_pub) = published.await.unwrap();
+        let reader_pub = published.await.unwrap();
+        let follower_pub = replicated.await.unwrap();
 
         let live = &endpoints.reader_pub;
         let admitted = subscriber(&omq, live, Some(reader), &topic).await;

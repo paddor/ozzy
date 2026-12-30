@@ -64,7 +64,7 @@ terms.
 - OMQ keeps frames queued for a stalled subscriber, and they hold the shard's
   publication budget. After one second of refusal, publications drop until
   the budget has room. Writes continue with the other follower over PEER.
-- Repair uses one data PEER connection per destination shard, up to 64 for each
+- Repair uses one connection per destination shard to the broker PEER, up to 64 for each
   broker. A full shard pauses only that source; control and healthy copies
   continue. The receiver finds the shard by the partition. The brokers may have
   different shards for it while a new configuration reaches one after the other.
@@ -82,7 +82,7 @@ sequenceDiagram
     L--xF: PREPARE_PUB lost
     L->>F: REPLICA_OPEN with accepted tail (control PEER)
     F-->>L: REPLICA_STATE with prefix and epoch (control PEER)
-    L->>F: PREPARE_FLOW for the gap (data PEER)
+    L->>F: PREPARE_FLOW for the gap (repair connection)
     F-->>L: Receipt, then PREPARE_OK after O_DSYNC
 ```
 
@@ -721,7 +721,7 @@ The primary:
 Delayed release, age retention, and producer idle expiry follow the leader's
 wall clock. A broker whose clock disagrees with the others stops them.
 
-- Each dispatcher sends its wall time to each other broker once per second as
+- Each broker sends its wall time to each other broker once per second as
   [CLOCK_SAMPLE](PROTOCOL.md#clock-samples). It keeps each peer's latest offset,
   peer minus local at receipt.
 - A sample counts for 5 s of monotonic time. The median of zero (this clock) and

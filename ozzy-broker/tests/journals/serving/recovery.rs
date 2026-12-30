@@ -80,7 +80,7 @@ async fn replace() {
     .await
     .unwrap();
     assert_eq!(recovered.application_threads(), checked.plan.shards.len());
-    assert_eq!(recovered.dispatcher_threads(), 1);
+    assert_eq!(recovered.dispatcher_threads(), 2);
     assert_eq!(recovered.io_threads(), 1);
     brokers.push(recovered);
     brokers.push(

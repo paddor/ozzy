@@ -11,7 +11,7 @@ use ozzy_replication::{Commit, Configuration, Digest, Prefix, wire};
 use ozzy_runtime::{dispatch::Class, frontend, replica_transport::QueueLimits};
 use std::num::NonZeroU64;
 
-const PUBLISHER: NodeId = NodeId::from_bytes([1; 16]);
+pub(in crate::frontend) const PUBLISHER: NodeId = NodeId::from_bytes([1; 16]);
 
 /// A shard that is done first closes its queues. What another broker still
 /// publishes is no failure of this one then.
@@ -29,7 +29,7 @@ async fn an_orderly_stop_is_no_failure_when_a_shard_is_done_first() {
 
 /// A service that knows one other broker, and the queue of a shard that takes
 /// what it publishes.
-fn service() -> (frontend::Service, frontend::DataReceiver) {
+pub(in crate::frontend) fn service() -> (frontend::Service, frontend::DataReceiver) {
     let limits = frontend::DataLaneLimits {
         slots: 64,
         maximum_retained_bytes: 4096,
@@ -63,8 +63,13 @@ fn service() -> (frontend::Service, frontend::DataReceiver) {
     (service, queue)
 }
 
-fn publication() -> Message {
-    let group = target(0).group;
+/// The partition the service has.
+pub(in crate::frontend) fn group() -> ozzy_proto::GroupId {
+    target(0).group
+}
+
+pub(in crate::frontend) fn publication() -> Message {
+    let group = group();
     let members = [1, 8, 9].map(|id| NodeId::from_bytes([id; 16]));
     let configuration = Configuration::new(group, 1, Digest::from_bytes([6; 32]), members).unwrap();
     // The dispatcher reads only the group; the partition checks the rest.
@@ -115,11 +120,11 @@ async fn link(socket: Socket) {
 
 async fn stop_with_publications() {
     let omq = Context::new();
-    let endpoints = endpoints(false);
+    let endpoints = endpoints(true);
     let endpoint = format!("inproc://{}-published", ozzy_proto::RequestId::new());
     let mut remote = crate::RemoteBrokers::default();
     let unused = format!("inproc://{}-unused", ozzy_proto::RequestId::new());
-    remote.control.insert(PUBLISHER, unused.parse().unwrap());
+    remote.peers.insert(PUBLISHER, unused.parse().unwrap());
     let publications = &mut remote.followers.publications;
     publications.insert(PUBLISHER, endpoint.parse().unwrap());
     let options = omq_tokio::Options::default().linger(Duration::ZERO);
@@ -129,19 +134,15 @@ async fn stop_with_publications() {
     let (arrived, first) = oneshot::channel();
     let (sent, waiting) = oneshot::channel();
     let plan = plan();
-    let started = start_on(
+    let started = start_both(
         frontend_plan(&plan, &endpoints),
         omq.clone(),
-        move |context| async move {
+        serve,
+        move |frontend| async move {
             let (service, mut queue) = service();
-            let storage = frontend::ReceiveStorage::Inproc {
-                payload_backing_bytes: 4096,
-            };
-            let limits = DataLimits::default().envelope;
-            let buffers = frontend::ReceiveBuffers::new(limits, storage).unwrap();
-            let stop = context.shutdown.clone();
+            let stop = frontend.context.shutdown.clone();
             let retry = Duration::from_millis(10);
-            let mut serving = Box::pin(context.serve(service, remote, buffers, retry));
+            let mut serving = Box::pin(frontend.serve(service, remote, buffers(), retry));
             tokio::select! {
                 ready = std::future::poll_fn(|cx| queue.poll_ready(cx)) => ready.unwrap(),
                 ended = &mut serving => panic!("the dispatcher stopped early: {ended:?}"),
@@ -156,7 +157,9 @@ async fn stop_with_publications() {
     let frontend = started.await.unwrap();
     let identity = Bytes::copy_from_slice(PUBLISHER.as_bytes());
     let peer = omq.socket(SocketType::Peer, options.identity(identity));
-    peer.connect(&endpoints.peer).await.unwrap();
+    peer.connect(endpoints.broker_peer.as_ref().unwrap())
+        .await
+        .unwrap();
     let connected = peer.wait_connected(1, Duration::from_secs(5)).await;
     connected.unwrap();
     let publish = async {

@@ -4,7 +4,7 @@ use super::*;
 use crate::dispatch::{Budget, Budgets, SendFailure};
 use crate::frontend::Service;
 use crate::frontend::service::tests::{begin, remote, reply, setup};
-use crate::frontend::{Placement, PublicationSocket, WatchLimits, WatchRegistry};
+use crate::frontend::{Placement, WatchLimits, WatchRegistry, publication::Audience};
 use bytes::Bytes;
 use ozzy_proto::{NodeId, Opcode, directory, handshake};
 
@@ -503,7 +503,7 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
         service.poll_command().unwrap();
     }
     assert!(
-        service.take_publication(|_| true).is_none(),
+        service.take_publication().is_none(),
         "another shard's partition"
     );
 
@@ -514,8 +514,8 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
         service.poll_command().unwrap();
     }
     assert!(right.requests.is_empty(), "nothing waits for an answer");
-    let (_, transmitted) = service
-        .take_publication(|_| true)
+    let transmitted = service
+        .take_publication()
         .expect("current source publication");
     let alias = transmitted.part_bytes(3).unwrap();
     drop(transmitted);
@@ -555,7 +555,7 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    assert!(service.take_publication(|_| true).is_none(), "stale source");
+    assert!(service.take_publication().is_none(), "stale source");
 
     route.view = 4;
     route.leader = Some(local);
@@ -573,7 +573,7 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     route.leader = None;
     service.publish_route(&route).unwrap();
     assert!(
-        service.take_publication(|_| true).is_none(),
+        service.take_publication().is_none(),
         "queued old source is fenced before PUB"
     );
 }
@@ -647,7 +647,7 @@ fn follower_publication(
 /// too. Writes wait for a publication for followers.
 #[tokio::test]
 async fn only_control_replies_overtake_a_publication_and_only_one_for_readers() {
-    for socket in [PublicationSocket::Reader, PublicationSocket::Follower] {
+    for audience in [Audience::Readers, Audience::Followers] {
         let context = omq_tokio::Context::new();
         let (mut service, _lanes, placements) = setup();
         let (local, placement) = (service.local(), placements[0]);
@@ -668,11 +668,9 @@ async fn only_control_replies_overtake_a_publication_and_only_one_for_readers() 
             .unwrap();
         service.poll_command().unwrap();
         while service.flush(|_| Ok(())).unwrap() {}
-        let (message, overtaking) = match socket {
-            PublicationSocket::Reader => (publication(&route, local), Some(Opcode::Appended)),
-            PublicationSocket::Follower => {
-                (follower_publication(&service, placement, &route), None)
-            }
+        let (message, overtaking) = match audience {
+            Audience::Readers => (publication(&route, local), Some(Opcode::Appended)),
+            Audience::Followers => (follower_publication(&service, placement, &route), None),
         };
         port.try_publish(message, 2048, std::time::Duration::ZERO)
             .unwrap();
@@ -690,45 +688,34 @@ async fn only_control_replies_overtake_a_publication_and_only_one_for_readers() 
         let never = |_| -> Pin<Box<dyn Future<Output = ()>>> { Box::pin(std::future::pending()) };
         service.progress_with(send, never).await.unwrap();
         let first: Vec<_> = overtaking.iter().map(|&opcode| opcode as u8).collect();
-        assert_eq!(opcodes.take(), first, "{socket:?}");
-        assert_eq!(service.take_publication(|_| true).unwrap().0, socket);
+        assert_eq!(opcodes.take(), first, "{audience:?}");
+        assert!(service.take_publication().is_some(), "{audience:?}");
         service.progress_with(send, never).await.unwrap();
-        assert_eq!(opcodes.take(), [Opcode::Records as u8], "{socket:?}");
+        assert_eq!(opcodes.take(), [Opcode::Records as u8], "{audience:?}");
     }
 }
 
+/// The dispatcher for the other brokers watches no partitions.
 #[test]
-fn follower_and_reader_publications_have_independent_fair_queues() {
+fn publications_for_followers_leave_in_order_and_only_from_their_shard() {
     let (mut service, _lanes, placements) = setup();
-    let local = service.local();
     let placement = placements[0];
-    let route = led_by(local, placement);
-    publication_watch(&mut service, route.clone());
-    let follower = follower_publication(&service, placement, &route);
-    let reader = publication(&route, local);
+    let mut route = led_by(service.local(), placement);
+    let first = follower_publication(&service, placement, &route);
+    route.view += 1;
+    let second = follower_publication(&service, placement, &route);
     assert_eq!(
-        service.publish(17, reader.clone()),
+        service.publish(17, first.clone()),
         Err(crate::frontend::PublicationError::Destination)
     );
-    service.publish(0, follower.clone()).unwrap();
-    service.publish(0, follower).unwrap();
-    service.publish(0, reader).unwrap();
-    // A socket that is not ready keeps its queue while the other goes on.
-    let (socket, message) = service
-        .take_publication(|socket| socket == PublicationSocket::Reader)
-        .unwrap();
-    assert_eq!(socket, PublicationSocket::Reader);
-    assert_eq!(message.part_slice(0).unwrap().len(), 32);
-    assert!(service.take_publication(|_| false).is_none());
-    let (socket, message) = service.take_publication(|_| true).unwrap();
-    assert_eq!(socket, PublicationSocket::Follower);
-    assert_eq!(
-        message.part_slice(0),
-        Some(placement.group.as_bytes().as_slice())
-    );
-    let (socket, _) = service.take_publication(|_| true).unwrap();
-    assert_eq!(socket, PublicationSocket::Follower);
-    assert!(service.take_publication(|_| true).is_none());
+    for message in [&first, &second] {
+        service.publish(0, message.clone()).unwrap();
+    }
+    for message in [first, second] {
+        let taken = service.take_publication().unwrap();
+        assert_eq!(taken.part_slice(2), message.part_slice(2));
+    }
+    assert!(service.take_publication().is_none());
 }
 
 fn publication_capacity() -> Budgets {

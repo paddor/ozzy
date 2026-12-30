@@ -4,6 +4,9 @@
 
 ### Breaking
 
+- With `mode = "three"` every broker needs one more endpoint, `broker_peer`. Only
+  the other brokers connect to it, and they no longer use `peer` and `data_peer`.
+  `ozzy_config::Endpoints` and `Topology` have new fields for it.
 - Brokers do not open data that 0.16.2 or an earlier version wrote. They refuse it
   with `unsupported disk format version 3` and change nothing.
 - The re-exported `Context` and `Endpoint` come from the omq-tokio 0.46
@@ -221,6 +224,10 @@
 
 ### Changed
 
+- Each of three brokers has a thread more, which serves the other brokers. One
+  thread did that and served all clients, and was the first to have no time left
+  when hundreds of clients were connected. `topology.broker_dispatcher` pins the
+  new one to a CPU.
 - Small compressed batches stay compressed when several share a message to a
   reader. The broker unpacked them before. Readers that catch up need 28% to
   45% less traffic with batches of a few records.

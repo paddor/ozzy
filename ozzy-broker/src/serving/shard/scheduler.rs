@@ -2,8 +2,8 @@ use super::bootstrap::Bootstrap;
 use super::leads::Leads;
 use super::partitions::Reach;
 use super::{
-    Binding, Context, DataInput, Duration, GroupId, Kind, LinkSessionId, NativeReceive,
-    PartitionStatus, Poll, Standing, StartupError, State, failure,
+    Binding, Bindings, Context, DataInput, Duration, GroupId, Kind, Lane, LinkSessionId,
+    NativeReceive, PartitionStatus, Poll, Standing, StartupError, State, failure,
 };
 use ozzy_proto::PartitionIncarnation;
 
@@ -11,11 +11,11 @@ impl State {
     pub(super) fn poll(
         &mut self,
         cx: &mut Context<'_>,
-        binding: &mut Binding,
+        bindings: &mut Bindings,
         now: Duration,
     ) -> Poll<Result<(), StartupError>> {
         ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::ShardTurn);
-        let result = self.turn(cx, binding, now);
+        let result = self.turn(cx, bindings, now);
         match result {
             Ok(()) => Poll::Pending,
             Err(error) => Poll::Ready(Err(error)),
@@ -25,7 +25,7 @@ impl State {
     fn turn(
         &mut self,
         cx: &mut Context<'_>,
-        binding: &mut Binding,
+        bindings: &mut Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
         let _turn = ozzy_runtime::replica_journal::ShardTurn::start();
@@ -33,9 +33,9 @@ impl State {
         // this turn. Input then marks its partition without a wakeup.
         let _deferred = self.actors.defer_wakes();
         self.sync_clock();
-        self.sync_sessions(cx, binding, now)?;
-        self.receive_inputs(cx, binding, now)?;
-        self.outbound.poll(cx, &mut binding.port, now)?;
+        self.sync_sessions(cx, bindings, now)?;
+        self.receive_inputs(cx, bindings, now)?;
+        self.outbound.poll(cx, bindings, now)?;
         let _ = self
             .actors
             .poll_progress(cx, now, |cx, message| self.outbound.send(cx, message))
@@ -46,16 +46,16 @@ impl State {
             cx.waker().wake_by_ref();
         }
         // Send what the visits queued in this turn, not at the next wakeup.
-        self.outbound.poll(cx, &mut binding.port, now)?;
-        self.install_recovered(binding)?;
-        self.poll_logs(cx, binding, now)?;
-        self.poll_reach(cx, &mut binding.port)?;
+        self.outbound.poll(cx, bindings, now)?;
+        self.install_recovered(&bindings.clients)?;
+        self.poll_logs(cx, bindings, now)?;
+        self.poll_reach(cx, &mut bindings.clients.port)?;
         let settled = self.logs_settled();
         let partitions = (&mut self.actors, &self.partitions);
         self.upkeep.poll(cx, now, partitions, settled);
         self.poll_bootstrap(cx)?;
         if let Some(leads) = &mut self.leads {
-            leads.poll(cx, now, &self.actors, &mut binding.port)?;
+            leads.poll(cx, now, &self.actors, &mut bindings.clients.port)?;
         }
         Ok(())
     }
@@ -70,15 +70,18 @@ impl State {
         }
     }
 
-    /// Compare every partition's broker sessions with the frontend after a
-    /// link changed or a partition finished recovery, sixteen per turn.
+    /// Compare every partition's broker sessions with the links after one
+    /// changed or a partition finished recovery, sixteen per turn.
     fn sync_sessions(
         &mut self,
         cx: &mut Context<'_>,
-        binding: &Binding,
+        bindings: &Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
-        let links = binding.links.generation();
+        let Some(brokers) = &bindings.brokers else {
+            return Ok(());
+        };
+        let links = brokers.links.generation();
         if self.synced.links != Some(links) {
             self.synced.links = Some(links);
             self.synced.unsynced = self.partitions.len();
@@ -86,7 +89,7 @@ impl State {
         for _ in 0..self.synced.unsynced.min(16) {
             self.synced.unsynced -= 1;
             if let Some(partition) = self.partitions.get(self.synced.unsynced) {
-                self.sync_group(partition.group, binding, now)?;
+                self.sync_group(partition.group, brokers, now)?;
             }
         }
         if self.synced.unsynced != 0 {
@@ -98,7 +101,7 @@ impl State {
     pub(super) fn sync_group(
         &mut self,
         group: GroupId,
-        binding: &Binding,
+        brokers: &Binding,
         now: Duration,
     ) -> Result<(), StartupError> {
         if !matches!(
@@ -107,10 +110,10 @@ impl State {
         ) {
             return Ok(());
         }
-        for &peer in self.config.remote.control.keys() {
+        for &peer in self.config.remote.peers.keys() {
             let key = (group, peer);
             let old = self.synced.sessions.get(&key).copied();
-            let new = binding.links.get(peer).map(|link| link.binding.session);
+            let new = brokers.links.get(peer).map(|link| link.binding.session);
             if old == new {
                 continue;
             }
@@ -164,7 +167,7 @@ impl State {
         Ok(())
     }
 
-    fn install_recovered(&mut self, binding: &Binding) -> Result<(), StartupError> {
+    fn install_recovered(&mut self, clients: &Binding) -> Result<(), StartupError> {
         while let Some(group) = self.actors.take_recovered() {
             // Its broker sessions were not applied while it recovered.
             self.synced.links = None;
@@ -191,13 +194,13 @@ impl State {
                     let owners = (&*self.config, &self.memory);
                     let super::build::RecoveredServices {
                         bootstrap,
-                        clients,
+                        clients: services,
                         lane,
                     } = super::build::recovered_services(actor, plan, owners, topology)?;
-                    clients.install(
+                    services.install(
                         &mut self.actors,
                         &self.config,
-                        &binding.links,
+                        &clients.links,
                         self.grants.clone(),
                     )?;
                     (bootstrap, lane)
@@ -272,11 +275,11 @@ impl State {
     fn receive_inputs(
         &mut self,
         cx: &mut Context<'_>,
-        binding: &Binding,
+        bindings: &Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
-        for lane in [3, 2, 1, 0] {
-            self.receive_data(cx, binding, lane, now)?;
+        for lane in 0..self.lanes.0.len() {
+            self.receive_data(cx, bindings, lane, now)?;
         }
         Ok(())
     }
@@ -284,7 +287,7 @@ impl State {
     fn receive_data(
         &mut self,
         cx: &mut Context<'_>,
-        binding: &Binding,
+        bindings: &Bindings,
         lane: usize,
         now: Duration,
     ) -> Result<(), StartupError> {
@@ -294,16 +297,20 @@ impl State {
                 cx.waker().wake_by_ref();
                 return Ok(());
             }
-            let lanes = &mut self.lanes;
-            let (pending, queue) = (&mut lanes.pending[lane], &mut lanes.incoming[lane]);
+            let Lane { incoming, pending } = &mut self.lanes.0[lane];
             let input = if let Some(input) = pending.take() {
                 input
-            } else if let Some(input) = queue.try_recv().map_err(failure)? {
+            } else if let Some(input) = incoming.try_recv().map_err(failure)? {
                 input
             } else {
                 return Ok(());
             };
             bytes = bytes.saturating_add(input.message.max_message_size_len());
+            let binding = match input.binding.kind {
+                Kind::Client => Some(&bindings.clients),
+                Kind::Broker => bindings.brokers.as_ref(),
+            };
+            let binding = binding.ok_or_else(|| failure("input of an unknown dispatcher"))?;
             let current = binding.links.get(input.binding.peer).is_some_and(|link| {
                 link.binding == input.binding
                     && self.routes.route(&input.message, input.binding).ok() == Some(input.route)
@@ -313,7 +320,7 @@ impl State {
             }
             let result = self.dispatch(&input, binding, now)?;
             if result == NativeReceive::Busy {
-                self.lanes.pending[lane] = Some(input);
+                self.lanes.0[lane].pending = Some(input);
                 return Ok(());
             }
             if bytes >= 2 * 1024 * 1024 {

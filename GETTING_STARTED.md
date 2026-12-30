@@ -270,9 +270,9 @@ ozzy_three serve --broker broker-0 --identity "$ozzy_dir/shared.identity" \
   --local-identity "$ozzy_dir/broker-0.identity" --trusted-transport
 ```
 
-- Every broker needs its own `peer`, `data_peer`, `reader_pub`, and
-  `follower_pub` endpoint. For separate hosts, edit the endpoints and device
-  roots.
+- Every broker needs its own `peer`, `data_peer`, `reader_pub`, `broker_peer`, and
+  `follower_pub` endpoint. Only the other brokers use the last two. For separate
+  hosts, edit the endpoints and device roots.
 - All brokers share one `shared.identity`. Each keeps its own local identity
   and stores.
 - Writes confirm while two of the three brokers are up.
@@ -327,7 +327,7 @@ never go back to one.
 1. Stop the single broker.
 2. Write a three-broker configuration: keep the broker's entry and every
    topic unchanged, add two brokers, set `mode = "three"`, give every broker
-   a `follower_pub` endpoint, and name the old broker in
+   a `broker_peer` and a `follower_pub` endpoint, and name the old broker in
    `expanded_from`:
 
    ```toml

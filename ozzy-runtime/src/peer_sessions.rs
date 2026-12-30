@@ -40,7 +40,6 @@ pub struct Sessions {
     replacement: Option<StoreReplacement>,
     next_nonce: u64,
     parameters: Parameters,
-    receive_profiles: HashMap<NodeId, DataLimits>,
     required_remote_roles: u32,
     maximum: usize,
     ids: LinkIds,
@@ -106,7 +105,6 @@ impl Sessions {
             replacement: None,
             next_nonce: 1,
             parameters,
-            receive_profiles: HashMap::new(),
             required_remote_roles,
             maximum,
             ids,
@@ -131,31 +129,6 @@ impl Sessions {
         self.replacement = Some(lost);
     }
 
-    /// Fixed, independently authorized peer profiles. Overrides change receive
-    /// bounds only, preserving capability/role negotiation and session fencing.
-    pub(crate) fn with_receive_profiles(
-        mut self,
-        profiles: &[(NodeId, DataLimits)],
-    ) -> Result<Self> {
-        if profiles.len() > self.maximum {
-            return Err(Error::NotConnected);
-        }
-        for &(remote, receive) in profiles {
-            Parameters {
-                receive,
-                ..self.parameters
-            }
-            .validate()?;
-            if remote == self.local
-                || remote.as_bytes() == &[0; 16]
-                || self.receive_profiles.insert(remote, receive).is_some()
-            {
-                return Err(Error::NotConnected);
-            }
-        }
-        Ok(self)
-    }
-
     /// Begin or retry one HELLO. Repeated calls preserve its exact request and
     /// nonce until negotiation finishes. Beginning a new attempt fences the old
     /// live session immediately; the caller must also fence its grants/replies.
@@ -163,7 +136,7 @@ impl Sessions {
         if remote == self.local || remote.as_bytes() == &[0; 16] {
             return Err(Error::NotConnected);
         }
-        let parameters = self.profile(remote);
+        let parameters = self.parameters;
         self.capacity(remote)?;
         let replacement = self.replaces();
         let peer = self.peers.entry(remote).or_default();
@@ -208,19 +181,17 @@ impl Sessions {
     /// The live session, its negotiated parameters, and send limits. The
     /// remote limits do not constitute destination-backed admission credit.
     pub fn established(&self, remote: NodeId) -> Option<Established> {
-        Some(self.establish(remote, self.peers.get(&remote)?.live?))
+        Some(self.establish(self.peers.get(&remote)?.live?))
     }
 
-    fn establish(&self, remote: NodeId, live: Live) -> Established {
+    fn establish(&self, live: Live) -> Established {
         Established {
             session: live.id,
             remote: Parameters {
                 capabilities: live.remote.capabilities & self.parameters.capabilities,
                 ..live.remote
             },
-            send: self
-                .receive_limits(remote)
-                .intersection(live.remote.receive),
+            send: self.parameters.receive.intersection(live.remote.receive),
         }
     }
 
@@ -298,7 +269,7 @@ impl Sessions {
         let replaced = peer
             .live
             .filter(|live| old != Some(live.id))
-            .map(|live| self.establish(remote, live));
+            .map(|live| self.establish(live));
         Ok(Handled { reply, replaced })
     }
 
@@ -308,7 +279,7 @@ impl Sessions {
         remote: NodeId,
         packet: Packet<'_>,
     ) -> Result<(Handshake, Parameters)> {
-        let parameters = self.profile(remote);
+        let parameters = self.parameters;
         let h = handshake::decode(packet, parameters.receive.envelope)?;
         if packet.envelope.sender != remote
             || remote == self.local
@@ -318,20 +289,6 @@ impl Sessions {
             return Err(Error::NotConnected);
         }
         Ok((h, parameters.select(h.parameters)?))
-    }
-
-    pub(crate) fn receive_limits(&self, remote: NodeId) -> DataLimits {
-        self.receive_profiles
-            .get(&remote)
-            .copied()
-            .unwrap_or(self.parameters.receive)
-    }
-
-    fn profile(&self, remote: NodeId) -> Parameters {
-        Parameters {
-            receive: self.receive_limits(remote),
-            ..self.parameters
-        }
     }
 
     fn capacity(&self, remote: NodeId) -> Result<()> {

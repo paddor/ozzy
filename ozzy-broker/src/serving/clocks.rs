@@ -48,18 +48,15 @@ impl Clocks {
         }
     }
 
-    /// Sample this broker's clock against its peers. A single broker has no
-    /// peers and no guard.
+    /// Sample this broker's clock against its peers, on the returned timer. A
+    /// single broker has no peers and no guard.
     pub(super) fn install(
         &self,
         service: &mut Service,
         peers: impl ExactSizeIterator<Item = NodeId>,
-    ) -> Option<Timer> {
-        if peers.len() == 0 {
-            return None;
-        }
+    ) -> Timer {
         service.install_clock(ClockSampling::new(peers, self.trust.clone(), self.now()));
-        Some(self.timer.clone())
+        self.timer.clone()
     }
 
     fn now(&self) -> impl Fn() -> ClockNow + 'static + use<> {

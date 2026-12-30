@@ -91,7 +91,8 @@ impl Admin {
         Ok(Some(Self {
             hooks: Hooks {
                 lane,
-                links: Arc::default(),
+                clients: Arc::default(),
+                brokers: Arc::default(),
                 arrivals: Arrivals::default(),
             },
             public,
@@ -370,9 +371,15 @@ impl Admin {
     /// Links to the other brokers and the number of connected clients. Empty
     /// until the frontend has bound.
     fn connections(&self) -> Connections {
-        let Some((links, clock)) = self.hooks.links.get() else {
+        let brokers = self.hooks.brokers.get().map(|links| {
+            let others = self.broker.brokers.iter().map(|(_, id)| *id);
+            let others = others.filter(|id| *id != self.broker.id);
+            others.map(|id| (id, links.get(id).is_some())).collect()
+        });
+        let brokers = brokers.unwrap_or_default();
+        let Some((links, clock)) = self.hooks.clients.get() else {
             return Connections {
-                brokers: Vec::new(),
+                brokers,
                 clients: 0,
                 clock_paused: false,
                 clock_offsets: Vec::new(),
@@ -380,13 +387,7 @@ impl Admin {
         };
         let clock = clock.status();
         Connections {
-            brokers: self
-                .broker
-                .brokers
-                .iter()
-                .filter(|(_, id)| *id != self.broker.id)
-                .map(|(_, id)| (*id, links.get(*id).is_some()))
-                .collect(),
+            brokers,
             clients: u32::try_from(links.established(Kind::Client)).unwrap_or(u32::MAX),
             clock_paused: clock.paused,
             clock_offsets: clock
@@ -399,7 +400,7 @@ impl Admin {
 
     /// Empty until the frontend has bound.
     fn clients(&self) -> Vec<admin::ClientRow> {
-        let links = self.hooks.links.get();
+        let links = self.hooks.clients.get();
         let rows = links
             .map(|(links, _)| clients::rows(links, &self.hooks.arrivals, self.policy.as_ref()));
         rows.unwrap_or_default()
@@ -413,19 +414,25 @@ impl Admin {
 }
 
 /// What the serving owners give the admin owner: the shards' lane, and the
-/// frontend's link and connection observations once it binds.
+/// dispatchers' link and connection observations once they bind.
 #[derive(Clone, Debug)]
 pub(crate) struct Hooks {
     lane: Endpoint,
-    links: Arc<OnceLock<(Links, ClockTrust)>>,
+    clients: Arc<OnceLock<(Links, ClockTrust)>>,
+    brokers: Arc<OnceLock<Links>>,
     arrivals: Arrivals,
 }
 
 impl Hooks {
-    /// Hand over the frontend's links and the broker's clock status. Only the
+    /// Hand over the clients' links and the broker's clock status. Only the
     /// first call counts.
-    pub(crate) fn publish_links(&self, links: Links, clock: ClockTrust) {
-        let _ = self.links.set((links, clock));
+    pub(crate) fn observe_clients(&self, links: Links, clock: ClockTrust) {
+        let _ = self.clients.set((links, clock));
+    }
+
+    /// Hand over the links to the other brokers. Only the first call counts.
+    pub(crate) fn observe_brokers(&self, links: Links) {
+        let _ = self.brokers.set(links);
     }
 
     /// Where the frontend records its peers' connections.

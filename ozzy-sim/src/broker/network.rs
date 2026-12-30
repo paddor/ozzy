@@ -107,7 +107,8 @@ fn listen(deployment: &mut Deployment, transport: &str) {
         broker.endpoints.peer = endpoint();
         broker.endpoints.data_peer = endpoint();
         broker.endpoints.reader_pub = endpoint();
-        if broker.endpoints.follower_pub.is_some() {
+        if broker.endpoints.broker_peer.is_some() {
+            broker.endpoints.broker_peer = Some(endpoint());
             broker.endpoints.follower_pub = Some(endpoint());
         }
     }

@@ -1,9 +1,9 @@
-//! Publications waiting for the broker's PUB sockets.
+//! Publications waiting for the dispatcher's PUB socket.
 
-use super::Service;
+use super::{Kind, Service};
 use crate::transport::Frames;
 use omq_tokio::Message;
-use ozzy_proto::{GroupId, Packet, decode_packet, reader};
+use ozzy_proto::{Packet, decode_packet, reader};
 use std::collections::VecDeque;
 
 /// Publication refused by metadata validation.
@@ -20,91 +20,55 @@ pub enum PublicationError {
     Stale,
 }
 
-/// The broker PUB socket a publication leaves on.
+/// Whom a publication is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PublicationSocket {
-    /// Live canonical replication to followers.
-    Follower,
-    /// Live confirmed records to readers.
-    Reader,
+pub(super) enum Audience {
+    /// The brokers that follow: live canonical replication.
+    Followers,
+    /// The clients that read: live confirmed records.
+    Readers,
 }
 
-impl PublicationSocket {
-    const ALL: [Self; 2] = [Self::Follower, Self::Reader];
-
-    /// Reader topics are 32 bytes; follower topics are a 16-byte group.
-    fn of(message: &Message) -> Self {
-        if message
-            .part_slice(0)
-            .is_some_and(|prefix| prefix.len() == 32)
-        {
-            Self::Reader
-        } else {
-            Self::Follower
-        }
-    }
-}
-
-/// Publications with their source shard, in the order they came, for each
-/// broker PUB socket. Taken from the sockets in turn. The publication budget
-/// of each shard's port bounds how many wait here.
+/// Publications with their source shard, in the order they came. The
+/// publication budget of each shard's port bounds how many wait here.
 #[derive(Debug, Default)]
 pub(super) struct Publications {
-    queues: [VecDeque<(u32, Message)>; 2],
-    /// The queue taken from first next time.
-    next: usize,
+    queue: VecDeque<(u32, Message)>,
 }
 
 impl Publications {
-    /// Hold `message` of `shard` for its socket.
-    fn hold(&mut self, shard: u32, message: Message) {
-        self.queues[PublicationSocket::of(&message) as usize].push_back((shard, message));
-    }
-
-    /// Whether any waits for `socket`.
-    pub(super) fn waiting(&self, socket: PublicationSocket) -> bool {
-        !self.queues[socket as usize].is_empty()
-    }
-
-    /// Take the publication for the next socket `ready` accepts, with its
-    /// source shard.
-    fn take(
-        &mut self,
-        ready: impl Fn(PublicationSocket) -> bool,
-    ) -> Option<(u32, PublicationSocket, Message)> {
-        let queue = (0..2)
-            .map(|offset| (self.next + offset) % 2)
-            .find(|&queue| {
-                !self.queues[queue].is_empty() && ready(PublicationSocket::ALL[queue])
-            })?;
-        let (shard, message) = self.queues[queue].pop_front()?;
-        self.next = (queue + 1) % 2;
-        Some((shard, PublicationSocket::ALL[queue], message))
+    /// Whom the oldest one is for. A dispatcher has one PUB socket, so the
+    /// others are for the same audience.
+    pub(super) fn waiting(&self) -> Option<Audience> {
+        let (_, message) = self.queue.front()?;
+        // Reader topics are 32 bytes; follower topics are a 16-byte group.
+        let reader = message.part_slice(0).is_some_and(|topic| topic.len() == 32);
+        Some(if reader {
+            Audience::Readers
+        } else {
+            Audience::Followers
+        })
     }
 }
 
 impl Service {
-    /// Hold one shard's publication for its socket, unless its source is not
-    /// the shard's or no longer current.
+    /// Hold one shard's publication for the PUB socket, unless its source is
+    /// not the shard's or no longer current.
     pub(super) fn publish(&mut self, shard: u32, message: Message) -> Result<(), PublicationError> {
         self.check_publication(shard, &message)?;
-        self.publications.hold(shard, message);
+        self.publications.queue.push_back((shard, message));
         Ok(())
     }
 
-    /// Take the oldest publication that is still valid for a socket `ready`
-    /// accepts, alternating between sockets. Those of a socket that is not
-    /// ready stay, and their charges hold back the source shards. Retained-byte
-    /// ownership follows every transmitted alias until physical release; PEER
-    /// repairs any loss.
-    pub fn take_publication(
-        &mut self,
-        ready: impl Fn(PublicationSocket) -> bool,
-    ) -> Option<(PublicationSocket, Message)> {
+    /// Take the oldest publication that is still valid. The charges of those
+    /// that wait hold back their source shards. Retained-byte ownership
+    /// follows every transmitted alias until physical release; PEER repairs
+    /// any loss.
+    pub fn take_publication(&mut self) -> Option<Message> {
         loop {
-            let (shard, socket, message) = self.publications.take(&ready)?;
+            let (shard, message) = self.publications.queue.pop_front()?;
             if self.check_publication(shard, &message).is_ok() {
-                return Some((socket, message));
+                return Some(message);
             }
         }
     }
@@ -126,6 +90,8 @@ impl Service {
         }
     }
 
+    /// The PREPARE names a partition of its shard. Its followers check the
+    /// view.
     fn check_prepare(
         &self,
         shard: u32,
@@ -138,17 +104,8 @@ impl Service {
             return Err(PublicationError::Source);
         }
         let routes = &self.dispatcher.routes;
-        if let Some(placement) = routes.partitions.get(&scope.group_id) {
-            if placement.shard != shard {
-                return Err(PublicationError::Destination);
-            }
-            return self.check_leader(scope.group_id, scope.configuration_epoch, scope.view);
-        }
-        // No client watches a runtime log, so the dispatcher holds no leader
-        // observation of it. Its followers check the view of every PREPARE.
-        let runtime = routes.runtime.as_ref();
-        match runtime.and_then(|runtime| runtime.get(scope.group_id)) {
-            Some(route) if route.placement.shard == shard => Ok(()),
+        match routes.placement(scope.group_id, Kind::Broker) {
+            Ok(placement) if placement.shard == shard => Ok(()),
             _ => Err(PublicationError::Destination),
         }
     }
@@ -178,24 +135,15 @@ impl Service {
         {
             return Err(PublicationError::Destination);
         }
-        self.check_leader(authority.group_id, authority.config_epoch, authority.view)
-    }
-
-    /// The actor observation must still name this broker as the source leader.
-    fn check_leader(
-        &self,
-        group: GroupId,
-        config_epoch: u64,
-        view: u64,
-    ) -> Result<(), PublicationError> {
+        // The actor observation must still name this broker as the leader.
         if self
             .directory
             .watches
             .as_ref()
-            .and_then(|watches| watches.route(group))
+            .and_then(|watches| watches.route(authority.group_id))
             .is_none_or(|route| {
-                route.config_epoch != config_epoch
-                    || route.view != view
+                route.config_epoch != authority.config_epoch
+                    || route.view != authority.view
                     || route.leader != Some(self.local())
             })
         {

@@ -13,7 +13,8 @@ fn limits() -> EnvelopeLimits {
 
 /// Send for a partition that nothing wakes.
 fn send(outbound: &mut Outbound, message: Message) -> Result<(), TrySendError> {
-    outbound.send(&Context::from_waker(Waker::noop()), message)
+    let to = To::of(&message, limits()).unwrap();
+    outbound.send(&Context::from_waker(Waker::noop()), to, message)
 }
 
 /// Whether no reply waits or is on its way.
@@ -47,7 +48,7 @@ fn frame_id(opcode: Opcode, bytes: usize, id: u8) -> Message {
 #[test]
 fn configured_large_replica_and_reader_frames_use_data_capacity() {
     for opcode in [Opcode::PrepareFlow, Opcode::Ops, Opcode::Records] {
-        let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
+        let mut outbound = Outbound::new(1, 2 * 1024 * 1024);
         let message = frame(opcode, 1024 * 1024 + 4096);
         assert!(send(&mut outbound, message).is_ok(), "{opcode:?}");
         assert!(outbound.control.is_empty());
@@ -194,7 +195,7 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
         port.try_publish(publication(), 64 * 1024, Duration::ZERO)
             .unwrap();
     }
-    let mut outbound = Outbound::new(1, 62 * 1024, limits());
+    let mut outbound = Outbound::new(1, 62 * 1024);
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
 
@@ -283,7 +284,7 @@ fn one_destination_receives_replies_in_send_order_across_a_refusal() {
     let (mut service, mut port, _shard) = dispatcher(1);
     let binding = bind(&mut service);
     // Production sizing: 32 clients and the two other brokers.
-    let mut outbound = Outbound::new(34, 128 * 1024, limits());
+    let mut outbound = Outbound::new(34, 128 * 1024);
     let mut sent = Vec::new();
     let flush = |service: &mut ozzy_runtime::frontend::Service, sent: &mut Vec<u8>| {
         while service
@@ -339,7 +340,7 @@ fn clients_that_take_nothing_hold_up_only_their_own_replies() {
         .map(|&peer| bind_peer(&mut service, peer))
         .collect();
     let (&well, stopped) = bindings.split_last().unwrap();
-    let mut outbound = Outbound::new(peers.len(), 128 * 1024, limits());
+    let mut outbound = Outbound::new(peers.len(), 128 * 1024);
     let mut cx = Context::from_waker(Waker::noop());
     let mut sent = Vec::new();
     let mut turn = |outbound: &mut Outbound, now| {
@@ -379,7 +380,7 @@ fn clients_that_take_nothing_hold_up_only_their_own_replies() {
 fn a_client_that_takes_replies_again_gets_all_of_them_in_order() {
     let (mut service, mut port, _shard) = dispatcher(3);
     let binding = bind(&mut service);
-    let mut outbound = Outbound::new(34, 128 * 1024, limits());
+    let mut outbound = Outbound::new(34, 128 * 1024);
     let mut cx = Context::from_waker(Waker::noop());
     let mut sent = Vec::new();
     for id in 1..=8 {
@@ -405,7 +406,7 @@ fn a_client_that_takes_replies_again_gets_all_of_them_in_order() {
 fn a_full_port_refuses_one_reply_a_turn_and_takes_the_rest_once_it_has_room() {
     // The port takes 16 control replies.
     let (mut service, mut port, _shard) = dispatcher(64);
-    let mut outbound = Outbound::new(34, 128 * 1024, limits());
+    let mut outbound = Outbound::new(34, 128 * 1024);
     for peer in 0..5 {
         for id in 1..=8 {
             let route = Bytes::copy_from_slice(&[10 + peer; 16]);
@@ -444,7 +445,7 @@ impl std::task::Wake for Count {
 #[test]
 fn a_result_collected_by_the_poll_that_reads_it_does_not_wake_the_shard() {
     let (mut service, mut port, _shard) = dispatcher(8);
-    let mut outbound = Outbound::new(1, 128 * 1024, limits());
+    let mut outbound = Outbound::new(1, 128 * 1024);
     let count = std::sync::Arc::new(Count::default());
     let shard = std::task::Waker::from(count.clone());
     let mut cx = Context::from_waker(&shard);
@@ -558,7 +559,7 @@ fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
         .port(&omq_tokio::Context::new(), 0, budgets)
         .unwrap();
     // Production sizing: 32 clients and the two other brokers.
-    let mut outbound = Outbound::new(34, 128 * 1024, limits());
+    let mut outbound = Outbound::new(34, 128 * 1024);
     for _ in 0..8 {
         send(&mut outbound, frame(Opcode::Commit, 0)).unwrap();
     }
@@ -582,9 +583,9 @@ fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
     assert!(send(&mut outbound, frame(Opcode::Commit, 0)).is_ok());
 }
 
-/// Publications for readers that wait for the port.
+/// Publications that wait for the port.
 fn waiting(outbound: &Outbound) -> usize {
-    outbound.publications.queues[Audience::Readers as usize].len()
+    outbound.publications.queue.len()
 }
 
 /// A publication for the readers of `partition`.
@@ -599,13 +600,13 @@ fn records(partition: u8) -> Message {
 
 #[test]
 fn publications_of_many_partitions_wait_together_without_using_reply_capacity() {
-    let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
+    let mut outbound = Outbound::new(1, 2 * 1024 * 1024);
     for partition in 0..32 {
         send(&mut outbound, records(partition)).unwrap();
     }
     let partition = std::sync::Arc::new(Count::default());
     let waker = Waker::from(partition.clone());
-    let refused = outbound.send(&Context::from_waker(&waker), records(32));
+    let refused = outbound.send(&Context::from_waker(&waker), To::Readers, records(32));
     let Err(TrySendError::Full(last)) = refused else {
         panic!("a partition keeps the publication that finds no place");
     };
@@ -628,13 +629,29 @@ fn publications_of_many_partitions_wait_together_without_using_reply_capacity() 
     send(&mut outbound, last).unwrap();
 }
 
+/// A slow broker holds up nothing for clients, nor the other way round.
 #[test]
-fn follower_publication_pressure_preserves_reader_publication_capacity() {
-    let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
-    while send(&mut outbound, frame(Opcode::PreparePub, 32)).is_ok() {}
-    send(&mut outbound, records(1)).unwrap();
-    assert_eq!(waiting(&outbound), 1);
-    assert!(settled(&outbound));
+fn each_dispatcher_gets_only_what_is_for_its_peers() {
+    let side = || Outbound::new(1, 2 * 1024 * 1024);
+    let mut outbounds = Outbounds {
+        envelope: limits(),
+        clients: side(),
+        others: vec![NodeId::from_bytes([4; 16])],
+        brokers: side(),
+    };
+    let cx = Context::from_waker(Waker::noop());
+    while outbounds.send(&cx, frame(Opcode::PreparePub, 32)).is_ok() {}
+    while outbounds.send(&cx, frame(Opcode::PrepareOk, 0)).is_ok() {}
+    assert_eq!(waiting(&outbounds.clients), 0);
+    assert!(settled(&outbounds.clients));
+    let client = NodeId::from_bytes([5; 16]);
+    let mut reply = frame(Opcode::Appended, 0);
+    reply.pop_front_payload();
+    let reply = Message::with_prefix(Bytes::copy_from_slice(client.as_bytes()), reply);
+    outbounds.send(&cx, records(1)).unwrap();
+    outbounds.send(&cx, reply).unwrap();
+    assert_eq!(waiting(&outbounds.clients), 1);
+    assert_eq!(outbounds.clients.control.count(client), 1);
 }
 
 /// A reader that gets a record over both paths takes the first one, and the
@@ -647,7 +664,7 @@ fn publications_go_before_replayed_records() {
         bytes: 64 * 1024,
     };
     let (mut service, mut port, _shard) = dispatcher_with(1, Some(budget));
-    let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
+    let mut outbound = Outbound::new(1, 2 * 1024 * 1024);
     send(&mut outbound, frame(Opcode::Records, 8)).unwrap();
     send(&mut outbound, records(1)).unwrap();
     let mut cx = Context::from_waker(Waker::noop());
@@ -663,7 +680,7 @@ fn publications_go_before_replayed_records() {
 
 #[test]
 fn large_control_frames_cannot_consume_data_capacity() {
-    let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
+    let mut outbound = Outbound::new(1, 2 * 1024 * 1024);
     assert!(matches!(
         send(&mut outbound, frame(Opcode::Commit, 1024 * 1024 + 4096)),
         Err(TrySendError::Full(_))

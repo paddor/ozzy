@@ -4,7 +4,7 @@ use crate::frontend::{
     test_support,
 };
 use omq_tokio::TrySendError;
-use ozzy_proto::{Envelope, Opcode, RequestId};
+use ozzy_proto::{Envelope, Opcode, RequestId, data::DataLimits};
 use std::num::NonZeroU64;
 use std::task::Poll;
 
@@ -176,83 +176,6 @@ fn profile(roles: u32) -> handshake::Parameters {
 }
 
 #[test]
-fn configured_broker_bulk_replies_preserve_native_client_limits() {
-    let (mut dispatcher, _lanes, _, original) = fixture();
-    dispatcher.disconnect(original.peer);
-    let mut native = profile(handshake::OWNER | 8);
-    native.receive.envelope.max_payload_bytes = 1024;
-    native.receive.max_record_bytes = 1024;
-    let mut bulk = native.receive;
-    bulk.envelope.max_payload_bytes = 4096;
-    let access = [
-        Access {
-            peer: original.peer,
-            kind: Kind::Client,
-        },
-        Access {
-            peer: NodeId::from_bytes([8; 16]),
-            kind: Kind::Broker,
-        },
-    ];
-    let mut service =
-        Service::new_with_broker_limits(dispatcher, native, bulk, &access, ids(99)).unwrap();
-    let (client, _) = begin(
-        &mut service,
-        &mut remote(1, handshake::PRODUCER),
-        original.peer,
-    );
-    let (broker, _) = begin(
-        &mut service,
-        &mut remote(8, handshake::OWNER | 8),
-        access[1].peer,
-    );
-    for (binding, opcode, expected) in [
-        (client, Opcode::Records, Err(ReplyError::Size)),
-        (broker, Opcode::Ops, Ok(())),
-    ] {
-        let envelope = Envelope {
-            opcode,
-            response: false,
-            request_id: None,
-            sender: service.local(),
-            session: Some(binding.session),
-        };
-        let header = envelope.encode_header(0, 2048, bulk.envelope).unwrap();
-        let message = Message::multipart([
-            Bytes::copy_from_slice(binding.peer.as_bytes()),
-            Bytes::copy_from_slice(&header),
-            Bytes::new(),
-            Bytes::from(vec![7; 2048]),
-        ]);
-        assert_eq!(
-            service
-                .try_reply(Class::Data, message)
-                .map_err(|(error, _)| error),
-            expected
-        );
-        assert_eq!(service.links().get(binding.peer).unwrap().binding, binding);
-    }
-    assert_eq!(
-        service.links().get(client.peer).unwrap().send.envelope,
-        native.receive.envelope
-    );
-    assert_eq!(
-        service.links().get(broker.peer).unwrap().send.envelope,
-        bulk.envelope
-    );
-    let mut forged = remote(1, handshake::OWNER | 8);
-    let hello = Message::with_prefix(
-        Bytes::copy_from_slice(original.peer.as_bytes()),
-        Message::multipart(forged.start(service.local()).unwrap()),
-    );
-    assert!(
-        service.receive(hello, 4096).is_err(),
-        "role claim widened a client profile"
-    );
-    assert_eq!(service.links().get(client.peer).unwrap().binding, client);
-}
-
-#[test]
 fn links_outliving_the_service_see_every_link_gone() {
     let (mut service, _, _) = setup();
     let peer = NodeId::from_bytes([1; 16]);
@@ -278,7 +201,7 @@ fn trusted_clients_keep_membership_capacity_and_disconnect_fences_separate() {
         ids(99),
     )
     .unwrap()
-    .with_clients(1, None)
+    .with_clients(1, None, [])
     .unwrap();
     let local = service.dispatcher.local;
     let packet = |id: u8, remote: &mut LinkSessions| {

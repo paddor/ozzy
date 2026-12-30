@@ -19,12 +19,13 @@ use leave::Leave;
 use partitions::Partitions;
 
 use super::{
-    Binding, Registration, Standing,
+    Attachment, Binding, Bindings, Registration, Standing,
     config::{COORDINATOR_PLANS, Config, WRITER_WINDOW, WRITERS},
     failure,
-    outbound::Outbound,
+    outbound::Outbounds,
 };
 use crate::{JournalConfig, JournalPlan, ShardContext, ShardMemory, StartupError};
+use futures::future::OptionFuture;
 use ozzy_proto::{
     GroupId, LinkSessionId, NodeId,
     admin::{self, RefusalKind, Reply, Request},
@@ -32,7 +33,7 @@ use ozzy_proto::{
 };
 use ozzy_runtime::{
     dispatch::Class,
-    frontend::{self, DataInput, DataLaneLimits, DataReceiver, DataSender, Kind},
+    frontend::{self, DataInput, DataLaneLimits, DataReceiver, Kind},
     replica_actor::{
         GroupCoordinator, GroupCoordinatorConfig, HandoverError, NativeArenas, NativeIntake,
         NativeIntakeConfig, NativeReceive, PartitionActors, PartitionStatus, TopicTopology,
@@ -51,20 +52,36 @@ use tokio::sync::{mpsc, oneshot};
 /// number. The shard hands them over at registration.
 type Handles = Vec<(String, u32, ozzy_runtime::log::Log)>;
 
-/// The shard's inbound lanes: data, replica, control, replica control.
-struct Lanes {
-    incoming: [DataReceiver; 4],
-    /// One input per lane that its actor could not take yet.
-    pending: [Option<DataInput>; 4],
+/// An inbound lane, with an input that its actor could not take yet.
+struct Lane {
+    incoming: DataReceiver,
+    pending: Option<DataInput>,
 }
 
+/// The shard's inbound lanes, in the order a turn takes from them.
+struct Lanes(Vec<Lane>);
+
 impl Lanes {
+    /// Control goes before bulk data, and the other brokers before clients.
+    fn new(clients: [DataReceiver; 2], brokers: Option<[DataReceiver; 2]>) -> Self {
+        let [mut control, mut data] = [Vec::new(), Vec::new()];
+        for [first, second] in brokers.into_iter().chain([clients]) {
+            control.push(first);
+            data.push(second);
+        }
+        let lanes = control.into_iter().chain(data).map(|incoming| Lane {
+            incoming,
+            pending: None,
+        });
+        Self(lanes.collect())
+    }
+
     /// Whether a turn can take an input. A lane whose last input its actor
     /// could not take yet waits for that one first.
     fn poll_ready(&mut self, cx: &Context<'_>) -> Poll<Result<(), StartupError>> {
-        for lane in [3, 2, 1, 0] {
-            if self.pending[lane].is_none()
-                && let Poll::Ready(ready) = self.incoming[lane].poll_ready(cx)
+        for lane in &mut self.0 {
+            if lane.pending.is_none()
+                && let Poll::Ready(ready) = lane.incoming.poll_ready(cx)
             {
                 return Poll::Ready(ready.map_err(failure));
             }
@@ -75,16 +92,18 @@ impl Lanes {
     /// Whether a partition refused an input that waits here. The later inputs
     /// of its lane wait behind it.
     fn refused(&self) -> bool {
-        self.pending.iter().any(Option::is_some)
+        self.0.iter().any(|lane| lane.pending.is_some())
     }
 }
 
-/// How far the partitions follow the frontend's links and the clock guard.
+/// How far the partitions follow the links to the other brokers and the clock
+/// guard.
 #[derive(Default)]
 struct Synced {
     /// The broker session each partition last applied, by peer.
     sessions: BTreeMap<(GroupId, NodeId), LinkSessionId>,
-    /// Frontend link generation that every partition's sessions reflect.
+    /// Generation of the links to the other brokers that every partition's
+    /// sessions reflect.
     links: Option<u64>,
     /// Partitions not yet compared with `links`.
     unsynced: usize,
@@ -101,7 +120,7 @@ struct State {
     routes: frontend::RoutingTable,
     /// Installed with the services, once the frontend binding exists.
     leads: Option<Leads>,
-    outbound: Outbound,
+    outbound: Outbounds,
     config: Arc<Config>,
     /// Partition status queries from the admin owner, when one runs.
     admin: Option<crate::admin::ShardLane>,
@@ -128,34 +147,39 @@ pub(super) async fn run(
         () = shard.shutdown.closed() => return Ok(()),
         _ = preflight.wait() => {},
     }
-    let (senders, incoming) = open_lanes(shard.plan.id, &config)?;
-    let (mut state, logs) = Box::pin(build(&shard, &journals, config, incoming)).await?;
+    let (clients, attached) = attach(shard.plan.id, &config, Kind::Client)?;
+    let others = (config.replicated()).then(|| attach(shard.plan.id, &config, Kind::Broker));
+    let (brokers, others) = others.transpose()?.unzip();
+    let (others, to_others) = others.map(|side| (side.lanes, side.binding)).unzip();
+    let lanes = Lanes::new(attached.lanes, others);
+    let (mut state, logs) = Box::pin(build(&shard, &journals, config, lanes)).await?;
     let routes = state.route_states()?;
     let (standing, observed) = tokio::sync::watch::channel(Standing::Starting);
     let result = async {
-        let (handoff, binding) = oneshot::channel();
         let registration = Registration {
             id: shard.plan.id,
             standing: observed,
-            sender: senders.control,
-            broker_control: senders.broker_control,
-            data: senders.data,
-            replica: senders.replica,
             routes,
             logs,
-            handoff,
+            clients,
+            brokers,
         };
         tokio::select! {
             () = shard.shutdown.closed() => return Ok(()),
             result = registrations.send(registration) => result.map_err(failure)?,
         }
-        let mut binding = tokio::select! {
-            () = shard.shutdown.closed() => return Ok(()),
-            result = binding => result.map_err(failure)?,
+        let bindings = async {
+            let clients = attached.binding.await?;
+            let brokers = OptionFuture::from(to_others).await.transpose()?;
+            Ok::<_, oneshot::error::RecvError>(Bindings { clients, brokers })
         };
-        state.install_services(&binding)?;
+        let mut bindings = tokio::select! {
+            () = shard.shutdown.closed() => return Ok(()),
+            result = bindings => result.map_err(failure)?,
+        };
+        state.install_services(&bindings.clients)?;
         shard.ready()?;
-        serve(&shard, &mut state, &mut binding, &standing).await
+        serve(&shard, &mut state, &mut bindings, &standing).await
     }
     .await;
     let result = shard.stopping(result);
@@ -176,50 +200,40 @@ pub(super) async fn run(
     result.and(drained)
 }
 
-/// Senders of the shard's four inbound lanes, registered with the frontend.
-struct LaneSenders {
-    data: DataSender,
-    replica: DataSender,
-    control: DataSender,
-    broker_control: DataSender,
-}
-
-/// Open the client and broker data and control lanes of shard `id`. The
-/// receivers are ordered data, replica, control, replica control.
-fn open_lanes(id: u32, config: &Config) -> Result<(LaneSenders, [DataReceiver; 4]), StartupError> {
+/// Open the control and the data lane for what the dispatcher that serves
+/// `kind` receives for shard `id`. It gets the attachment.
+fn attach(id: u32, config: &Config, kind: Kind) -> Result<(Attachment, Attached), StartupError> {
     let budgets = config.budget(id)?;
-    let lane = |kind, class| {
-        let limits = match class {
-            Class::Data => config.data_lane(id, kind)?,
-            Class::Control => {
-                let maximum = config.buffers.retained_bytes_for_payload(0);
-                DataLaneLimits {
-                    slots: budgets.control.queue_slots,
-                    maximum_retained_bytes: maximum,
-                    retained_budget_bytes: budgets.control.bytes.max(maximum * 4) / 2,
-                }
-            }
-        };
+    let maximum = config.buffers.retained_bytes_for_payload(0);
+    let control = DataLaneLimits {
+        slots: budgets.control.queue_slots,
+        maximum_retained_bytes: maximum,
+        retained_budget_bytes: budgets.control.bytes.max(maximum * 4) / 2,
+    };
+    let open = |class, limits| {
         frontend::data_channel(&config.omq, id, kind, class, limits).map_err(failure)
     };
-    let (data, data_receiver) = lane(Kind::Client, Class::Data)?;
-    let (replica, replica_receiver) = lane(Kind::Broker, Class::Data)?;
-    let (control, control_receiver) = lane(Kind::Client, Class::Control)?;
-    let (broker_control, replica_control) = lane(Kind::Broker, Class::Control)?;
-    Ok((
-        LaneSenders {
-            data,
-            replica,
-            control,
-            broker_control,
-        },
-        [
-            data_receiver,
-            replica_receiver,
-            control_receiver,
-            replica_control,
-        ],
-    ))
+    let (control, controls) = open(Class::Control, control)?;
+    let (data, bulk) = open(Class::Data, config.data_lane(id, kind)?)?;
+    let (handoff, binding) = oneshot::channel();
+    let attachment = Attachment {
+        shard: id,
+        control,
+        data,
+        handoff,
+    };
+    let attached = Attached {
+        lanes: [controls, bulk],
+        binding,
+    };
+    Ok((attachment, attached))
+}
+
+/// The shard's side of an [`Attachment`].
+struct Attached {
+    /// Control and data.
+    lanes: [DataReceiver; 2],
+    binding: oneshot::Receiver<Binding>,
 }
 
 impl State {
@@ -236,15 +250,15 @@ impl State {
             .collect()
     }
 
-    /// Install the services that waited for the frontend binding on its
-    /// links, then the route publisher.
-    fn install_services(&mut self, binding: &Binding) -> Result<(), StartupError> {
+    /// Install the services that waited for the links to `clients`, then the
+    /// route publisher.
+    fn install_services(&mut self, clients: &Binding) -> Result<(), StartupError> {
         for waiting in self.partitions.take_waiting() {
-            if let Some(clients) = waiting.clients {
-                clients.install(
+            if let Some(services) = waiting.clients {
+                services.install(
                     &mut self.actors,
                     &self.config,
-                    &binding.links,
+                    &clients.links,
                     self.grants.clone(),
                 )?;
             }
@@ -340,10 +354,22 @@ fn beats_changed_after(beats: Option<&frontend::Beats>) -> impl Future<Output = 
     }
 }
 
+/// Ready once a link to another broker changed after this call. Without other
+/// brokers, never.
+fn links_changed_after(links: Option<&frontend::Links>) -> impl Future<Output = ()> {
+    let seen = links.map(|links| (links, links.generation()));
+    async move {
+        match seen {
+            Some((links, generation)) => links.changed_after(generation).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
 async fn serve(
     shard: &ShardContext,
     state: &mut State,
-    binding: &mut Binding,
+    bindings: &mut Bindings,
     standing: &tokio::sync::watch::Sender<Standing>,
 ) -> Result<(), StartupError> {
     let start = state.config.clocks.time.start();
@@ -351,17 +377,17 @@ async fn serve(
     // Kept until they complete, so a turn re-registers no idle waker.
     let shutdown = shard.shutdown.closed();
     tokio::pin!(shutdown);
-    let links = binding.links.clone();
-    let mut links_changed = Box::pin(links.changed_after(links.generation()));
+    let links = bindings.brokers.as_ref();
+    let links = links.map(|brokers| brokers.links.clone());
+    let mut links_changed = Box::pin(links_changed_after(links.as_ref()));
     let clock = state.config.clocks.trust.clone();
     let mut clock_changed = Box::pin(clock.changed_after(clock.generation()));
     let beats = state.config.beats.clone();
     let mut beats_changed = Box::pin(beats_changed_after(beats.as_ref()));
     let mut leave = Leave::new(state);
     loop {
-        let port_generation = binding.port.generation();
-        let port = binding.port.changed_after(port_generation);
-        tokio::pin!(port);
+        let (clients, brokers) = bindings.room();
+        tokio::pin!(clients, brokers);
         let before = *standing.borrow();
         let now = state.standing(before);
         if now != before {
@@ -373,18 +399,17 @@ async fn serve(
             result = poll_fn(|cx| {
                 let now = start.elapsed();
                 leave.poll(cx, now, state);
-                if let Poll::Ready(result) = state.poll(cx, binding, now) {
+                if let Poll::Ready(result) = state.poll(cx, bindings, now) {
                     return Poll::Ready(result);
                 }
                 // Wake for the next timer, and for port capacity after a refusal.
                 let due = state.next_deadline(now).into_iter();
                 let due = due.chain(leave.next_deadline()).min();
+                let room = (clients.as_mut(), brokers.as_mut());
                 if alarm.poll_at(cx, due).is_ready()
-                    || state.outbound.port_refused() && port.as_mut().poll(cx).is_ready()
+                    || state.outbound.poll_room(cx, room).is_ready()
+                    || state.poll_admin(cx).is_ready()
                 {
-                    return Poll::Ready(Ok(()));
-                }
-                if state.poll_admin(cx).is_ready() {
                     return Poll::Ready(Ok(()));
                 }
                 state.lanes.poll_ready(cx)
@@ -394,7 +419,7 @@ async fn serve(
                 }
             },
             () = &mut links_changed => {
-                links_changed = Box::pin(links.changed_after(links.generation()));
+                links_changed = Box::pin(links_changed_after(links.as_ref()));
             },
             () = &mut clock_changed => {
                 clock_changed = Box::pin(clock.changed_after(clock.generation()));

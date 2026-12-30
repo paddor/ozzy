@@ -9,7 +9,8 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 
 | Thread | Count | Owns |
 | --- | --- | --- |
-| Dispatcher `ozzy/dispatch` | One per broker | Public sockets, sessions, routing, source pause and resume, clock samples |
+| Dispatcher `ozzy/dispatch` | One per broker | Sockets, sessions, and rights of clients, routing, source pause and resume |
+| Broker dispatcher `ozzy/brokers` | One per broker of three | The same for the other brokers: control, repair, and publications between brokers, clock samples, beats |
 | OMQ I/O `ozzy/omq/IO/N` | `topology.omq.io_threads` per broker | Connections, framing, socket queues |
 | Shard `ozzy/shard/N` | One per `topology.shards` entry | Partition actors, journals, readers, group coordinators |
 | Disk worker `ozzy/disk/N` | `write_threads` per `controller` | Segment data writes; with `aio`, only those without `O_DIRECT`. Index build reads and writes |
@@ -39,9 +40,11 @@ formats. [Overview](OVERVIEW.md) defines the terms.
 ```mermaid
 flowchart LR
     C[SDK owner] -->|control and data PEER| D[Dispatcher]
-    B[Other brokers] -->|PEER and follower PUB| D
+    B[Other brokers] -->|broker PEER and follower PUB| E[Broker dispatcher]
     D -->|inproc lanes| S[Application shards]
+    E -->|inproc lanes| S
     S -->|replies and PUB| D
+    S -->|replication and PUB| E
     S -->|file jobs| IO[Storage backend]
     IO -->|completions| S
 ```
@@ -336,8 +339,8 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 
 ### Follower catch-up
 
-Normal replication uses PUB/SUB, votes and probes use control PEER, and
-bounded repair uses data PEER. [Replication](REPLICATION.md#receipt-and-repair)
+Normal replication uses PUB/SUB. Votes, probes, and bounded repair use the
+broker PEER, repair over connections of its own. [Replication](REPLICATION.md#receipt-and-repair)
 owns receipt and vote evidence.
 
 ## Backpressure isolation
@@ -347,9 +350,12 @@ other work is ready.
 
 On the broker:
 
-- Each shard has four input lanes, visited in this order: broker control,
-  client control, broker data, producer data. Each visit is bounded by count
-  and bytes.
+- Clients and the other brokers have a dispatcher each, with its own sockets,
+  lanes, and queues. So traffic between brokers, which carries the votes of all
+  partitions, never waits behind that of clients, nor the other way round.
+- Each shard has two input lanes from each dispatcher, visited in this order:
+  broker control, client control, broker data, producer data. Each visit is
+  bounded by count and bytes.
 - Data and control have separate shard budgets. Data cannot borrow control
   capacity.
 - A full lane for a PEER input pauses that one connection. Other connections
@@ -363,10 +369,7 @@ On the broker:
   socket takes no other frame meanwhile, so the shards behind it hold
   intake. Inside OMQ a slow subscriber still loses frames and repairs over
   PEER.
-- The dispatcher takes up to 16 messages of its clients in turn, then up to 16 of
-  each other broker. OMQ alone gives every connection the same share, and one
-  broker's connection carries the votes of all its partitions. Publications of
-  another broker come up to 16 at a time too.
+- A dispatcher takes up to 16 messages from a socket at a time, and up to 2 MiB.
 - A reply to a full destination waits for that destination's send progress.
   Later replies to it keep their order. Other destinations continue.
 - For each destination the dispatcher queues as many control replies as all
@@ -390,9 +393,10 @@ On the broker:
   that are out for 100 ms therefore no longer count towards that limit, but
   towards one of 1,024 messages and four times the bytes. Without that, one
   stopped consumer would end live delivery for all.
-- Shards and the dispatcher send in this order: publications for followers, since
-  writes wait for them, control replies such as confirmations, publications for
-  readers, which cost OMQ one write per reader, and replayed records.
+- A shard hands over what is for the other brokers first, since writes wait for
+  them. To each dispatcher it sends control replies such as confirmations, then
+  publications, which cost OMQ one write per subscriber, and then replayed records
+  or repair.
 - A partition's next small publication waits until the last one is released, so
   records that come meanwhile share it, but for 20 ms at most. Compressed batches
   below 16 KiB of records are copied into it as stored, still compressed. After a
@@ -602,8 +606,8 @@ partition with one writer, reached only through its `Log` handle from
   log. A log keeps the sizes it was created with.
 - An empty log, like any partition, holds one segment. Its spare is allocated
   once the active segment is a quarter full.
-- The dispatcher routes only broker traffic to a runtime log and holds no
-  leader observation of it. Followers check the view of every PREPARE.
+- Only the broker dispatcher routes to a runtime log. It holds no leader
+  observations. Followers check the view of every PREPARE.
 
 ## Runtime topics
 
@@ -674,7 +678,7 @@ groups, retention, deduplication, delay.
   be deleted.
 - The class bounds what one broker holds: `max_topics` and
   `max_partitions`, with the append bound and default segment size of
-  every created topic. The dispatcher sizes its routes for them at start.
+  every created topic. The dispatchers size their routes for them at start.
 - Without keys any client that can produce may append to `__catalog`; with
   keys only brokers may. An entry that does not decode is skipped, except
   as [principals](#principals) need it.
@@ -767,10 +771,10 @@ principal, admin, or broker that holds the key.
   broker once, since a try holds writes for up to a second. After five seconds
   the broker stops with what it still leads, and those partitions wait for an
   election.
-- Then, or on `Broker::shutdown` alone, the dispatcher and shards stop. Shards
+- Then, or on `Broker::shutdown` alone, the dispatchers and shards stop. Shards
   drain accepted journal work. The backend then finishes accepted
   physical jobs and stops its workers.
-- An unexpected exit of a shard or the dispatcher starts the same drain. The
+- An unexpected exit of a shard or a dispatcher starts the same drain. The
   broker then reports the failure.
 
 ## Deployment configuration
@@ -787,6 +791,7 @@ what the keys mean at runtime.
 | `peer` | Control PEER: sessions, confirmations, subscription control |
 | `data_peer` | Data PEER: APPENDs and replay |
 | `reader_pub` | PUB for live consumer records |
+| `broker_peer` | PEER for the other brokers: votes, acknowledgements, and repair; required with `mode = "three"` |
 | `follower_pub` | PUB for live follower replication; required with `mode = "three"` |
 | `admin` | Optional PEER for the [admin console](PROTOCOL.md#admin-console). `ipc://` or `inproc://`; brokers with a `public_key` also allow `tcp://` |
 | `local.peer`, `local.data_peer`, `local.reader_pub` | Optional second endpoint of the first three sockets, for clients on the broker's host |
@@ -820,7 +825,8 @@ runs. A HELLO beyond `max_clients` is dropped, counted as
 | `omq.io_threads` | OMQ I/O threads; unset: 2, or an injected context's count |
 | `omq.ingress.bytes_per_second`, `.burst_bytes` | Aggregate incoming network rate and burst |
 | `omq.egress.bytes_per_second`, `.burst_bytes` | Aggregate outgoing network rate and burst |
-| `dispatcher.cpu`, `dispatcher.numa_node` | Dispatcher affinity |
+| `dispatcher.cpu`, `dispatcher.numa_node` | Affinity of the dispatcher for clients |
+| `broker_dispatcher.cpu`, `broker_dispatcher.numa_node` | Affinity of the dispatcher for the other brokers |
 | `shards[].id`, `shards[].device` | Shard ID and the device it writes to |
 | `shards[].affinity.cpu`, `shards[].affinity.numa_node` | Shard affinity |
 | `shards[].budget.append_slots`, `.resident_bytes` | Data admission: APPENDs and retained bytes |
@@ -937,8 +943,8 @@ optional and off by default.
   fill, groups, cursors) is read from its journal owner without I/O or a
   read ticket, so followers answer too. A journal busy with a command
   answers without it.
-- Link state comes from the frontend's published link observations, which
-  the dispatcher hands to the admin owner at startup.
+- Link state comes from the link observations that each dispatcher publishes
+  and hands to the admin owner at startup.
 - Brokers never send group requests to each other, so the admin owner
   resets and deletes groups through its own `BrokerLinks` to every broker's
   `peer` endpoint, as the SDK does. The link takes one client slot per broker

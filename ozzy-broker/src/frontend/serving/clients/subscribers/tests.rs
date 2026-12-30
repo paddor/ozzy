@@ -153,7 +153,7 @@ async fn a_lagged_monitor_rebuilds_the_table_and_resumes_after_the_snapshot() {
         let omq = Context::new();
         let options = Options::default().linger(Duration::ZERO);
         let publisher = omq.socket(SocketType::Pub, options.clone().monitor_capacity(2));
-        let monitors = Monitors::new(&publisher, None);
+        let monitor = publisher.monitor();
         publisher.bind("inproc://subscribers-lag").await.unwrap();
         let identity = ozzy_runtime::transport::peer_identity(reader);
         let subscriber = omq.socket(SocketType::Sub, options.identity(identity));
@@ -171,7 +171,7 @@ async fn a_lagged_monitor_rebuilds_the_table_and_resumes_after_the_snapshot() {
             .unwrap();
 
         let lags = profiling::totals().get(Event::ReaderSubscriptionLag);
-        let mut subscribers = Subscribers::new(&publisher, &grants, monitors);
+        let mut subscribers = Subscribers::new(&publisher, &grants, monitor);
         until(&mut subscribers, &[TOPIC, other, third]).await;
         assert!(profiling::totals().get(Event::ReaderSubscriptionLag) > lags);
         let nodes: Vec<_> = (subscribers.held.connections.values())
@@ -195,7 +195,7 @@ async fn a_client_whose_rights_changed_loses_its_topics_at_once() {
         let omq = Context::new();
         let options = Options::default().linger(Duration::ZERO);
         let publisher = omq.socket(SocketType::Pub, options.clone());
-        let monitors = Monitors::new(&publisher, None);
+        let monitor = publisher.monitor();
         publisher.bind("inproc://subscribers-cut").await.unwrap();
         let mut sockets = Vec::new();
         for reader in [revoked, other] {
@@ -209,7 +209,7 @@ async fn a_client_whose_rights_changed_loses_its_topics_at_once() {
             socket.connect("inproc://subscribers-cut").await.unwrap();
             sockets.push(socket);
         }
-        let mut subscribers = Subscribers::new(&publisher, &grants, monitors);
+        let mut subscribers = Subscribers::new(&publisher, &grants, monitor);
         while table(&subscribers.held).iter().flatten().count() < 2 {
             let watched = subscribers.next().await;
             subscribers.turn(watched).await.unwrap();

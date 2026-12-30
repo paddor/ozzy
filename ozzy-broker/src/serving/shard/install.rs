@@ -5,7 +5,7 @@ use super::build::client_services;
 use super::logs::RuntimeLogs;
 use super::partitions::{ClientServices, Partition, Reach};
 use super::parts::{log_channel, prepare_serving, recovering_actor, serving_actor};
-use super::{Binding, Bootstrap, State, failure};
+use super::{Bindings, Bootstrap, State, failure};
 use crate::journals::{OpenedRecovery, generation, recovery_generations};
 use crate::logs::{LogSetup, group, registry};
 use crate::{JournalConfig, OpenedPartition, PartitionJournal, RecoveryIntent, StartupError};
@@ -168,7 +168,7 @@ impl State {
         runtime: &mut RuntimeLogs,
         record: &LogRecord,
         opened: Reopened,
-        live: (&Binding, Duration),
+        live: (&Bindings, Duration),
     ) -> Result<Option<Log>, StartupError> {
         let id = group(record);
         let plan = runtime.setup.journal(record)?;
@@ -201,7 +201,7 @@ impl State {
         runtime: &mut RuntimeLogs,
         opened: OpenedPartition,
         fitting: Fitting,
-        live: (&Binding, Duration),
+        live: (&Bindings, Duration),
     ) -> Result<Option<Log>, StartupError> {
         let mut started = serving_actor(opened, &self.memory, &self.config)?;
         prepare_serving(&mut started, &self.memory)?;
@@ -241,7 +241,7 @@ impl State {
         runtime: &mut RuntimeLogs,
         opened: OpenedRecovery,
         fitting: Fitting,
-        live: (&Binding, Duration),
+        live: (&Bindings, Duration),
     ) -> Result<Option<Log>, StartupError> {
         let mut actor = recovering_actor(opened, &self.memory, &self.config)?;
         actor
@@ -261,7 +261,7 @@ impl State {
         runtime: &mut RuntimeLogs,
         parts: Parts,
         fitting: Fitting,
-        (binding, now): (&Binding, Duration),
+        (bindings, now): (&Bindings, Duration),
     ) -> Result<Option<Log>, StartupError> {
         let (id, incarnation) = (fitting.id, fitting.plan.incarnation);
         self.actors
@@ -273,7 +273,12 @@ impl State {
             .map_err(failure)?;
         if let Some(clients) = parts.clients {
             let grants = self.grants.clone();
-            clients.install(&mut self.actors, &self.config, &binding.links, grants)?;
+            clients.install(
+                &mut self.actors,
+                &self.config,
+                &bindings.clients.links,
+                grants,
+            )?;
         }
         let clients = matches!(fitting.reach, Reach::Clients(_));
         let recovery = parts.bootstrap.is_none().then_some(fitting.plan);
@@ -298,7 +303,9 @@ impl State {
             if !runtime.routes.insert(route) {
                 return Err(failure(format!("log {id} already has a route")));
             }
-            self.sync_group(id, binding, now)?;
+            if let Some(brokers) = &bindings.brokers {
+                self.sync_group(id, brokers, now)?;
+            }
         }
         if clients {
             return Ok(Some(fitting.log));

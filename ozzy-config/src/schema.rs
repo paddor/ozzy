@@ -154,7 +154,10 @@ pub struct Endpoints {
     pub data_peer: String,
     /// PUB endpoint for confirmed live consumer records.
     pub reader_pub: String,
-    /// Optional PUB endpoint for live follower replication.
+    /// PEER endpoint for the other brokers of a replicated deployment: votes,
+    /// acknowledgements, and repair.
+    pub broker_peer: Option<String>,
+    /// PUB endpoint for live follower replication, beside `broker_peer`.
     pub follower_pub: Option<String>,
     /// Optional PEER endpoint for the admin console. Brokers without a
     /// `public_key` allow only `ipc://` and `inproc://`: whoever connects
@@ -385,6 +388,8 @@ pub struct Topology {
     pub omq: Omq,
     /// Transport-owner thread affinity.
     pub dispatcher: Affinity,
+    /// Affinity of the thread that owns the traffic with the other brokers.
+    pub broker_dispatcher: Affinity,
     /// Application owners; omission selects one on the sole device.
     pub shards: Vec<Shard>,
     /// Explicit NUMA allocation domains.

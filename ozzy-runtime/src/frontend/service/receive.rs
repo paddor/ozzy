@@ -27,7 +27,7 @@ impl Service {
         if access.is_none() && !self.admission.introduces() {
             return Err(ReceiveError::Peer);
         }
-        let envelope = self.sessions.receive_limits(peer).envelope;
+        let envelope = self.envelope_limits();
         let packet = decode_packet(&frames, envelope)?;
         if packet.envelope.opcode == Opcode::PreparePub {
             return Err(ReceiveError::Peer);

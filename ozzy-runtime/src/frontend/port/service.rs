@@ -4,8 +4,9 @@ use super::{Port, ProgressError, Watch, retention::Capacity, wire};
 use crate::{
     dispatch::{self, Budget, Budgets, Class},
     frontend::{
-        PublicationSocket, ReplyError, Service, SetupError,
+        ReplyError, Service, SetupError,
         inproc::{self, Inbox},
+        publication::Audience,
     },
     signal::CloseSignal,
 };
@@ -239,7 +240,7 @@ impl Service {
     /// data lanes rest while a publication for readers waits: what a shard put
     /// behind it must not overtake it.
     pub fn poll_command(&mut self) -> Result<bool, dispatch::Error> {
-        let publishing = self.publications.waiting(PublicationSocket::Reader);
+        let publishing = self.publications.waiting() == Some(Audience::Readers);
         let Some((shard, port)) = self.ports.next() else {
             return Ok(false);
         };
@@ -401,7 +402,7 @@ impl Service {
             // The caller sends publications next. One for followers goes at
             // once: writes wait for it. One for readers goes to each of them,
             // so control replies that are ready leave first.
-            if !admitted || self.publications.waiting(PublicationSocket::Follower) {
+            if !admitted || self.publications.waiting() == Some(Audience::Followers) {
                 break;
             }
         }

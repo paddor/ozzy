@@ -38,6 +38,7 @@ pub(super) fn built_with(
                     peer: format!("inproc://{namespace}-peer"),
                     data_peer: format!("inproc://{namespace}-data"),
                     reader_pub: format!("inproc://{namespace}-readers"),
+                    broker_peer: (count == 3).then(|| format!("inproc://{namespace}-brokers")),
                     follower_pub: (count == 3).then(|| format!("inproc://{namespace}-followers")),
                     admin: None,
                     local: None,

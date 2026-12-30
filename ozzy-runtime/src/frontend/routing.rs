@@ -56,7 +56,7 @@ pub struct Routed {
 /// Per-broker placement, owned by one thread. Connections can target every
 /// entry; no accept-time shard affinity or special handling for shard zero
 /// exists here.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RoutingTable {
     pub(super) partitions: BTreeMap<GroupId, Placement>,
     incarnations: BTreeSet<PartitionIncarnation>,
@@ -160,7 +160,7 @@ impl RoutingTable {
 
     /// The placement of `group`: a partition of this table, or for a broker
     /// a runtime log on one of this table's shards.
-    fn placement(&self, group: GroupId, kind: Kind) -> Result<Placement, RoutingError> {
+    pub(super) fn placement(&self, group: GroupId, kind: Kind) -> Result<Placement, RoutingError> {
         if let Some(placement) = self.partitions.get(&group) {
             return Ok(*placement);
         }

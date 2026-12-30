@@ -53,32 +53,32 @@ async fn negotiate(socket: &Socket, sessions: &mut LinkSessions) -> LinkSessionI
 }
 
 #[tokio::test]
-async fn shared_peer_negotiates_client_and_broker_profiles_with_independent_fences() {
+async fn one_socket_negotiates_the_profile_of_each_client_with_independent_fences() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let context = Context::new();
         let endpoints = endpoints(false);
-        let roles = [handshake::PRODUCER, handshake::CONSUMER, REPLICA];
+        let both = handshake::PRODUCER | handshake::CONSUMER;
+        let roles = [handshake::PRODUCER, handshake::CONSUMER, both];
         let (reported, mut reports) = tokio::sync::mpsc::channel(4);
         let frontend = start_on(
             frontend_plan(&plan(), &endpoints),
             context.clone(),
-            move |mut context| async move {
+            move |mut frontend| async move {
                 let mut sessions = LinkSessions::with_ids(
-                    context.local,
+                    frontend.context.local,
                     profile(handshake::OWNER | REPLICA),
                     0,
                     3,
                     LinkIds::deterministic(NonZeroU64::new(9).unwrap()),
                 )
                 .unwrap();
-                context.ready()?;
+                frontend.context.ready()?;
                 loop {
                     let message = tokio::select! {
-                        () = context.shutdown.closed() => break,
-                        result = context.peer.recv() => result.unwrap(),
+                        () = frontend.context.shutdown.closed() => break,
+                        result = frontend.peer.recv() => result.unwrap(),
                     };
                     // The fixture explicitly trusts these three identities.
-                    // A claimed role alone never selects broker authorization.
                     let index = (0..3)
                         .find(|&i| message.part_slice(0) == Some([i as u8 + 1; 16].as_slice()))
                         .expect("unconfigured test peer");
@@ -94,7 +94,7 @@ async fn shared_peer_negotiates_client_and_broker_profiles_with_independent_fenc
                     if let Some(reply) = handled.reply {
                         // Bounded fixture traffic fits the configured socket.
                         // Full in the serving adapter must leave HELLO retryable.
-                        context
+                        frontend
                             .peer
                             .try_send(Message::with_prefix(
                                 Bytes::copy_from_slice(remote.as_bytes()),
@@ -155,18 +155,10 @@ async fn shared_peer_negotiates_client_and_broker_profiles_with_independent_fenc
     .expect("shared link negotiation stalled");
 }
 
+/// A service of one client that nobody configured if `trusted`, or of client 1
+/// alone.
 pub(super) fn serving_service(
     trusted: bool,
-) -> (
-    ozzy_runtime::frontend::Service,
-    Vec<ozzy_runtime::frontend::DataReceiver>,
-) {
-    service_for(trusted.then_some(1))
-}
-
-/// A service of `clients` that nobody configured, or of client 1 alone.
-pub(in crate::frontend) fn service_for(
-    clients: Option<usize>,
 ) -> (
     ozzy_runtime::frontend::Service,
     Vec<ozzy_runtime::frontend::DataReceiver>,
@@ -204,7 +196,7 @@ pub(in crate::frontend) fn service_for(
         routes,
         lanes,
         frontend::DispatcherLimits {
-            peers: clients.unwrap_or(1),
+            peers: 1,
             replies: frontend::ReplyLimits {
                 control: queue,
                 data: queue,
@@ -219,13 +211,14 @@ pub(in crate::frontend) fn service_for(
     let service = frontend::Service::new(
         dispatcher,
         profile(handshake::OWNER | REPLICA),
-        if clients.is_some() { &[] } else { &access },
+        if trusted { &[] } else { &access },
         LinkIds::deterministic(NonZeroU64::new(9).unwrap()),
     )
     .unwrap();
-    let service = match clients {
-        Some(clients) => service.with_clients(clients, None).unwrap(),
-        None => service,
+    let service = if trusted {
+        service.with_clients(1, None, []).unwrap()
+    } else {
+        service
     };
     (service, receivers)
 }
@@ -246,7 +239,6 @@ async fn serving_reclaims_one_client_slot_across_forty_inproc_identities() {
 }
 
 async fn serving_lifecycle(trusted: bool, distinct: bool) {
-    use ozzy_runtime::frontend::{ReceiveBuffers, ReceiveStorage};
     tokio::time::timeout(Duration::from_secs(10), async {
         let omq = Context::new();
         let endpoints = endpoints(false);
@@ -257,21 +249,7 @@ async fn serving_lifecycle(trusted: bool, distinct: bool) {
             move |context| async move {
                 let (service, _receivers) = serving_service(trusted);
                 reported.send(service.links()).unwrap();
-                let buffers = ReceiveBuffers::new(
-                    DataLimits::default().envelope,
-                    ReceiveStorage::Inproc {
-                        payload_backing_bytes: 4096,
-                    },
-                )
-                .unwrap();
-                context
-                    .serve(
-                        service,
-                        crate::RemoteBrokers::default(),
-                        buffers,
-                        Duration::from_millis(10),
-                    )
-                    .await
+                context.serve(service, buffers()).await
             },
         )
         .await
@@ -356,7 +334,6 @@ async fn serving_lifecycle(trusted: bool, distinct: bool) {
 
 #[tokio::test]
 async fn serving_tracks_live_connections_after_a_connection_burst() {
-    use ozzy_runtime::frontend::{ReceiveBuffers, ReceiveStorage};
     tokio::time::timeout(Duration::from_secs(10), async {
         let omq = Context::new();
         let endpoints = endpoints(false);
@@ -389,21 +366,7 @@ async fn serving_tracks_live_connections_after_a_connection_burst() {
                 }
                 let (service, _receivers) = serving_service(true);
                 reported.send(service.links()).unwrap();
-                let buffers = ReceiveBuffers::new(
-                    DataLimits::default().envelope,
-                    ReceiveStorage::Inproc {
-                        payload_backing_bytes: 4096,
-                    },
-                )
-                .unwrap();
-                context
-                    .serve(
-                        service,
-                        crate::RemoteBrokers::default(),
-                        buffers,
-                        Duration::from_millis(10),
-                    )
-                    .await
+                context.serve(service, buffers()).await
             },
         )
         .await

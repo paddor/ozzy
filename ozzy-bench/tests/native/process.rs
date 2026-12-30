@@ -1,6 +1,6 @@
 //! Real worker processes share broker transport with their OMQ control context.
 
-use ozzy_bench::{BenchResult, control};
+use ozzy_bench::{BenchResult, control, native};
 use serde_json::json;
 use std::{path::Path, process::Child, time::Duration};
 
@@ -53,17 +53,18 @@ async fn lifecycle(policy: &str, io_threads: usize) -> BenchResult<()> {
     for (_, connection, _) in &mut children {
         connection.send(&json!({"command": "serve"}))?;
     }
+    let dispatchers = native::dispatcher_threads(children.len());
     for (index, (worker, connection, _)) in children.iter_mut().enumerate() {
         let ready = connection.receive().await?;
         assert_eq!(ready["event"], "ready");
         assert_eq!(ready["pid"], worker.0.id());
         assert_eq!(ready["index"], index);
         assert_eq!(ready["topology"]["application_threads"], index + 1);
-        assert_eq!(ready["topology"]["dispatcher_threads"], 1);
+        assert_eq!(ready["topology"]["dispatcher_threads"], dispatchers);
         assert_eq!(ready["topology"]["omq_io_threads"], io_threads);
         let observed = &ready["topology"]["observed_threads"];
         assert_eq!(observed["application"], index + 1);
-        assert_eq!(observed["dispatcher"], 1);
+        assert_eq!(observed["dispatcher"], dispatchers);
         assert_eq!(observed["omq_io"], io_threads);
         assert_eq!(observed["omq_control"], usize::from(io_threads > 1));
         assert_eq!(observed["backend"], 2);
@@ -82,7 +83,7 @@ async fn lifecycle(policy: &str, io_threads: usize) -> BenchResult<()> {
             !threads.iter().any(|thread| {
                 thread["name"].as_str().is_some_and(|name| {
                     name.starts_with("ozzy/shard/")
-                        || name == "ozzy/dispatch"
+                        || native::is_dispatcher(name)
                         || name.starts_with("ozzy/disk/")
                 })
             }),

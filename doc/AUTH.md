@@ -35,15 +35,15 @@ every frame. Ozzy adds no cryptography of its own.
 
 | Socket | Role | Connects to |
 | --- | --- | --- |
-| Broker control PEER | server for binds, client for broker dials | brokers with a higher node ID |
-| Broker data PEER, reader PUB, follower PUB, admin PEER | server | - |
+| Broker PEER between brokers | server for binds, client for broker dials | brokers with a higher node ID |
+| Broker control PEER, data PEER, reader PUB, follower PUB, admin PEER | server | - |
 | Broker repair PEER, follower SUB | client | one broker each |
 | SDK control PEER, data PEER | client | every broker |
 | SDK reader SUB | client | one broker each |
 | Admin client PEER | client | one broker |
 
 - OMQ sets the mechanism per socket, and a CURVE client names one server key.
-  Two rows need more: the broker control PEER binds and dials, and the SDK
+  Two rows need more: the PEER between brokers binds and dials, and the SDK
   PEERs dial brokers with different keys.
 - An addition to OMQ covers both: a connect that names the server key of that one
   connection, an endpoint override like `connect_with_compression_options`. It

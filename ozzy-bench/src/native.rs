@@ -21,6 +21,19 @@ pub use batch::{
     reader_queue_messages, segment_body_capacity,
 };
 
+/// Dispatcher threads of each of `brokers`: one for clients, and one for the
+/// other brokers if there are any.
+#[must_use]
+pub const fn dispatcher_threads(brokers: usize) -> usize {
+    if brokers > 1 { 2 } else { 1 }
+}
+
+/// Whether a broker's thread called `name` is a dispatcher.
+#[must_use]
+pub fn is_dispatcher(name: &str) -> bool {
+    matches!(name, "ozzy/dispatch" | "ozzy/brokers")
+}
+
 /// Shared TOML and persistent identity for one benchmark run.
 #[derive(Debug, Clone)]
 pub struct DeploymentArtifact {

@@ -15,7 +15,7 @@ mod support;
 #[path = "native/timed.rs"]
 mod timed;
 
-use ozzy_bench::native::{BrokerWorker, DeploymentArtifact, PreparedBroker, Transport};
+use ozzy_bench::native::{self, BrokerWorker, DeploymentArtifact, PreparedBroker, Transport};
 use std::{fmt::Write, fs, net::TcpListener, path::Path, time::Duration};
 
 #[tokio::test(flavor = "current_thread")]
@@ -74,7 +74,8 @@ async fn startup(policy: &str) {
         for (index, worker) in workers.iter().enumerate() {
             let broker = worker.start_trusted().await.unwrap();
             assert_eq!(broker.application_threads(), index + 1);
-            assert_eq!(broker.dispatcher_threads(), 1);
+            let dispatchers = native::dispatcher_threads(workers.len());
+            assert_eq!(broker.dispatcher_threads(), dispatchers);
             assert_eq!(broker.io_threads(), ozzy_config::DEFAULT_OMQ_IO_THREADS);
             running.push(broker);
         }
@@ -174,7 +175,7 @@ fn shared_deployment_install_preserves_exact_records_and_prepared_resources() {
 
 fn document(root: &Path, policy: &str) -> (String, Vec<TcpListener>) {
     let brokers = if policy == "local-durable" { 1 } else { 3 };
-    let reservations = (0..brokers * 4)
+    let reservations = (0..brokers * 5)
         .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
         .collect::<Vec<_>>();
     let mut source = format!(
@@ -184,12 +185,13 @@ fn document(root: &Path, policy: &str) -> (String, Vec<TcpListener>) {
         if brokers == 1 { "single" } else { "three" }
     );
     for index in 0..brokers {
-        let peer = reservations[index * 4].local_addr().unwrap().port();
-        let readers = reservations[index * 4 + 1].local_addr().unwrap().port();
-        let followers = reservations[index * 4 + 2].local_addr().unwrap().port();
-        let data = reservations[index * 4 + 3].local_addr().unwrap().port();
-        let follower_endpoint = if brokers == 3 {
-            format!("follower_pub = \"tcp://127.0.0.1:{followers}\"\n")
+        let port = |slot: usize| reservations[index * 5 + slot].local_addr().unwrap().port();
+        let [peer, readers, followers, data, between] = [0, 1, 2, 3, 4].map(port);
+        let broker_endpoints = if brokers == 3 {
+            format!(
+                "broker_peer = \"tcp://127.0.0.1:{between}\"\n\
+                 follower_pub = \"tcp://127.0.0.1:{followers}\"\n"
+            )
         } else {
             String::new()
         };
@@ -203,7 +205,7 @@ fn document(root: &Path, policy: &str) -> (String, Vec<TcpListener>) {
             source,
             "[brokers.broker-{index}.endpoints]\n\
              peer = \"tcp://127.0.0.1:{peer}\"\ndata_peer = \"tcp://127.0.0.1:{data}\"\nreader_pub = \"tcp://127.0.0.1:{readers}\"\n\
-             {follower_endpoint}[brokers.broker-{index}.devices.ssd]\nroot = {storage}\ncontroller = \"ssd\"\n\
+             {broker_endpoints}[brokers.broker-{index}.devices.ssd]\nroot = {storage}\ncontroller = \"ssd\"\n\
              [brokers.broker-{index}.devices.ssd.workers]\nbackend = \"pool\"\n\
              write_threads = 1\nmax_inflight = 8\nqueued_jobs = 32\nqueued_bytes = 8388608\n\
              progress_jobs = 8\nprogress_bytes = 1048576\nopen_handles = 256\n"
@@ -236,7 +238,8 @@ fn prepared_endpoints_carry_the_selected_transport() {
         let endpoints = resources.endpoints();
         for endpoint in [&endpoints.peer, &endpoints.data_peer, &endpoints.reader_pub]
             .into_iter()
-            .chain(endpoints.follower_pub.as_ref())
+            .chain(&endpoints.broker_peer)
+            .chain(&endpoints.follower_pub)
         {
             assert!(endpoint.starts_with(scheme), "{endpoint}");
         }

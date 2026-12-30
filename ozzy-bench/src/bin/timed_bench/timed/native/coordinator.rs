@@ -114,7 +114,8 @@ fn verify_ready(
             || row["follower_publication"] != json!(broker.endpoints.follower_pub)
             || row["executable_xxh3_128"] != digest
             || row["topology"]["application_threads"] != config.args.app_threads
-            || row["topology"]["dispatcher_threads"] != 1
+            || row["topology"]["dispatcher_threads"]
+                != ozzy_bench::native::dispatcher_threads(brokers.len())
             || row["topology"]["partitions"]
                 .as_array()
                 .is_none_or(|actual| actual.len() != partitions)

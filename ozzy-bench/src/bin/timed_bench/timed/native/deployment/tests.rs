@@ -74,7 +74,8 @@ fn prepared_deployment_binds_persisted_identities_and_actual_sdk_windows() {
             assert!(!broker.root.exists(), "preparation formatted a store");
             for endpoint in [&broker.endpoints.peer, &broker.endpoints.reader_pub]
                 .into_iter()
-                .chain(broker.endpoints.follower_pub.iter())
+                .chain(&broker.endpoints.broker_peer)
+                .chain(&broker.endpoints.follower_pub)
             {
                 let address = endpoint.strip_prefix("tcp://").unwrap();
                 assert!(
