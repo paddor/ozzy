@@ -83,14 +83,21 @@ impl Slot {
 
     /// The cursor for a SUBSCRIBE that replaces this slot's. A client that gives
     /// up waiting sends its start again in a new subscription. A search for a
-    /// message ID can take longer than that, so the client gets its result, not
-    /// another search from the beginning.
+    /// message ID, or a read behind those of many other readers, can take longer
+    /// than that. The client then gets its result, not another one from the
+    /// beginning.
     fn next_cursor(&mut self, source: reader::Source, start: reader::Start) -> Option<Cursor> {
         let old = &mut self.delivery;
-        let repeated = matches!(start, reader::Start::RecordId { .. })
-            && old.subscribe.start == start
-            && old.source == source;
-        repeated.then(|| old.cursor.repeat(self.resolved.map(|(offset, _)| offset)))
+        if old.source != source {
+            return None;
+        }
+        match start {
+            reader::Start::RecordId { .. } if old.subscribe.start == start => {
+                Some(old.cursor.repeat(self.resolved.map(|(offset, _)| offset)))
+            }
+            reader::Start::Offset(offset) => old.cursor.take_read(offset),
+            _ => None,
+        }
     }
 }
 

@@ -6,9 +6,9 @@ use crate::replicated::{
 };
 use ozzy_proto::{MessageId, Offset, reader};
 
+mod ask_again;
 mod closing;
 mod errors;
-mod id_search;
 mod loss;
 mod pressure;
 mod source;

@@ -300,16 +300,82 @@ fn an_accepted_replay_silent_short_of_its_end_probes_with_doubling_waits() {
     // Delivery restarts the clock and the backoff.
     cursor.accepted(3, at);
     assert_eq!(
-        cursor.replayed(0, 1, at + QUIET / 2),
+        cursor.replayed(0, 1, at + QUIET / 4),
         Ok(Replayed::Deliver { skip: 0 })
     );
-    assert_eq!(cursor.deadline(), Some(at + QUIET / 2 + QUIET));
+    assert_eq!(cursor.deadline(), Some(at + QUIET / 4 + QUIET));
     assert_eq!(
         cursor.replayed(1, 2, at + QUIET),
         Ok(Replayed::Deliver { skip: 0 })
     );
     assert_eq!(cursor.deadline(), None, "replay reached the accepted end");
     assert!(!cursor.tick(at + 100 * QUIET));
+}
+
+#[test]
+fn a_replay_that_brings_history_slowly_is_not_taken_for_silent() {
+    let mut cursor = LiveCursor::new(0, QUIET);
+    let mut at = T0;
+    let mut next = 0;
+    cursor.accepted(1000, at);
+    let mut bring = |cursor: &mut LiveCursor, after: Duration| {
+        assert!(
+            cursor
+                .deadline()
+                .is_some_and(|deadline| at + after <= deadline)
+        );
+        at += after;
+        assert_eq!(
+            cursor.replayed(next, 1, at),
+            Ok(Replayed::Deliver { skip: 0 })
+        );
+        next += 1;
+        at
+    };
+
+    // A busy broker takes nearly as long as the first wait, then longer.
+    let heard = bring(&mut cursor, QUIET * 3 / 4);
+    assert_eq!(cursor.deadline(), Some(heard + 3 * QUIET));
+    let heard = bring(&mut cursor, 3 * QUIET);
+    assert_eq!(cursor.deadline(), Some(heard + 12 * QUIET));
+
+    // One quick message does not make it a quick replay, many do.
+    let heard = bring(&mut cursor, T0);
+    assert_eq!(cursor.deadline(), Some(heard + 12 * QUIET * 7 / 8));
+    for _ in 0..30 {
+        bring(&mut cursor, T0);
+    }
+    let heard = bring(&mut cursor, T0);
+    assert_eq!(cursor.deadline(), Some(heard + QUIET));
+
+    // No pace makes the wait longer than the doubling does.
+    let heard = bring(&mut cursor, QUIET);
+    assert_eq!(cursor.deadline(), Some(heard + 4 * QUIET));
+    assert!(cursor.tick(heard + 4 * QUIET));
+    cursor.accepted(1000, heard + 4 * QUIET);
+    assert_eq!(cursor.deadline(), Some(heard + 4 * QUIET + 8 * QUIET));
+    assert_eq!(
+        cursor.replayed(next, 1, heard + 100 * QUIET),
+        Ok(Replayed::Deliver { skip: 0 })
+    );
+    assert_eq!(cursor.deadline(), Some(heard + 100 * QUIET + 64 * QUIET));
+}
+
+#[test]
+fn a_reader_without_anything_to_catch_up_on_learns_no_pace() {
+    let mut cursor = LiveCursor::new(0, QUIET);
+    cursor.accepted(0, T0);
+    // Records come minutes apart, and replay brings each at once.
+    for record in 0..3 {
+        let at = Duration::from_secs(600) * (record as u32 + 1);
+        assert_eq!(
+            cursor.replayed(record, 1, at),
+            Ok(Replayed::Deliver { skip: 0 })
+        );
+    }
+    let at = Duration::from_secs(1900);
+    cursor.accepted(9, at);
+    assert_eq!(cursor.deadline(), Some(at + QUIET));
 }
 
 #[test]
