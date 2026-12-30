@@ -308,6 +308,8 @@
 
 ### Fixed
 
+- A broker that stops normally no longer reports `producer shard queue
+  unavailable` when another broker still published to it.
 - Clients that stop taking replies no longer hold up the others. Once about
   16 consumers that read older records were stopped or cut off, a shard sent
   nothing to any client: with 20 of them, producers waited 27 s for a

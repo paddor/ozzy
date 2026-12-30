@@ -174,7 +174,11 @@ impl FrontendContext {
                 }
                 () = service.admission().policy_change() => {}
                 (publisher, socket, received) = publications.receive() => {
-                    receive_publications(service, serving, publisher, &socket, received)?;
+                    let result = receive_publications(service, serving, publisher, &socket, received);
+                    // A shard that stopped first has closed its queues.
+                    if !self.shutdown.is_closed() {
+                        result?;
+                    }
                 }
                 socket = publishers.ready() => publishers.retry(socket)?,
                 watched = subscribers.next() => subscribers.turn(watched).await?,
