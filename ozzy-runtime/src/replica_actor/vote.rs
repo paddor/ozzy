@@ -1,7 +1,6 @@
 //! A backup's vote to its primary: when it goes next, and the last one queued.
 
 use super::{ActorError, ReplicaActor};
-use crate::replica_transport::SendClass;
 use ozzy_replication::wire::Control;
 use std::time::Duration;
 
@@ -68,10 +67,8 @@ impl ReplicaActor {
             self.vote.at = at.saturating_add(retransmit);
             return Ok(());
         }
-        // A missing session or a full queue drops it; the next call retries.
-        let before = self.link.outbox.queued(primary, SendClass::Control);
-        self.control(primary, control)?;
-        if self.link.outbox.queued(primary, SendClass::Control) != before {
+        // Without a session it is dropped; the next call retries.
+        if self.control(primary, control)? {
             self.vote.last = Some((control, now));
         }
         Ok(())

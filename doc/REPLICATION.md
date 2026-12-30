@@ -46,7 +46,9 @@ terms.
 - The leader freezes offsets, canonical bytes, and digest before any
   asynchronous work. Followers check authority, chain, schema, application
   transition, and bounds before accepting.
-- Votes are cumulative and cannot skip a predecessor or change a digest.
+- Votes are cumulative and cannot skip a predecessor or change a digest. So are
+  commits. A newer one replaces an unsent older one: a busy link carries fewer, and
+  not outdated ones.
 - Transport receipt, queued I/O, and page-cache completion are not disk votes.
 - The leader replies from applied state, possibly before it announces COMMIT.
   Elections preserve that history. A retry after a leader change gets its
@@ -129,16 +131,19 @@ sequenceDiagram
 
 ## Leader change
 
-A broker suspects the leader when contact, commit progress, or storage
-progress times out. Any current-view COMMIT from the leader is contact,
-even one past the operations this copy holds. Storage stalls when an admitted write stays undurable,
-or when a journal command, such as a sync or maintenance step, is pending
-and the shard's storage lane completes no job for the primary timeout; such
-a command can hold new writes back. A long command whose jobs complete is
+A broker suspects the leader when contact, commit progress, or storage progress
+times out. Any current-view COMMIT from the leader is contact, even one past
+the operations this copy holds. Storage stalls when an admitted write stays
+undurable, or when a journal command, such as a sync or maintenance step, is
+pending and the shard's storage lane completes no job for the primary timeout;
+such a command can hold new writes back. A long command whose jobs complete is
 not a stall, nor is one that completes a job after the timeout passed. A
-suspicious leader stops heartbeats. In an election, a nonvoting recovery
-request from the view's primary is suspicion too: that primary cannot
-install its view.
+suspicious leader stops heartbeats. The event counters
+`suspected_silent_leader`, `suspected_silent_followers`,
+`suspected_stalled_storage`, `suspected_not_durable`, and
+`suspected_not_committed` tell why copies suspected their view. In an election,
+a nonvoting recovery request from the view's primary is suspicion too: that
+primary cannot install its view.
 
 A ready leader that gets no acknowledgment from either follower for the
 primary timeout is in doubt. Doubt alone moves no view: it only tells an

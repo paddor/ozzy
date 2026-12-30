@@ -45,11 +45,26 @@ pub(in crate::replicated::broker_links) struct Registry {
 #[derive(Clone, Debug)]
 pub(in crate::replicated::broker_links) struct Owner {
     pub(super) budget: Arc<Budget>,
-    pub(super) requests: Rc<Requests>,
+    pub(super) local: Rc<Local>,
 }
 
-pub(super) type Requests = RefCell<BTreeMap<RequestId, Request>>;
-type LocalOwners = BTreeMap<usize, std::rc::Weak<Requests>>;
+/// What the writers of one SDK owner share.
+#[derive(Debug, Default)]
+pub(super) struct Local {
+    pub(super) requests: RefCell<BTreeMap<RequestId, Request>>,
+    pub(super) buffers: RefCell<TurnBuffers>,
+}
+
+/// Buffers that a writer needs within one turn only. A client may write to
+/// hundreds of partitions, and each is a writer of its own.
+#[derive(Debug, Default)]
+pub(in crate::replicated) struct TurnBuffers {
+    pub(in crate::replicated) frames: crate::native_frames::ControlFrames,
+    pub(in crate::replicated) metadata: Vec<u8>,
+    pub(in crate::replicated) incoming: Vec<Message>,
+}
+
+type LocalOwners = BTreeMap<usize, std::rc::Weak<Local>>;
 
 thread_local! {
     // Cold bootstrap lookup only. Drivers retain their owner directly afterward.
@@ -72,27 +87,27 @@ impl Registry {
             "APPEND state left its SDK owner"
         );
         let key = Arc::as_ptr(&self.budget) as usize;
-        let requests = OWNERS.with(|owners| {
+        let local = OWNERS.with(|owners| {
             let mut owners = owners.borrow_mut();
             owners.retain(|_, owner| owner.strong_count() != 0);
             if let Some(owner) = owners.get(&key).and_then(std::rc::Weak::upgrade) {
                 owner
             } else {
-                let owner = Rc::new(RefCell::new(BTreeMap::new()));
+                let owner = Rc::new(Local::default());
                 owners.insert(key, Rc::downgrade(&owner));
                 owner
             }
         });
         Owner {
             budget: self.budget.clone(),
-            requests,
+            local,
         }
     }
 }
 
 impl Owner {
     pub(in crate::replicated::broker_links) fn fence(&self, broker: NodeId) {
-        self.requests.borrow_mut().retain(|_, request| {
+        self.local.requests.borrow_mut().retain(|_, request| {
             if request.broker != broker {
                 return true;
             }
@@ -104,7 +119,7 @@ impl Owner {
     }
 
     pub(super) fn forget(&self, writer: RequestId, confirmed: Option<u64>) {
-        self.requests.borrow_mut().retain(|_, request| {
+        self.local.requests.borrow_mut().retain(|_, request| {
             request.writer != writer || confirmed.is_some_and(|end| request.end > end)
         });
     }
@@ -120,7 +135,7 @@ impl Owner {
         let Some(id) = packet.envelope.request_id else {
             return false;
         };
-        let mut requests = self.requests.borrow_mut();
+        let mut requests = self.local.requests.borrow_mut();
         let Some(request) = requests.get_mut(&id) else {
             return false;
         };

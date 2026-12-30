@@ -224,8 +224,8 @@ impl Dispatcher {
                 binding,
                 next_reply_class: 0,
                 replies: [
-                    Queue::new(self.limits.replies.control).map_err(|_| SetupError::Allocation)?,
-                    Queue::new(self.limits.replies.data).map_err(|_| SetupError::Allocation)?,
+                    Queue::new(self.limits.replies.control).map_err(|_| SetupError::Limits)?,
+                    Queue::new(self.limits.replies.data).map_err(|_| SetupError::Limits)?,
                 ],
             },
         );

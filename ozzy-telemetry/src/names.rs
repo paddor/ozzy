@@ -318,6 +318,21 @@ events! {
         ReplicaPublicationQueueDrop => "replica_publication_queue_drop",
         /// Follower PUB frame arrived beyond the contiguous retained prefix.
         ReplicaPublicationGap => "replica_publication_gap",
+        /// Copy of a partition suspects its leader: it heard nothing from it
+        /// for the primary timeout.
+        SuspectedSilentLeader => "suspected_silent_leader",
+        /// Leader of a partition suspects itself: it heard no follower for
+        /// twice the primary timeout.
+        SuspectedSilentFollowers => "suspected_silent_followers",
+        /// Copy suspects its view: its own storage completed no work for the
+        /// primary timeout.
+        SuspectedStalledStorage => "suspected_stalled_storage",
+        /// Copy suspects its view: none of its writes became durable for the
+        /// primary timeout.
+        SuspectedNotDurable => "suspected_not_durable",
+        /// Copy suspects its view: no accepted write was committed for the
+        /// primary timeout.
+        SuspectedNotCommitted => "suspected_not_committed",
         /// Follower PUB admission refused a SUBSCRIBE of an unconfigured peer.
         FollowerSubscriptionRejected => "follower_subscription_rejected",
         /// Reader PUB admission refused a SUBSCRIBE: not a live topic the

@@ -307,6 +307,43 @@ fn one_destination_receives_replies_in_send_order_across_a_refusal() {
     assert_eq!(sent, [9, 1, 2]);
 }
 
+#[test]
+fn a_full_port_refuses_one_reply_a_turn_and_takes_the_rest_once_it_has_room() {
+    // The port takes 16 control replies.
+    let (mut service, mut port, _shard) = dispatcher(64);
+    let mut outbound = Outbound::new(34, 128 * 1024, limits());
+    for peer in 0..5 {
+        for id in 1..=8 {
+            let route = Bytes::copy_from_slice(&[10 + peer; 16]);
+            let frame = frame_id(Opcode::Commit, 0, id);
+            let mut frames: Vec<_> = (0..4).map(|part| frame.part_bytes(part).unwrap()).collect();
+            frames[0] = route;
+            send(&mut outbound, Message::multipart(frames)).unwrap();
+        }
+    }
+    let unsent = |outbound: &Outbound| {
+        let entries = outbound.slots.iter().flatten();
+        entries
+            .filter(|entry| matches!(entry.state, State::Ready(_)))
+            .count()
+    };
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let now = Duration::from_millis(1);
+    outbound.poll(&mut cx, &mut port, now).unwrap();
+    assert_eq!(unsent(&outbound), 24);
+    assert!(outbound.port_refused());
+    assert_eq!(outbound.held.len(), 3, "only the refused destinations wait");
+    assert_eq!(outbound.next_retry(now), None, "room wakes it, no timer");
+    // No time passes: whatever the dispatcher takes makes room for more.
+    for left in [8, 0] {
+        while service.poll_command().unwrap() {}
+        outbound.poll(&mut cx, &mut port, now).unwrap();
+        outbound.poll(&mut cx, &mut port, now).unwrap();
+        assert_eq!(unsent(&outbound), left);
+    }
+    assert!(!outbound.port_refused());
+}
+
 /// A shard waker that counts its wakes.
 #[derive(Default)]
 struct Count(std::sync::atomic::AtomicUsize);

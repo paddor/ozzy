@@ -49,7 +49,7 @@ impl Bounds {
             .iter()
             .any(|&size| size == 0 || u32::try_from(size).is_err())
             || self.max_producers == 0
-            || self.inflight_appends == 0
+            || !(1..=ozzy_proto::append::RETAINED_APPENDS).contains(&self.inflight_appends)
             || self.batch_target_bytes == 0
         {
             return None;

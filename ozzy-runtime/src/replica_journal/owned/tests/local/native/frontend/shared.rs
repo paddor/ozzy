@@ -48,7 +48,7 @@ struct ReaderTraffic {
 )]
 struct Harness {
     local: NodeId,
-    service: Service,
+    service: Box<Service>,
     input: TestInput,
     waiting: Option<DataInput>,
     session: Option<LinkSessionId>,
@@ -61,7 +61,7 @@ struct Harness {
     publications: std::collections::VecDeque<Message>,
     compressed_appends: usize,
     controller: Controller,
-    actors: PartitionActors,
+    actors: Box<PartitionActors>,
     group: GroupId,
     groups: Vec<GroupId>,
     held_io: BTreeSet<ozzy_io::simulation::JobId>,

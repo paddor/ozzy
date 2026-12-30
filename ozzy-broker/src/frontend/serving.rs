@@ -12,7 +12,7 @@ use super::{FollowerRoutes, FrontendContext, StartupError, error, followers::Fol
 mod ingress;
 mod publishers;
 mod subscribers;
-use ingress::Ingress;
+use ingress::{Ingress, TURN_BYTES, TURN_MESSAGES};
 use publishers::Publishers;
 use subscribers::Subscribers;
 pub(super) use subscribers::{Monitors, monitor_capacity};
@@ -173,8 +173,8 @@ impl FrontendContext {
                     data.receive(service, message.map_err(failure)?).await?;
                 }
                 () = service.admission().policy_change() => {}
-                (publisher, received) = publications.receive() => {
-                    receive_publication(service, serving, publisher, received)?;
+                (publisher, socket, received) = publications.receive() => {
+                    receive_publications(service, serving, publisher, &socket, received)?;
                 }
                 socket = publishers.ready() => publishers.retry(socket)?,
                 watched = subscribers.next() => subscribers.turn(watched).await?,
@@ -235,22 +235,47 @@ fn retry_handshakes(
     Ok(())
 }
 
+/// Admit a publication, and what waits behind it up to one turn.
+fn receive_publications(
+    service: &mut Service,
+    serving: Serving<'_>,
+    publisher: NodeId,
+    socket: &omq_tokio::Socket,
+    received: Result<omq_tokio::Message, omq_tokio::Error>,
+) -> Result<(), StartupError> {
+    let mut next = Some(received.map_err(failure)?);
+    let (mut messages, mut bytes) = (0, 0usize);
+    while let Some(message) = next.take() {
+        messages += 1;
+        bytes = bytes.saturating_add(message.max_message_size_len());
+        receive_publication(service, serving, publisher, &message)?;
+        if messages < TURN_MESSAGES && bytes < TURN_BYTES {
+            next = match socket.try_recv() {
+                Ok(message) => Some(message),
+                // The next wait for a publication reports a closed socket.
+                Err(omq_tokio::Error::WouldBlock | omq_tokio::Error::Closed) => None,
+                Err(error) => return Err(failure(error)),
+            };
+        }
+    }
+    Ok(())
+}
+
 /// Admit one follower publication. PUB receive is lossy; it never holds a
 /// source on capacity, and only fatal admission failures stop the frontend.
 fn receive_publication(
     service: &mut Service,
     serving: Serving<'_>,
     publisher: NodeId,
-    received: Result<omq_tokio::Message, omq_tokio::Error>,
+    message: &omq_tokio::Message,
 ) -> Result<(), StartupError> {
-    let message = received.map_err(failure)?;
     ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::DispatcherReceived);
     // A simulated network partition drops what the cut peers publish.
     #[cfg(feature = "simulation")]
     if !serving.cut.hears(publisher) {
         return Ok(());
     }
-    if let Ok((message, retained)) = serving.buffers.prepare_borrowed(&message)
+    if let Ok((message, retained)) = serving.buffers.prepare_borrowed(message)
         && let Err(reason) = service.receive_publication(publisher, &message, retained)
         && fatal(&reason)
     {

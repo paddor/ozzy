@@ -120,7 +120,7 @@ impl Default for ResourceLimits {
         Self {
             max_topics: 1024,
             max_partitions: 65_536,
-            max_clients: 128,
+            max_clients: 1024,
         }
     }
 }

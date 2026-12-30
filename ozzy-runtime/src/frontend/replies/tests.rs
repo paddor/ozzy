@@ -270,45 +270,49 @@ fn a_stalled_peer_keeps_copies_of_small_control_frames() {
             &self.bytes
         }
     }
-    let frame = |bytes: usize, owner: &std::sync::Arc<()>| {
-        Message::multipart([
-            Bytes::from_static(b"route"),
-            Bytes::from_owner(Owned {
-                bytes: vec![7; bytes],
-                _owner: owner.clone(),
-            }),
-        ])
+    let (mut dispatcher, _lanes, _, peer) = fixture();
+    let mut held_after = |class, opcode, bytes: usize| {
+        let owner = std::sync::Arc::new(());
+        let frame = Bytes::from_owner(Owned {
+            bytes: vec![7; bytes],
+            _owner: owner.clone(),
+        });
+        let envelope = Envelope {
+            opcode,
+            response: false,
+            request_id: None,
+            sender: NodeId::from_bytes([9; 16]),
+            session: Some(peer.session),
+        };
+        let data = class == Class::Data;
+        let (metadata, payload) = if data { (0, bytes) } else { (bytes, 0) };
+        let header = envelope
+            .encode_header(metadata, payload, EnvelopeLimits::default())
+            .unwrap();
+        let mut frames = [frame, Bytes::new()];
+        if data {
+            frames.reverse();
+        }
+        let [metadata, payload] = frames;
+        let route = Bytes::copy_from_slice(peer.peer.as_bytes());
+        let message = [route, Bytes::copy_from_slice(&header), metadata, payload];
+        dispatcher
+            .try_reply(class, Message::multipart(message))
+            .unwrap();
+        // One reference is the test's own.
+        let queued = std::sync::Arc::strong_count(&owner) - 1;
+        dispatcher
+            .flush_replies(|message| {
+                assert_eq!(
+                    message.part_slice(2 + usize::from(data)).unwrap().len(),
+                    bytes
+                );
+                Ok(())
+            })
+            .unwrap();
+        queued
     };
-    let mut queued = Vec::new();
-    let mut admit = |message| {
-        queued.push(message);
-        Ok(())
-    };
-
-    let small = std::sync::Arc::new(());
-    send_control(frame(128, &small), &mut admit).unwrap();
-    assert_eq!(std::sync::Arc::strong_count(&small), 1, "only a copy stays");
-
-    let large = std::sync::Arc::new(());
-    send_control(frame(CONTROL_COPY_BYTES + 1, &large), &mut admit).unwrap();
-    assert_eq!(
-        std::sync::Arc::strong_count(&large),
-        2,
-        "its charge follows"
-    );
-
-    let refused = std::sync::Arc::new(());
-    let Err(TrySendError::Full(original)) = send_control(frame(128, &refused), &mut |message| {
-        Err(TrySendError::Full(message))
-    }) else {
-        panic!("a full socket must refuse the frame");
-    };
-    assert_eq!(
-        std::sync::Arc::strong_count(&refused),
-        2,
-        "still the original"
-    );
-    assert_eq!(original.part_slice(1), Some([7; 128].as_slice()));
-    assert_eq!(queued[0].part_slice(0), Some(b"route".as_slice()));
-    assert_eq!(queued[0].part_slice(1), Some([7; 128].as_slice()));
+    assert_eq!(held_after(Class::Control, Opcode::Commit, 128), 0);
+    // A payload stays charged until it is sent.
+    assert_eq!(held_after(Class::Data, Opcode::Ops, 128), 1);
 }

@@ -11,14 +11,12 @@ mod reserve;
 mod scheduler;
 mod storage_check;
 mod upkeep;
-mod waits;
 mod waves;
 use bootstrap::Bootstrap;
 use build::build;
 use leads::Leads;
 use leave::Leave;
 use partitions::Partitions;
-use waits::Waits;
 
 use super::{
     Binding, Registration, Standing,
@@ -44,7 +42,7 @@ use std::{
     collections::BTreeMap,
     future::{Future, poll_fn},
     sync::Arc,
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -58,6 +56,21 @@ struct Lanes {
     incoming: [DataReceiver; 4],
     /// One input per lane that its actor could not take yet.
     pending: [Option<DataInput>; 4],
+}
+
+impl Lanes {
+    /// Whether a turn can take an input. A lane whose last input its actor
+    /// could not take yet waits for that one first.
+    fn poll_ready(&mut self, cx: &Context<'_>) -> Poll<Result<(), StartupError>> {
+        for lane in [3, 2, 1, 0] {
+            if self.pending[lane].is_none()
+                && let Poll::Ready(ready) = self.incoming[lane].poll_ready(cx)
+            {
+                return Poll::Ready(ready.map_err(failure));
+            }
+        }
+        Poll::Pending
+    }
 }
 
 /// How far the partitions follow the frontend's links and the clock guard.
@@ -238,16 +251,24 @@ impl State {
         Ok(())
     }
 
-    /// Answer one received admin query. A stopped admin owner stops the
+    /// Answer an admin query, if one came. A stopped admin owner stops the
     /// listening.
-    fn observe_admin(&mut self, query: Result<waits::AdminQuery, omq_tokio::Error>) {
-        let (id, request) = match query {
-            Ok(Some(query)) => query,
-            Ok(None) => return,
-            Err(_) => return self.admin = None,
+    fn poll_admin(&mut self, cx: &Context<'_>) -> Poll<()> {
+        let query = match &mut self.admin {
+            Some(admin) => ready!(admin.poll_query(cx)),
+            None => return Poll::Pending,
         };
+        match query {
+            Ok(Some((id, request))) => self.answer_admin(id, &request),
+            Ok(None) => {}
+            Err(_) => self.admin = None,
+        }
+        Poll::Ready(())
+    }
+
+    fn answer_admin(&mut self, id: u64, request: &Request) {
         let reply = match request {
-            Request::MoveLeader { group, to } => match self.actors.hand_over(group, to) {
+            &Request::MoveLeader { group, to } => match self.actors.hand_over(group, to) {
                 Ok(()) => Reply::LeaderMoving,
                 Err(error @ HandoverError::Target) => Reply::refused(RefusalKind::Invalid, error),
                 Err(error) => Reply::refused(RefusalKind::Busy, error),
@@ -321,7 +342,7 @@ async fn serve(
 ) -> Result<(), StartupError> {
     let start = state.config.clocks.time.start();
     let mut alarm = start.alarm();
-    // Waits live until they complete, so a turn re-registers no idle waker.
+    // Kept until they complete, so a turn re-registers no idle waker.
     let shutdown = shard.shutdown.closed();
     tokio::pin!(shutdown);
     let links = binding.links.clone();
@@ -330,11 +351,9 @@ async fn serve(
     let mut clock_changed = Box::pin(clock.changed_after(clock.generation()));
     let beats = state.config.beats.clone();
     let mut beats_changed = Box::pin(beats_changed_after(beats.as_ref()));
-    let mut waits = Waits::default();
     let mut leave = Leave::new(state);
     loop {
         let port_generation = binding.port.generation();
-        waits.arm(state);
         let port = binding.port.changed_after(port_generation);
         tokio::pin!(port);
         let before = *standing.borrow();
@@ -359,7 +378,10 @@ async fn serve(
                 {
                     return Poll::Ready(Ok(()));
                 }
-                waits.poll_input(state, cx)
+                if state.poll_admin(cx).is_ready() {
+                    return Poll::Ready(Ok(()));
+                }
+                state.lanes.poll_ready(cx)
             }) => {
                 if !shard.shutdown.is_closed() {
                     result?;

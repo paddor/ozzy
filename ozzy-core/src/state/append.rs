@@ -223,24 +223,27 @@ impl CanonicalState {
         if !batch.nonzero_message_ids {
             return Err(StateError::ZeroValue("message"));
         }
+        let new_span = producer.needs_result_span(batch.first_offset);
+        let full = producer.result_spans().len() >= self.limits.max_producer_retry_spans;
         Ok(AppendCursor {
             partition: batch.partition,
             producer: batch.producer_id,
             first_sequence: batch.first_sequence,
             first_offset: batch.first_offset,
             records: count,
-            new_span: producer.needs_result_span(batch.first_offset),
-            evict: false,
+            new_span,
+            evict: new_span && full,
             next_sequence,
             next_offset,
         })
     }
 
-    /// Charge each batch's new result span against the limit. At the limit,
-    /// a batch's producer drops its own oldest span for the new one.
+    /// Charge each batch's new result span against the shared limit. At a
+    /// limit, a batch's producer drops its own oldest span for the new one.
     fn plan_retry_spans(&self, cursors: &mut [AppendCursor]) -> Result<(), StateError> {
         let mut total = self.retry_span_count;
-        for cursor in cursors.iter_mut().filter(|cursor| cursor.new_span) {
+        let added = |cursor: &&mut AppendCursor| cursor.new_span && !cursor.evict;
+        for cursor in cursors.iter_mut().filter(added) {
             if total < self.limits.max_retry_spans {
                 total += 1;
                 continue;

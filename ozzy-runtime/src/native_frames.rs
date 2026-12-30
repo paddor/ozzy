@@ -6,26 +6,30 @@ use omq_tokio::{Message, MessagePool};
 
 const CONTROL_CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_CHUNKS: usize = 4;
+const CONTROL_MESSAGES: usize = 256;
 
-/// Bounded reusable control storage for record-at-a-time writer sessions.
+/// Bounded reusable control storage for the writers of one owner.
 /// Sharing storage never delays a send or combines messages. Pinned or oversized
 /// controls use the ordinary allocation path instead of growing the pool.
 #[derive(Debug)]
 pub(crate) struct ControlFrames {
-    chunks: [BytesMut; CONTROL_CHUNKS],
+    /// Up to `CONTROL_CHUNKS`, each allocated when the others have no room.
+    chunks: Vec<BytesMut>,
     current: usize,
     messages: MessagePool,
 }
 
-impl ControlFrames {
-    pub(crate) fn new(message_capacity: usize) -> Self {
+impl Default for ControlFrames {
+    fn default() -> Self {
         Self {
-            chunks: std::array::from_fn(|_| BytesMut::with_capacity(CONTROL_CHUNK_BYTES)),
+            chunks: Vec::new(),
             current: 0,
-            messages: MessagePool::new(message_capacity.min(8192), 4),
+            messages: MessagePool::new(CONTROL_MESSAGES, 4),
         }
     }
+}
 
+impl ControlFrames {
     pub(crate) fn message(
         &mut self,
         route: &[u8],
@@ -53,8 +57,8 @@ impl ControlFrames {
         if bytes > CONTROL_CHUNK_BYTES {
             return None;
         }
-        for distance in 0..CONTROL_CHUNKS {
-            let index = (self.current + distance) % CONTROL_CHUNKS;
+        for distance in 0..self.chunks.len() {
+            let index = (self.current + distance) % self.chunks.len();
             let chunk = &mut self.chunks[index];
             // Each split leaves an empty mutable tail. Reclaiming cannot
             // overwrite any prefix still held by an immutable frame.
@@ -63,7 +67,12 @@ impl ControlFrames {
                 return Some(index);
             }
         }
-        None
+        if self.chunks.len() == CONTROL_CHUNKS {
+            return None;
+        }
+        self.current = self.chunks.len();
+        (self.chunks).push(BytesMut::with_capacity(CONTROL_CHUNK_BYTES));
+        Some(self.current)
     }
 }
 
@@ -132,7 +141,7 @@ mod tests {
 
     #[test]
     fn pooled_controls_reclaim_only_after_every_frame_is_released() {
-        let mut pool = ControlFrames::new(4);
+        let mut pool = ControlFrames::default();
         let payload = Bytes::from(vec![7; 128]);
         let mut frames = Vec::new();
         let mut pointers = Vec::new();
@@ -182,7 +191,7 @@ mod tests {
 
     #[test]
     fn pooled_controls_handle_empty_and_oversized_metadata() {
-        let mut pool = ControlFrames::new(4);
+        let mut pool = ControlFrames::default();
         for size in [0, 1, 62, 128, CONTROL_CHUNK_BYTES, CONTROL_CHUNK_BYTES + 1] {
             let metadata = vec![6; size];
             let expected = message(&[], [4; 64], &metadata, Bytes::new());

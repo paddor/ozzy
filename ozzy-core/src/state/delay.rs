@@ -175,7 +175,8 @@ impl CanonicalState {
             .require_partition(batch.partition)?
             .producer(batch.producer_id)
             .map_or(0, |producer| producer.result_spans().len());
-        let evict = self.retry_span_evictions(held, 1)?;
+        let own = (held + 1).saturating_sub(self.limits.max_producer_retry_spans);
+        let evict = self.retry_span_evictions(held, 1)?.max(own.min(1));
         let latest = time.saturating_add(delay.max_delay_millis.get());
         let bytes = held_records(op_number, value, latest)?
             .iter()

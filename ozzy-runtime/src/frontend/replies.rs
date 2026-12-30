@@ -11,7 +11,7 @@ use crate::replica_transport::{QueueLimits, SendAttempt};
 mod ready;
 pub(super) use ready::Ready;
 
-/// Largest control frame copied at socket admission.
+/// Largest control frame copied when it is queued.
 const CONTROL_COPY_BYTES: usize = 4096;
 
 /// Per-peer queued frame bounds. Full backing allocations remain the payload
@@ -69,7 +69,9 @@ impl Dispatcher {
         if class == Class::Control && queue.contains(&message, 0) {
             return Ok(());
         }
-        queue.messages.push_back((message, bytes));
+        queue
+            .messages
+            .push_back((own_control(class, message), bytes));
         queue.bytes += bytes;
         if !self.ready.is_blocked(to, index(class)) {
             self.ready.mark(to);
@@ -286,11 +288,7 @@ fn flush_class(
     class: usize,
     try_send: &mut impl FnMut(Message) -> Result<(), TrySendError>,
 ) -> Result<SendAttempt, omq_tokio::Error> {
-    let attempt = if class == index(Class::Control) {
-        peer.replies[class].flush(&mut |message| send_control(message, try_send))?
-    } else {
-        peer.replies[class].flush(try_send)?
-    };
+    let attempt = peer.replies[class].flush(try_send)?;
     match attempt {
         SendAttempt::Submitted => {
             crate::profiling::event(crate::profiling::Event::DispatcherReplySent);
@@ -307,23 +305,15 @@ fn flush_class(
     Ok(attempt)
 }
 
-/// Give OMQ a copy of a small control frame. OMQ keeps what it queued for a
-/// stalled peer until that peer reads it, and an alias would hold the shard's
-/// small control budget for that long, stopping votes and replies to every
-/// other peer. The socket's message bound still limits the copies. A refused
-/// frame stays the original, so its charge lasts until it is sent.
-fn send_control(
-    message: Message,
-    try_send: &mut impl FnMut(Message) -> Result<(), TrySendError>,
-) -> Result<(), TrySendError> {
-    if message.byte_len() > CONTROL_COPY_BYTES {
-        return try_send(message);
+/// Queue a copy of a small control frame. For a stalled peer it stays queued
+/// here and in OMQ until that peer reads it, and an alias would hold the
+/// shard's small control budget for that long, stopping votes and replies to
+/// every other peer. The queue's and the socket's bounds limit the copies.
+fn own_control(class: Class, message: Message) -> Message {
+    if class == Class::Data || message.byte_len() > CONTROL_COPY_BYTES {
+        return message;
     }
-    let copy = Message::multipart(message.slices().map(Bytes::copy_from_slice));
-    match try_send(copy) {
-        Err(TrySendError::Full(_)) => Err(TrySendError::Full(message)),
-        result => result,
-    }
+    Message::multipart(message.slices().map(Bytes::copy_from_slice))
 }
 
 const fn index(class: Class) -> usize {

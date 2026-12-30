@@ -1,12 +1,10 @@
 //! Group validation against staged identities, and installation of the result.
 
-use std::borrow::Cow;
-
 use ozzy_journal::operation::{AppendBatchSummary, AppendResults, AppendSummary, OperationBody};
 
 use super::super::{
     CanonicalState, IdentityClaim, IdentityIndex, IdentityIndexError, IdentityKey,
-    MemoryIdentityIndex, StateError, TransitionPlan,
+    MemoryIdentityIndex, StateError, TransitionPlan, excerpt::Reads,
 };
 use super::{CanonicalImages, CanonicalImagesError, PreparedCanonicalGroup};
 
@@ -25,7 +23,8 @@ where
         operations: &[(u64, OperationBody<'_>)],
     ) -> Result<PreparedCanonicalGroup, CanonicalImagesError> {
         self.prepare_group_with(
-            operations.iter(),
+            &operations.iter(),
+            |reads, (_, body)| reads.operation(body),
             |(number, body), candidate, identities| candidate.prepare(*number, body, identities),
         )
     }
@@ -36,9 +35,15 @@ where
         &self,
         operations: &[(u64, AppendSummary)],
     ) -> Result<PreparedCanonicalGroup, CanonicalImagesError> {
-        self.prepare_group_with(operations.iter(), |(number, summary), candidate, _| {
-            candidate.prepare_append_summary(*number, summary)
-        })
+        self.prepare_group_with(
+            &operations.iter(),
+            |reads, (_, summary)| {
+                for batch in summary.batches() {
+                    reads.append(batch, 1);
+                }
+            },
+            |(number, summary), candidate, _| candidate.prepare_append_summary(*number, summary),
+        )
     }
 
     /// Validate resolved attempt metadata without materializing stored payloads.
@@ -47,14 +52,19 @@ where
         &self,
         bodies: &[(u64, AppendBatchSummary, AppendResults<'_>)],
     ) -> Result<PreparedCanonicalGroup, CanonicalImagesError> {
-        self.prepare_group_with(bodies.iter(), |&(number, batch, results), candidate, _| {
-            candidate.prepare_resolved_append_summary(number, batch, results)
-        })
+        self.prepare_group_with(
+            &bodies.iter(),
+            |reads, (_, batch, results)| reads.append(batch, results.runs().count()),
+            |&(number, batch, results), candidate, _| {
+                candidate.prepare_resolved_append_summary(number, batch, results)
+            },
+        )
     }
 
     fn prepare_group_with<T>(
         &self,
-        items: impl ExactSizeIterator<Item = T>,
+        items: &(impl ExactSizeIterator<Item = T> + Clone),
+        read: impl Fn(&mut Reads, T),
         mut prepare: impl FnMut(
             T,
             &CanonicalState,
@@ -65,17 +75,25 @@ where
         if self.pending.len().saturating_add(count) > self.pending_capacity {
             return Err(CanonicalImagesError::PendingCapacity);
         }
-        let mut candidate = Cow::Borrowed(&self.speculative);
+        // Later operations see earlier ones through a copy of what they read.
+        let mut changed = None;
         let mut identities = StagedIdentityIndex::new(self.speculative_identities());
         let mut plans = Vec::with_capacity(count);
-        for (index, item) in items.enumerate() {
-            let plan = prepare(item, &candidate, &identities)?;
+        for (index, item) in items.clone().enumerate() {
+            let candidate = changed.as_ref().unwrap_or(&self.speculative);
+            let plan = prepare(item, candidate, &identities)?;
             if index + 1 == count {
                 identities
                     .check_capacity(plan.identity_claims().len())
                     .map_err(StateError::from)?;
             } else {
-                candidate.to_mut().apply(plan.clone(), &mut identities)?;
+                changed
+                    .get_or_insert_with(|| {
+                        let mut reads = Reads::default();
+                        items.clone().for_each(|item| read(&mut reads, item));
+                        reads.excerpt(&self.speculative)
+                    })
+                    .apply(plan.clone(), &mut identities)?;
             }
             plans.push(plan);
         }

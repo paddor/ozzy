@@ -25,11 +25,13 @@ impl Publications {
         })
     }
 
-    pub(super) async fn receive(&mut self) -> (NodeId, Result<Message, omq_tokio::Error>) {
+    /// The next publication, with its publisher and the socket that has the
+    /// ones behind it.
+    pub(super) async fn receive(&mut self) -> (NodeId, Socket, Result<Message, omq_tokio::Error>) {
         match self.waits.next().await {
             Some((broker, socket, message)) => {
-                self.waits.push(Self::wait(broker, socket));
-                (broker, message)
+                self.waits.push(Self::wait(broker, socket.clone()));
+                (broker, socket, message)
             }
             None => std::future::pending().await,
         }
@@ -105,6 +107,16 @@ pub(super) struct Followers {
 }
 
 impl Followers {
+    /// No connections, only the routes.
+    #[cfg(test)]
+    pub(super) const fn unconnected(routes: FollowerRoutes) -> Self {
+        Self {
+            repair: BTreeMap::new(),
+            subscribers: BTreeMap::new(),
+            routes,
+        }
+    }
+
     pub(super) async fn open(
         frontend: &FrontendContext,
         routes: FollowerRoutes,
@@ -289,7 +301,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             let mut received = Vec::new();
             for _ in 0..16 {
-                let (broker, message) = inputs.receive().await;
+                let (broker, _, message) = inputs.receive().await;
                 assert_eq!(message.unwrap().part_slice(0), Some(b"ready".as_slice()));
                 received.push(broker);
             }

@@ -102,17 +102,22 @@ pub(super) struct Outbound {
     envelope: EnvelopeLimits,
     /// Partitions whose send was refused as full.
     waiting: Waiting,
-    /// The port refused a reply or publication in the last poll. Only then
-    /// does returning port capacity need to wake the shard.
-    port_refused: bool,
+    /// The port refused a publication in the last poll.
+    publication_refused: bool,
+    /// The port refused a data or control reply in the last poll. All
+    /// destinations share its room, so that poll offered no other one.
+    reply_refused: [bool; 2],
     results: Arc<Results>,
     /// `results` as a waker, for polling requests.
     waker: Waker,
 }
 
-/// Most replies of one destination class on their way.
-fn most(class: Class) -> usize {
-    if class == Class::Data { 4 } else { 8 }
+/// Most replies of one destination class on their way from one shard.
+pub(super) const fn most(class: Class) -> usize {
+    match class {
+        Class::Data => 4,
+        Class::Control => 8,
+    }
 }
 
 /// What a reply is charged to its destination class.
@@ -150,7 +155,8 @@ impl Outbound {
             publications: Publications::default(),
             envelope,
             waiting: Waiting::default(),
-            port_refused: false,
+            publication_refused: false,
+            reply_refused: [false; 2],
             waker: Waker::from(results.clone()),
             results,
         }
@@ -158,7 +164,7 @@ impl Outbound {
 
     /// Whether returning port capacity should wake the shard.
     pub(super) fn port_refused(&self) -> bool {
-        self.port_refused
+        self.publication_refused || self.reply_refused != [false; 2]
     }
 
     /// Take a message on its way. A refused one wakes `cx` once there is room.
@@ -254,7 +260,8 @@ impl Outbound {
             .map_err(failure)?;
         drop(collecting);
         let published = self.publications.poll(port, now)?;
-        self.port_refused = published.refused;
+        self.publication_refused = published.refused;
+        self.reply_refused = [false; 2];
         // Visit the oldest entries first, at most 64 per turn. One destination
         // class is handed over in send order: once its oldest unsent reply
         // stays unsent, its later replies wait for a following turn.
@@ -347,7 +354,9 @@ impl Outbound {
         now: Duration,
     ) -> Result<Entry, StartupError> {
         let destination = (entry.peer, entry.class);
+        let class = usize::from(entry.class != Class::Data);
         if now >= entry.retry
+            && !self.reply_refused[class]
             && !self.held.contains(&destination)
             && let State::Ready(message) = entry.state
         {
@@ -357,8 +366,8 @@ impl Outbound {
                     ozzy_runtime::profiling::event(
                         ozzy_runtime::profiling::Event::ShardPortRefusal,
                     );
-                    entry.retry = now.saturating_add(Duration::from_millis(10));
-                    self.port_refused = true;
+                    // Returning port capacity wakes the shard.
+                    self.reply_refused[class] = true;
                     State::Ready(message)
                 }
                 Err((error, _)) => return Err(failure(error)),

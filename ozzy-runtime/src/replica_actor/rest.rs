@@ -206,7 +206,8 @@ impl ReplicaActor {
         };
         let to = self.peer(voter);
         self.rest.spoke = Some((commit.scope, source.epoch));
-        self.control(to, Control::Rest { commit, source })
+        self.control(to, Control::Rest { commit, source })?;
+        Ok(())
     }
 
     /// Settle what a control from `voter` means for the rest. An offer or

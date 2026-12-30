@@ -50,6 +50,7 @@ ozzy-io-aio.workspace = true
 ozzy = { path = "../ozzy" }
 ozzy-sim = { workspace = true, features = ["broker"] }
 loom = "0.7"
+pin-project-lite.workspace = true
 ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-runtime = { workspace = true, features = ["simulation"] }
 tokio = { workspace = true, features = ["test-util"] }

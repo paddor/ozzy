@@ -290,10 +290,8 @@ impl ReplicaActor {
         if !repeat && self.work.announcements.knows(voter, commit) {
             return Ok(());
         }
-        // A missing session or a full queue drops it; the next call retries.
-        let before = self.link.outbox.queued(to, SendClass::Control);
-        self.control(to, Control::Commit(commit))?;
-        if self.link.outbox.queued(to, SendClass::Control) != before {
+        // Without a session it is dropped; the next call retries.
+        if self.control(to, Control::Commit(commit))? {
             self.work.announcements.sent(voter, commit);
         }
         Ok(())

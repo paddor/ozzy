@@ -23,6 +23,8 @@ mod completion;
 mod inbox;
 #[path = "../src/replicated/broker_links/routing/interest.rs"]
 mod interest;
+#[path = "../src/on_wake.rs"]
+mod on_wake;
 #[path = "../src/replicated/writer/pending.rs"]
 mod pending;
 #[path = "../src/replicated/processing/progress.rs"]
@@ -37,7 +39,7 @@ mod wanted;
 mod woken;
 
 use loom::sync::Arc;
-use loom::sync::atomic::{AtomicBool, Ordering};
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use loom::thread;
 use ozzy_proto::{ProducerId, append::AppendDisposition};
 use ozzy_runtime::replicated::{
@@ -350,6 +352,42 @@ fn a_wake_racing_a_partition_visit_is_seen_or_left_marked() {
             seen || (mark.is_set() && later == [1]),
             "the wake was neither seen nor kept with its bit"
         );
+    });
+}
+
+/// Two pieces of work, each published before its wake. The owner looks once,
+/// then looks again only if the kept future woke meanwhile.
+#[test]
+fn a_kept_future_that_woke_is_polled_again_and_sees_the_work() {
+    loom::model(|| {
+        let work = Arc::new(AtomicUsize::new(0));
+        let task = Arc::new(loom::future::AtomicWaker::new());
+        let kept = || {
+            let (work, task) = (work.clone(), task.clone());
+            std::future::poll_fn(move |cx: &mut Context<'_>| {
+                task.register(cx.waker().clone());
+                match work.load(Ordering::Acquire) {
+                    2 => Poll::Ready(()),
+                    _ => Poll::Pending,
+                }
+            })
+        };
+        let producer = {
+            let (work, task) = (work.clone(), task.clone());
+            thread::spawn(move || {
+                for _ in 0..2 {
+                    work.fetch_add(1, Ordering::AcqRel);
+                    task.wake();
+                }
+            })
+        };
+        let mut wait = on_wake::OnWake::default();
+        let cx = Context::from_waker(std::task::Waker::noop());
+        let mut done = wait.poll(&cx, kept).is_ready() || wait.poll(&cx, kept).is_ready();
+        producer.join().unwrap();
+        // The future woke for the work it did not see.
+        done = done || wait.poll(&cx, kept).is_ready();
+        assert!(done, "a wake was lost between two polls");
     });
 }
 

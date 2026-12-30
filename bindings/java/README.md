@@ -163,7 +163,7 @@ public API has Javadoc.
 - `Capacity` defaults to one producer and one consumer per client. Raise it
   for more open handles.
 - `Batching` defaults to one 64 KiB APPEND in flight per partition. For
-  throughput, raise its target and `inflightAppends`, and `Limits.records`
+  throughput, raise its target and `inflightAppends` (up to 64), and `Limits.records`
   (64 by default). Full batches go out while earlier ones await confirmation.
 - `Batching.pendingBytes` bounds each producer's unconfirmed bytes across
   all partitions; `send` waits beyond it. 0 (the default) bounds each

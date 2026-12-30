@@ -20,6 +20,8 @@ pub mod frontend;
 pub mod log;
 pub mod memory;
 mod native_frames;
+mod on_wake;
+pub use on_wake::OnWake;
 mod peer_sessions;
 pub use ozzy_telemetry as profiling;
 mod reader_service;

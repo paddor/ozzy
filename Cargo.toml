@@ -132,6 +132,8 @@ debug = "line-tables-only"
 [profile.release]
 debug = "line-tables-only"
 lto = "thin"
+# A broker confirms a third more single records with it.
+codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2

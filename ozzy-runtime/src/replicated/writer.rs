@@ -70,7 +70,8 @@ pub struct WriterConfig {
     /// Maximum concurrent producer handles. All handles share bounded admission.
     pub max_producers: usize,
     /// Maximum APPEND requests awaiting full confirmation across all handles.
-    /// Nonzero. Partial confirmations keep their request slot occupied. Only
+    /// At least 1, at most [`ozzy_proto::append::RETAINED_APPENDS`].
+    /// Partial confirmations keep their request slot occupied. Only
     /// full batches and flushes use more than one slot.
     /// Separate from finite producer inboxes and OMQ transport queues.
     pub inflight_appends: usize,
@@ -114,8 +115,7 @@ impl WriterConfig {
                 .and_then(|bytes| bytes.checked_mul(self.max_producers))
                 .is_none()
             || self.max_producers == 0
-            || self.inflight_appends == 0
-            || self.inflight_appends > u32::MAX as usize
+            || !(1..=ozzy_proto::append::RETAINED_APPENDS).contains(&self.inflight_appends)
             || self
                 .limits
                 .max_records

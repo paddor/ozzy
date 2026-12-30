@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 mod budget;
 mod registry;
 use budget::{Cost, Lease};
+pub(in crate::replicated) use registry::TurnBuffers;
 pub(super) use registry::{Owner, Registry};
 use registry::{Request, Stream};
 
@@ -160,6 +161,11 @@ impl Connection {
         self.links.clock()
     }
 
+    /// The buffers of this owner's writers. No writer keeps them across an await.
+    pub(in crate::replicated) fn buffers(&self) -> std::cell::RefMut<'_, TurnBuffers> {
+        self.registry.local.buffers.borrow_mut()
+    }
+
     pub(in crate::replicated) fn reservation(&self) -> Reservation {
         Reservation {
             _lease: self.stream.memory.clone(),
@@ -296,7 +302,7 @@ impl Connection {
         };
         let tracked = track(&message, &lease, Some(&self.stream.memory), false);
         let id = outgoing.id;
-        let mut requests = registry.requests.borrow_mut();
+        let mut requests = registry.local.requests.borrow_mut();
         if requests.contains_key(&id) {
             return Err(configuration("duplicate shared APPEND request ID"));
         }
@@ -319,7 +325,7 @@ impl Connection {
                 Ok(())
             }
             Err(error) => {
-                registry.requests.borrow_mut().remove(&id);
+                registry.local.requests.borrow_mut().remove(&id);
                 match error {
                     TrySendError::Full(returned) => {
                         drop(returned);

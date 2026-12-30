@@ -253,13 +253,16 @@ fn a_copy_that_never_fits_stays_a_voter_and_asks_seldom() {
         cluster.come_back(0);
         assert!(cluster.runs_short(CheckpointWait::Unfit), "forgery {index}");
         cluster.wait_out(15);
+        // It may have asked twice before the first offer came.
+        let offers = cluster.offers();
+        assert!(offers <= 2, "{offers}");
         // The others go on without it. It cannot follow, and holds nobody up.
         // That its history is retired is enough to know of its primary.
         cluster.append(0, NEXT);
         cluster.transport.drops = Some(Opcode::Commit);
         cluster.wait_out(15);
         cluster.transport.drops = None;
-        assert_eq!(cluster.offers(), 1);
+        assert_eq!(cluster.offers(), offers);
         assert_ne!(cluster.status(COPY).normal, None);
         let sent = cluster.transport.sent.as_ref().unwrap();
         assert!(!sent.contains(&(COPY, Opcode::ExitView)));

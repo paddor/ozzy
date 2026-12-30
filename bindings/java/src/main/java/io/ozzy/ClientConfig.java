@@ -110,7 +110,7 @@ public record ClientConfig(
      * confirmations beyond it, so a saturated client holds a short queue instead of a long one.
      *
      * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
-     * @param inflightAppends APPENDs awaiting confirmation per partition
+     * @param inflightAppends APPENDs awaiting confirmation per partition, 1 to 64
      * @param pendingBytes unconfirmed bytes per producer across partitions; 0 bounds each
      *     partition only
      */
@@ -124,7 +124,7 @@ public record ClientConfig(
          * Bound each partition only.
          *
          * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
-         * @param inflightAppends APPENDs awaiting confirmation per partition
+         * @param inflightAppends APPENDs awaiting confirmation per partition, 1 to 64
          */
         public Batching(int targetBytes, int inflightAppends) {
             this(targetBytes, inflightAppends, 0);

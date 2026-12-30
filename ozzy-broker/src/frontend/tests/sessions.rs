@@ -161,6 +161,16 @@ pub(super) fn serving_service(
     ozzy_runtime::frontend::Service,
     Vec<ozzy_runtime::frontend::DataReceiver>,
 ) {
+    service_for(trusted.then_some(1))
+}
+
+/// A service of `clients` that nobody configured, or of client 1 alone.
+pub(in crate::frontend) fn service_for(
+    clients: Option<usize>,
+) -> (
+    ozzy_runtime::frontend::Service,
+    Vec<ozzy_runtime::frontend::DataReceiver>,
+) {
     use ozzy_runtime::{dispatch, frontend, replica_transport::QueueLimits};
     let mut receivers = Vec::new();
     let lanes = [0, 7]
@@ -194,8 +204,7 @@ pub(super) fn serving_service(
         routes,
         lanes,
         frontend::DispatcherLimits {
-            peers: 1,
-
+            peers: clients.unwrap_or(1),
             replies: frontend::ReplyLimits {
                 control: queue,
                 data: queue,
@@ -210,14 +219,13 @@ pub(super) fn serving_service(
     let service = frontend::Service::new(
         dispatcher,
         profile(handshake::OWNER | REPLICA),
-        if trusted { &[] } else { &access },
+        if clients.is_some() { &[] } else { &access },
         LinkIds::deterministic(NonZeroU64::new(9).unwrap()),
     )
     .unwrap();
-    let service = if trusted {
-        service.with_clients(1, None).unwrap()
-    } else {
-        service
+    let service = match clients {
+        Some(clients) => service.with_clients(clients, None).unwrap(),
+        None => service,
     };
     (service, receivers)
 }
