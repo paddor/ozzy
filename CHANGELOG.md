@@ -238,6 +238,9 @@
   when one of them crashes. `progress_jobs` is 256 unless set, not 8, so that
   partitions write their metadata side by side. A client's writer looks at the
   leader of its own partition only, no longer at each change of the topic.
+- A consumer group starts to read after about 0.1 s, not 1 s. Partitions that move
+  to a member that joins stand still for about 0.2 s, not up to 1 s. A member that
+  waits for its partitions asks again soon and not with its next heartbeat.
 - Clients wait less after a leader change. A broker that led a partition for the
   first time since it started refused its clients for a moment, after it had
   told them that it leads. Readers then lost 100 ms and writers 50 ms.

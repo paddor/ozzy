@@ -35,6 +35,8 @@ pub struct GroupReaderConfig {
     /// Creation selector, used only when this join creates the group.
     pub start: GroupStart,
     /// Membership heartbeat interval, below the broker membership timeout.
+    /// Heartbeats follow at the first backoff of `retry` while the join or a
+    /// source that another member releases is pending.
     pub heartbeat: Duration,
     /// Delivered but unconfirmed records per owned source.
     pub window: usize,

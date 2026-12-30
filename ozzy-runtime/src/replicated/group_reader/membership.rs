@@ -294,7 +294,7 @@ impl Membership {
                 Ok(if rejoined {
                     now
                 } else {
-                    now.saturating_add(self.settings.heartbeat)
+                    now.saturating_add(self.next_heartbeat())
                 })
             }
             Err(BrokerLinkError::Progress(ProgressError::Fenced)) => {
@@ -306,6 +306,20 @@ impl Membership {
                 self.retry(self.coordinator.0, error)?;
                 Ok(now.saturating_add(backoff.next()))
             }
+        }
+    }
+
+    /// Time until the next heartbeat. It comes sooner while the coordinator
+    /// still commits the join, or an older owner has to release a source for
+    /// this one: nobody reads the source from then until this member hears.
+    fn next_heartbeat(&self) -> Duration {
+        let Settings {
+            heartbeat, retry, ..
+        } = &self.settings;
+        if self.mode == Mode::Join || self.targets.iter().any(|target| !target.activatable) {
+            retry.initial_backoff.min(*heartbeat)
+        } else {
+            *heartbeat
         }
     }
 
