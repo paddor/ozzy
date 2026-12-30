@@ -507,6 +507,8 @@ impl ReplicaActor {
                 self.driver
                     .complete_installation(installed.ticket(), installed.applied(), now)?;
                 self.staged = None;
+                let cleanup = &mut self.maintenance.retention;
+                cleanup.observe_installation(installed.replaced(), now);
                 self.vote.request(now);
                 if installed.ticket().anchor().is_some() {
                     // The log that this voter reported before is gone.
@@ -518,7 +520,6 @@ impl ReplicaActor {
                 Ok(()) => {
                     self.catch_up.shortage.published();
                     self.activated = Some((ticket.scope(), ticket.generation()));
-                    self.maintenance.retention.observe_selection(now);
                 }
                 Err(DriverError::StaleValidation) => {}
                 Err(error) => return Err(error.into()),

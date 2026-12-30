@@ -251,7 +251,9 @@ Route entry: group ID `16`, config epoch `u64`, incarnation `16`, member count
   become known.
 - Clients use the highest view naming a leader. A newer view with no leader
   hides it only once a majority of members report newer views, because one
-  copy in recovery can report a view no other broker joined.
+  copy in recovery can report a view no other broker joined. A leader that
+  itself reports the view without a leader has yet to start it, so clients wait
+  for its own notice instead of having their requests refused.
 - Updates coalesce; overflow emits STATE_RESYNC. Lost notices, timeouts, or
   wrong-leader replies trigger a fresh snapshot. Replacement drops interests.
 

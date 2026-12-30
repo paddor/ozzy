@@ -104,6 +104,9 @@
 - A broker that gets SIGTERM or Ctrl-C hands its partitions to the other brokers
   before it stops, for up to five seconds. Clients go on within moments, and no
   longer wait seconds for an election. Embedders call `Broker::leave`.
+- Leaders spread evenly again by themselves. A minute after a broker is back, the
+  others hand it the partitions it led when they were new. After an `expand` the
+  new brokers get their share the same way.
 - An operator can choose which broker leads a partition. `ozzy-admin
   move-leader` moves one, `drain` moves all off a broker before it is stopped,
   and `balance` spreads them evenly again. `m` and `M` do so in `ozzy-tui`.
@@ -224,6 +227,9 @@
 
 ### Changed
 
+- Clients wait less after a leader change. A broker that led a partition for the
+  first time since it started refused its clients for a moment, after it had
+  told them that it leads. Readers then lost 100 ms and writers 50 ms.
 - Each of three brokers has a thread more, which serves the other brokers. One
   thread did that and served all clients, and was the first to have no time left
   when hundreds of clients were connected. `topology.broker_dispatcher` pins the

@@ -375,7 +375,13 @@ async fn expand_carries_the_catalog_and_created_topics_over() {
     eventually("every broker holds both topics", listed).await;
 
     // A newcomer's copy that finished is a voter's from its next start on.
-    // When that is lost, it takes the log of both others.
+    // When that is lost, it takes the log of both others, so they must hold it.
+    let group = ozzy_proto::GroupId::from_bytes(catalog_group().into_bytes());
+    let vote = |brokers: &[Broker]| {
+        let mut copies = brokers.iter().map(|broker| broker.runtime_log(group));
+        copies.all(votes)
+    };
+    eventually("every copy of the catalog votes", || vote(&brokers)).await;
     for lost in [false, true] {
         assert_eq!(catalog_record(root, 1).expansion.unwrap().newcomer, !lost);
         brokers.remove(1).shutdown().await.unwrap();
@@ -386,10 +392,8 @@ async fn expand_carries_the_catalog_and_created_topics_over() {
         brokers.insert(1, start_broker(&runtime, checked, local).await);
         applied(&brokers, 4).await;
         // It reads the catalog from its leader, maybe before its own copy is
-        // back. Until then the copy needs both others.
-        let group = ozzy_proto::GroupId::from_bytes(catalog_group().into_bytes());
-        let copy = || votes(brokers[1].runtime_log(group));
-        eventually("the catalog's copy votes", copy).await;
+        // back.
+        eventually("every copy of the catalog votes", || vote(&brokers)).await;
     }
 
     // Both newcomers vote: they create a topic without the source.

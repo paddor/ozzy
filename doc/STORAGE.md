@@ -750,7 +750,8 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   new log is selected, often more than a partition may hold.
 - A pass runs in a retention turn. A partition without a retention limit
   takes a turn at start and after each view change it activates, and repeats
-  it until a pass leaves nothing.
+  it until a pass leaves nothing. A view change that replaced no segment only
+  leaves old manifests, so its turn comes up to a second later, after clients.
 - A copy's last election source stays pinned until its next election or
   retirement, so the segment a view change replaced can outlive cleanup. A
   checkpoint that replaces the log releases the source at once, and the next

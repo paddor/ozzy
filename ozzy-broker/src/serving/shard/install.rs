@@ -281,7 +281,7 @@ impl State {
             )?;
         }
         let clients = matches!(fitting.reach, Reach::Clients(_));
-        // The running brokers made it, in view 0.
+        // Running brokers created it, and led it in view 0.
         let first_leader = fitting.plan.leader(0);
         let recovery = parts.bootstrap.is_none().then_some(fitting.plan);
         self.partitions.push(Partition {

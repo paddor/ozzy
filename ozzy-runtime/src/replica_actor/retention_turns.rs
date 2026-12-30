@@ -8,6 +8,9 @@ use std::time::Duration;
 /// The longest time between turns of a partition with a limit.
 const LIMITED: Duration = Duration::from_secs(1);
 
+/// How long after a view change that replaced nothing its old manifests go.
+const KEPT: Duration = Duration::from_secs(1);
+
 /// Pending retention work: the next settled retention turn, and whether
 /// identity expiry owes a bounded step that runs between foreground turns
 /// without waiting for a settled journal.
@@ -87,10 +90,17 @@ impl RetentionDue {
         }
     }
 
-    /// A view change selected other files: a turn is due now, so cleanup
-    /// frees what it replaced even when retention is unlimited.
-    pub(super) fn observe_selection(&mut self, now: Duration) {
-        self.repeat(now);
+    /// A view installed its log. If that `replaced` files, a turn is due once
+    /// the view is active, so cleanup frees them even when retention is
+    /// unlimited: the device may need the room. Otherwise the turn holds the
+    /// journal for little, so clients that waited for the view go first.
+    pub(super) fn observe_installation(&mut self, replaced: bool, now: Duration) {
+        let kept = now.saturating_add(KEPT);
+        if replaced {
+            self.repeat(now);
+        } else if self.at().is_none_or(|next| next > kept) {
+            self.repeat(kept);
+        }
     }
 
     /// Whether the store has more segments than a leader fills.
@@ -218,6 +228,13 @@ mod tests {
                 assert_eq!(due.start(at(5), true, true), Some(RetentionStep::Turn));
             }
         }
+        // An installation brings the next turn forward, never back.
+        due.observe_installation(false, at(10));
+        assert_eq!(due.at(), Some(at(11)));
+        due.observe_installation(false, at(12));
+        assert_eq!(due.at(), Some(at(11)));
+        due.observe_installation(true, at(10));
+        assert_eq!(due.at(), Some(at(10)));
         // Without a schedule, none starts.
         let mut never = RetentionDue::new(None);
         never.observe(needs(true), at(1));
