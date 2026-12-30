@@ -10,8 +10,7 @@ async fn reader_close_after_disconnect_keeps_checkpoint_and_settles_without_a_ti
 }
 
 async fn disconnected(opening: bool) {
-    let (mut harness, links, clock, authority) =
-        setup_shared_profile(&[], 1, Some((4, 8192, 1))).await;
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 1))).await;
     harness.publish = false;
     harness.readers.drop_subscribed = opening;
     let writer = seed_writer(&mut harness, &links).await;
@@ -51,8 +50,7 @@ async fn reader_close_after_fencing_does_not_need_occupied_control_slots() {
 }
 
 async fn occupied(replacement: bool) {
-    let (mut harness, links, clock, authority) =
-        setup_shared_profile(&[], 1, Some((4, 8192, 1))).await;
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 1))).await;
     harness.publish = false;
     let mut writer = seed_writer(&mut harness, &links).await;
     let mut reader = harness
@@ -164,8 +162,7 @@ async fn seed_writer(harness: &mut Harness, links: &BrokerLinks) -> SharedTopicW
 
 #[tokio::test(flavor = "current_thread")]
 async fn reader_close_keeps_a_timeout_when_the_original_session_is_still_live() {
-    let (mut harness, links, clock, authority) =
-        setup_shared_profile(&[], 1, Some((4, 8192, 1))).await;
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 1))).await;
     harness.publish = false;
     let writer = seed_writer(&mut harness, &links).await;
     let mut reader = harness

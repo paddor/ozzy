@@ -88,11 +88,16 @@ struct Accepted {
     heard: Duration,
 }
 
+/// Live delivery is silent after this many quiet intervals without progress.
+/// Replay then brings a final publication that was lost. Losses are rare, so
+/// this is longer than a replay's own wait: a partition whose records come
+/// seconds apart would otherwise get each of them over both paths.
+pub const LIVE_QUIETS: u32 = 20;
+
 /// Silent replays probe again after `quiet` times 2 to this power at most.
 const MAX_PROBE_DOUBLINGS: u32 = 6;
 
-/// Publications in a row, each within the quiet interval of the one before,
-/// that end replay. Where records are rarer, every one would cancel the replay
+/// Publications in a row, without live silence between them, that end replay. Where records are rarer, every one would cancel the replay
 /// subscription and the silence after it would open another: four messages, and
 /// a read from the log, for each record. Such a partition keeps replay open and
 /// gets each record over both paths.
@@ -104,6 +109,8 @@ pub struct LiveCursor {
     next: u64,
     state: State,
     progress: LiveProgress,
+    /// How long an accepted replay may stay silent.
+    quiet: Duration,
     accepted: Option<Accepted>,
     /// Consecutive replay probes without delivered records.
     probes: u32,
@@ -113,12 +120,14 @@ pub struct LiveCursor {
 
 impl LiveCursor {
     /// Start in replay at an exact offset. Subscribe to the live stream first.
-    /// After `quiet` without live progress, replay probes for a lost final message.
+    /// After [`LIVE_QUIETS`] times `quiet` without live progress, replay probes
+    /// for a lost final publication.
     pub const fn new(start: u64, quiet: Duration) -> Self {
         Self {
             next: start,
             state: State::Replay { held: None },
-            progress: LiveProgress::new(quiet),
+            progress: LiveProgress::new(quiet.saturating_mul(LIVE_QUIETS)),
+            quiet,
             accepted: None,
             probes: 0,
             run: 0,
@@ -236,9 +245,20 @@ impl LiveCursor {
         })
     }
 
+    /// The adapter had no room for a publication. True when that ended live
+    /// delivery, so replay must bring what it held. A replay still open
+    /// brings it anyway.
+    pub fn lost(&mut self) -> bool {
+        let live = self.state == State::Live;
+        if live {
+            self.state = State::Replay { held: None };
+        }
+        live
+    }
+
     /// True when the adapter must subscribe to replay again from
-    /// [`Self::next`]: live delivery was silent for the quiet interval and
-    /// returns to replay, or an accepted replay stayed silent short of its
+    /// [`Self::next`]: live delivery was silent for too long and returns to
+    /// replay, or an accepted replay stayed silent short of its
     /// confirmed end or a held publication and must be dropped first. The
     /// replay wait doubles, up to 64 times the quiet interval, until replay
     /// delivers again.
@@ -263,8 +283,7 @@ impl LiveCursor {
             State::Replay { held } => {
                 let accepted = self.accepted?;
                 let end = held.map_or(accepted.end, |(first, _)| first.max(accepted.end));
-                let wait = (self.progress.quiet())
-                    .saturating_mul(1 << self.probes.min(MAX_PROBE_DOUBLINGS));
+                let wait = (self.quiet).saturating_mul(1 << self.probes.min(MAX_PROBE_DOUBLINGS));
                 (self.next < end).then(|| accepted.heard.saturating_add(wait))
             }
         }

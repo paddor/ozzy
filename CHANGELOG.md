@@ -286,6 +286,17 @@
 - A broker with long logs starts in less than half the time. It built the index of
   each finished segment again, unpacked every batch to restore its state, and
   read ahead less than a fast disk needs.
+- A client uses far less memory and CPU time for each partition it reads: 100
+  readers of 64 partitions each took 0.34 GB instead of 3.0 GB, and less than
+  half the CPU time.
+- Readers of partitions with rare records take them from the published stream
+  alone if they come at most 2 s apart. Before, each record more than 0.1 s
+  after the last one went to every reader twice. With 990 readers of 64
+  partitions and 300 records/s, brokers use a quarter of the CPU time and
+  confirm in 12 ms instead of 72 ms. A lost last record shows after 2 s of
+  silence, or at once if the reader itself had no room for it.
+- A record no longer makes a reader look at each of its partitions. 500 readers
+  of 64 partitions take a third less CPU time.
 
 ### Fixed
 
@@ -569,6 +580,8 @@
   It used to stop the shard with all of its partitions.
 - A checkpoint that finds no room on a full disk leaves no files behind. They
   could stay until the broker's next start.
+- A reader delivers a record it already received behind a duplicate. The record
+  waited until the next one came, or for up to several seconds.
 
 ## [0.16.2] - 2026-12-13
 

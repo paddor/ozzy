@@ -28,7 +28,7 @@ impl Cursor {
             .ok_or(BrokerLinkError::Configuration)?;
         let subscribe = reader::Subscribe {
             subscription: reader::Subscription {
-                id: self.received.inbox.id,
+                id: self.received.input.inbox.id,
                 generation: u128::from_be_bytes(*links.next_request()?.as_bytes()),
             },
             source: reader::Source {
@@ -43,7 +43,6 @@ impl Cursor {
             start: self.selector.unwrap_or(reader::Start::Offset(self.next)),
         };
         let links = links.clone();
-        let inbox = std::sync::Arc::downgrade(&self.received.inbox);
         let renew = self.renew;
         self.opening = Some(Opening {
             broker,
@@ -51,7 +50,7 @@ impl Cursor {
             subscription: subscribe.subscription,
             source: subscribe.source,
             request: Box::pin(async move {
-                let selected = links.subscribe(broker, inbox, subscribe, renew).await?;
+                let selected = links.subscribe(broker, subscribe, renew).await?;
                 Ok((broker, session, selected))
             }),
         });
@@ -89,7 +88,7 @@ impl Cursor {
         links: &BrokerLinks,
     ) -> Option<Returning> {
         let selected = (self.selected.take())
-            .or_else(|| self.received.inbox.selected())
+            .or_else(|| self.received.input.inbox.selected())
             .or(self.accepted);
         self.opening = None;
         self.staged.clear();

@@ -93,7 +93,9 @@ pub struct TopicReaderConfig {
     pub start: ReaderStart,
     /// Optional numeric partition filter. Routing remains automatic.
     pub partitions: Option<Vec<u32>>,
-    /// Refresh after silence or an unavailable leader. Uses the SDK clock.
+    /// How often a partition without a leader asks for one. A partition whose
+    /// published records stop checks after 20 of these intervals whether the
+    /// last one got lost. Uses the SDK clock.
     pub refresh: Duration,
 }
 

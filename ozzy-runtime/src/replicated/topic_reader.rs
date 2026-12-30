@@ -435,13 +435,7 @@ impl TopicReader {
         if count == 0 {
             return Poll::Pending;
         }
-        // Both generations only grow, so their sum changes with either.
-        let input = (
-            self.input
-                .generation()
-                .wrapping_add(self.links.reader_generation()),
-            self.routes.generation(),
-        );
+        let input = (self.links.reader_generation(), self.routes.generation());
         let now = VisitTime::new(&self.clock);
         for _ in 0..self.sweep.visits(count, 16) {
             let index = self.sweep.step(count);

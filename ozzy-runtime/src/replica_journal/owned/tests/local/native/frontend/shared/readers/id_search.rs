@@ -20,7 +20,7 @@ impl Search {
     /// to search, with files that it opens and closes. The search itself reads
     /// the segment that an earlier one left open.
     async fn begin() -> Self {
-        let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+        let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
         let mut writer = wake::open_writer(&mut harness, &links).await;
         for n in 0..3 {
             pressure::append(&mut harness, &mut writer, n).await;

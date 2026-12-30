@@ -3,7 +3,7 @@
 use super::{
     Arc, BrokerLinkError, BrokerLinksConfig, EnvelopeLimits, Semaphore, StateSignal,
     SubscriptionId, handshake,
-    inbox::{self, Inbox},
+    inbox::{self, Input, Lanes},
 };
 
 /// Reader slots and delivery signals, shared with application threads.
@@ -13,7 +13,6 @@ pub(in crate::replicated::broker_links) struct Admission {
     /// Slots in all, free or not.
     total: usize,
     pub(super) queue: usize,
-    pub(super) maximum: usize,
     pub(super) limits: EnvelopeLimits,
     /// Capacity a waiter wanted came free, or a selection ended.
     pub(in crate::replicated::broker_links) freed: Arc<inbox::Freed>,
@@ -53,27 +52,25 @@ impl Admission {
             slots: Arc::new(Semaphore::new(slots)),
             total: slots,
             queue,
-            maximum: crate::transport::message_size_limit(config.parameters.receive.envelope)
-                .ok_or(BrokerLinkError::Configuration)?,
             limits: config.parameters.receive.envelope,
             freed: Arc::default(),
             interests: Arc::new(StateSignal::default()),
         })
     }
 
-    /// A new inbox holding one reader slot, for the driver to install.
+    /// A new inbox holding one reader slot, and its lanes for the driver to
+    /// install. `changed` rings for its input.
     pub(super) fn inbox(
         &self,
-        context: &omq_tokio::Context,
         id: SubscriptionId,
-        input: Arc<StateSignal>,
-    ) -> Result<Arc<Inbox>, BrokerLinkError> {
+        changed: Arc<StateSignal>,
+    ) -> Result<(Input, Lanes), BrokerLinkError> {
         let permit = self
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| BrokerLinkError::Configuration)?;
-        Ok(Arc::new(Inbox::new(id, context, permit, self, input)))
+        Ok(Input::new(id, permit, self, changed))
     }
 
     /// Whether a reader that holds `held` slots gets another one only later:

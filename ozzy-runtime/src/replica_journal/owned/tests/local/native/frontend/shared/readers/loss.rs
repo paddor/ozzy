@@ -1,0 +1,77 @@
+//! A publication without room in the reader's own inbox is repaired at once.
+
+use super::wake::{open_writer, repeat_publication, wait_for_request};
+use super::*;
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_last_publication_lost_to_a_full_inbox_is_replayed_without_waiting() {
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(full_inbox()))
+        .await
+        .unwrap();
+}
+
+async fn full_inbox() {
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
+    harness.publish = false;
+    harness.readers.hold_records = true;
+    let mut writer = open_writer(&mut harness, &links).await;
+    let mut reader = harness
+        .drive(
+            TopicReader::open(links.clone(), "orders", TopicReaderConfig::default()),
+            true,
+        )
+        .await
+        .unwrap();
+    for n in 0..3 {
+        pressure::append(&mut harness, &mut writer, n).await;
+    }
+    let source = reader::Source {
+        authority: Authority {
+            group_id: harness.groups[0],
+            ..authority.authority
+        },
+        partition: multiple::incarnation(0),
+        owner_epoch: 1,
+    };
+    let broker = authority.primary;
+    let record = |n: u8, wire| publication(broker, source, n.into(), &[(50 + n, n)], wire);
+    wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
+    let first = record(0, harness.wire);
+    links.inject_reader_publication(broker, &first).await;
+    let delivered = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(delivered.offset, Offset::ZERO);
+    drop(delivered);
+    repeat_publication(&links, &mut reader, broker, &first).await;
+    wait_for_request(&mut harness, &mut reader, Opcode::Unsubscribe).await;
+    harness.readers.hold_records = false;
+
+    // The inbox has room for one publication. No later one shows the gap.
+    for n in 1..3 {
+        let message = record(n, harness.wire);
+        links.inject_reader_publication(broker, &message).await;
+    }
+    for n in 1..3_u8 {
+        let mut next = pin!(reader.next());
+        let mut delivered = None;
+        for () in rounds() {
+            harness.pump(true);
+            if let Poll::Ready(record) = futures::poll!(next.as_mut()) {
+                delivered = Some(record.unwrap());
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let delivered = delivered.expect("a known loss must not wait for silence");
+        assert_eq!(
+            (delivered.offset, delivered.message_id),
+            (Offset::new(n.into()), MessageId::from_bytes([50 + n; 16]))
+        );
+    }
+    assert_eq!(clock.now(), Duration::ZERO);
+    let stats = reader.stats();
+    assert_eq!((stats.live_records, stats.replayed_records), (2, 1));
+    harness.drive(reader.close(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}

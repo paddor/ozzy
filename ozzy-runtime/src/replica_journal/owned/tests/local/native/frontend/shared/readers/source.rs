@@ -14,8 +14,7 @@ async fn buffered_publications_are_fenced_after_route_changes_and_sdk_shutdown()
 }
 
 async fn buffered_source_change(shutdown: bool) {
-    let (mut harness, links, clock, authority) =
-        setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     let metadata = harness.drive(links.topic("orders"), true).await.unwrap();
     let routes = links.routes(metadata).await.unwrap();
@@ -101,7 +100,7 @@ async fn unanswered() -> (
     Vec<TopicReader>,
     Vec<ozzy_proto::directory::RouteState>,
 ) {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((1, 4))).await;
     let metadata = harness.drive(links.topic("orders"), true).await.unwrap();
     let routes = links.routes(metadata).await.unwrap();
     for number in 0..2 {
@@ -230,7 +229,7 @@ async fn close_reclaims_canceled_opens_with_exhausted_control_slots() {
 #[tokio::test(flavor = "current_thread")]
 async fn reader_subscribes_when_a_route_names_the_new_leader() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+        let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
         let metadata = harness.drive(links.topic("orders"), true).await.unwrap();
         let routes = links.routes(metadata).await.unwrap();
         routes.interest(0).unwrap();
@@ -310,7 +309,7 @@ async fn reader_subscribes_when_a_route_names_the_new_leader() {
 #[tokio::test(flavor = "current_thread")]
 async fn refused_subscription_is_sent_again_at_the_request_retry_interval() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+        let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
         harness.readers.refuse_subscribes = 1;
         harness.readers.drop_subscribed = true;
         // The refresh interval is ten times the 100 ms request retry interval.

@@ -11,7 +11,7 @@ async fn blocked_failure_reply_preserves_other_readers() {
 }
 
 async fn scenario() {
-    let (mut harness, links, _, _) = setup_shared_profile(&[], 1, Some((4, 8192, 2))).await;
+    let (mut harness, links, _, _) = setup_shared_profile(&[], 1, Some((1, 2))).await;
     let metadata = harness.drive(links.topic("orders"), true).await.unwrap();
     harness.readers.block_failures = true;
     let mut readers = Vec::new();

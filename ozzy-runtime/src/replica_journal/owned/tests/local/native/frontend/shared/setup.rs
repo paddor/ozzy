@@ -45,7 +45,7 @@ pub(super) async fn setup_shared() -> (
 /// and group tests, with no writers of its own.
 pub(super) async fn setup_progress(
     count: usize,
-    reader_window: Option<(u64, u64, usize)>,
+    readers: Option<(usize, usize)>,
 ) -> (
     Harness,
     BrokerLinks,
@@ -55,7 +55,7 @@ pub(super) async fn setup_progress(
     Box::pin(setup_shared_directory_profile(
         &[],
         count,
-        reader_window,
+        readers,
         false,
         Some(ProgressHistory::Available),
     ))
@@ -88,7 +88,7 @@ pub(super) async fn setup_shared_partitions(
 pub(super) async fn setup_shared_profile(
     writers: &[u8],
     count: usize,
-    reader_window: Option<(u64, u64, usize)>,
+    readers: Option<(usize, usize)>,
 ) -> (
     Harness,
     BrokerLinks,
@@ -96,11 +96,7 @@ pub(super) async fn setup_shared_profile(
     ozzy_proto::nack::AuthorityHint,
 ) {
     Box::pin(setup_shared_directory_profile(
-        writers,
-        count,
-        reader_window,
-        false,
-        None,
+        writers, count, readers, false, None,
     ))
     .await
 }
@@ -109,7 +105,7 @@ pub(super) async fn setup_shared_profile(
 pub(super) async fn setup_shared_directory_profile(
     writers: &[u8],
     count: usize,
-    reader_window: Option<(u64, u64, usize)>,
+    readers: Option<(usize, usize)>,
     alternate_metadata: bool,
     progress_history: Option<ProgressHistory>,
 ) -> (
@@ -121,7 +117,7 @@ pub(super) async fn setup_shared_directory_profile(
     assert!(matches!(count, 1 | 2));
     let runtime = WriterRuntime::new().unwrap();
     let mut wire = limits();
-    if reader_window.is_some() {
+    if readers.is_some() {
         wire.envelope.max_payload_bytes = 4096;
     }
     let (mut controller, io) = setup();
@@ -280,7 +276,7 @@ pub(super) async fn setup_shared_directory_profile(
             .install_coordinator(coordinator, service.links())
             .unwrap();
     }
-    if reader_window.is_some() {
+    if readers.is_some() {
         for (number, &group) in groups.iter().enumerate() {
             actors
                 .install_readers(
@@ -365,7 +361,7 @@ pub(super) async fn setup_shared_directory_profile(
     let append = options.append.as_mut().unwrap();
     append.bytes =
         append.writers * reservation.idle_bytes + (append.requests + 1) * reservation.request_bytes;
-    if let Some((_records, _bytes, subscriptions)) = reader_window {
+    if let Some((queue_messages, subscriptions)) = readers {
         options.parameters =
             handshake::Parameters::streaming(wire, handshake::PRODUCER | handshake::CONSUMER)
                 .unwrap();
@@ -373,7 +369,7 @@ pub(super) async fn setup_shared_directory_profile(
         options.reader = Some(crate::replicated::ReaderLinkLimits {
             subscriptions,
             bytes: 4 * 1024 * 1024,
-            queue_messages: 1,
+            queue_messages,
         });
     }
     if progress_history.is_some() {
@@ -389,10 +385,7 @@ pub(super) async fn setup_shared_directory_profile(
     )
     .await
     .unwrap();
-    assert_eq!(
-        links.socket_count(),
-        if reader_window.is_some() { 5 } else { 2 }
-    );
+    assert_eq!(links.socket_count(), if readers.is_some() { 5 } else { 2 });
     let harness = Harness {
         local: authority.primary,
         service: Box::new(service),

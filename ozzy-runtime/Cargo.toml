@@ -40,6 +40,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "time"] }
 uuid.workspace = true
 xxhash-rust.workspace = true
+yring.workspace = true
 lz4rip.workspace = true
 zrip.workspace = true
 

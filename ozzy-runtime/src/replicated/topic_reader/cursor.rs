@@ -1,4 +1,4 @@
-use super::super::broker_links::{OwnerClock, readers::Inbox};
+use super::super::broker_links::{OwnerClock, readers::Input};
 use super::{
     BrokerLinkError, BrokerLinks, Bytes, Context, Decoder, Duration, Offset, Poll, RouteGeneration,
     TopicReaderError, TopicRecord, TopicRoutes,
@@ -6,14 +6,14 @@ use super::{
 use omq_tokio::Message;
 use ozzy_core::live::{LiveCursor, Publication, Replayed};
 use ozzy_proto::{LinkSessionId, NodeId, directory::RouteState, reader};
-use std::{cell::Cell, future::Future, pin::Pin, sync::Arc};
+use std::{cell::Cell, future::Future, pin::Pin};
 
 mod batch;
 mod delivery;
 mod subscription;
 use batch::{Batch, FrameRecords};
 
-/// Reader and route generations a reader poll captured before visiting any
+/// Capacity and route generations a reader poll captured before visiting any
 /// cursor, and the owner clock time of this visit.
 #[derive(Clone, Copy)]
 pub(super) struct Observed<'a> {
@@ -56,10 +56,11 @@ type Selected = (NodeId, LinkSessionId, reader::Subscribed);
 /// partitions would keep their broker busy with lookups.
 const SETTLED_REFRESHES: u32 = 64;
 
-/// What a cursor last saw of its input and route, by reader generation.
+/// What a cursor last saw of its input and route, by generation.
 #[derive(Default)]
 struct Seen {
-    /// Reader and route generations of the last full visit.
+    /// Inbox and route generations of the last full visit. `None` while the
+    /// inbox may hold more than that visit took.
     input: Option<(u64, RouteGeneration)>,
     /// Route generation under which buffered records passed the source check.
     verified: Option<RouteGeneration>,
@@ -93,7 +94,7 @@ impl Seen {
 /// plus the opening subscription's first replay input, taken early so
 /// stale input behind it cannot hold the capacity it needs.
 struct Received {
-    inbox: Arc<Inbox>,
+    input: Input,
     early: Option<Message>,
 }
 
@@ -101,20 +102,20 @@ impl Received {
     /// The next replay input of subscription `current`. The inbox drops
     /// every other generation's input.
     fn replay(&mut self, current: Option<reader::Subscription>) -> Option<Message> {
-        self.early.take().or_else(|| self.inbox.pop(current))
+        self.early.take().or_else(|| self.input.pop(current))
     }
 
     /// Take the opening subscription's first replay input early.
     fn hold(&mut self, current: Option<reader::Subscription>) {
         if self.early.is_none() {
-            self.early = self.inbox.pop(current);
+            self.early = self.input.pop(current);
         }
     }
 
     /// Drop queued replay, including an early frame.
     fn clear(&mut self) {
         self.early = None;
-        self.inbox.clear();
+        self.input.clear();
     }
 }
 
@@ -192,7 +193,7 @@ impl Cursor {
             next: from,
             selector: Some(start),
             received: Received {
-                inbox: links.reader_inbox(Bytes::copy_from_slice(&prefix), input.clone())?,
+                input: links.reader_inbox(Bytes::copy_from_slice(&prefix), input.clone())?,
                 early: None,
             },
             selected: None,
@@ -233,7 +234,7 @@ impl Cursor {
         self.live.replay().is_some()
             && self.selected.is_none()
             && self.opening.is_none()
-            && !self.received.inbox.can_subscribe()
+            && !self.received.input.can_subscribe()
     }
 
     fn waiting_for_input(&self, input: (u64, RouteGeneration), now: &VisitTime<'_>) -> bool {
@@ -248,6 +249,15 @@ impl Cursor {
             && self.deadline().is_none_or(|deadline| now.get() < deadline)
     }
 
+    /// What this visit may see: the cursor's own input and the shared frame
+    /// capacity, and the routes. Read before the visit looks at any of it.
+    fn generations(&self, observed: Observed<'_>) -> (u64, RouteGeneration) {
+        let (capacity, route) = observed.input;
+        // Both only grow, so their sum changes with either.
+        let input = self.received.input.inbox.generation();
+        (input.wrapping_add(capacity), route)
+    }
+
     pub(super) fn poll(
         &mut self,
         routes: &TopicRoutes,
@@ -255,7 +265,7 @@ impl Cursor {
         observed: Observed<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<TopicRecord, TopicReaderError>> {
-        let (links, input) = (routes.links(), observed.input);
+        let (links, input) = (routes.links(), self.generations(observed));
         // Buffered records already passed the source check. Route and physical
         // session changes invalidate this generation before the next delivery.
         // This per-record path reads no clock.
@@ -337,8 +347,9 @@ impl Cursor {
     /// Whether the SDK owner canceled this replay: the cursor was not read
     /// for a while, with a full inbox, and others waited behind it.
     fn replay_ended(&self) -> bool {
-        self.selected
-            .is_some_and(|(_, _, selected)| !self.received.inbox.selects(selected.subscription))
+        self.selected.is_some_and(|(_, _, selected)| {
+            !self.received.input.inbox.selects(selected.subscription)
+        })
     }
 
     /// Reset when the accepted or opening source lost its link session, or
@@ -396,18 +407,21 @@ impl Cursor {
             cx.waker().wake_by_ref();
             return Ok(());
         }
-        if self.accepted.is_some()
-            && !self.live.is_paused()
-            && let Some(message) = self.received.inbox.publication()
-        {
-            self.publication(links, &message, now)?;
-            cx.waker().wake_by_ref();
+        if self.accepted.is_some() && !self.live.is_paused() {
+            if let Some(message) = self.received.input.publication() {
+                self.seen.input = None;
+                self.publication(links, &message, now)?;
+                cx.waker().wake_by_ref();
+            } else if self.received.input.lost_publication() && self.live.lost() {
+                self.due = now;
+            }
         }
         if self.staged.pending.is_none()
             && self.live.replay().is_some()
             && self.selected.is_some()
             && let Some(message) = self.received.replay(self.current())
         {
+            self.seen.input = None;
             self.replay(links, &message, now, cx)?;
             cx.waker().wake_by_ref();
         }
