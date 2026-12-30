@@ -218,6 +218,19 @@ impl IndexStages {
         });
     }
 
+    /// Follow the active segment of `journal` to a new writer that continues
+    /// it. A stage of other operations is abandoned with the next write.
+    pub fn rebind(&mut self, journal: &crate::GroupJournal) {
+        let written = journal.writer().written_position();
+        if let Some(stage) = &mut self.active
+            && stage.segment_id == journal.writer().header().segment_id()
+            && stage.next_op_number == written.next_chain().next_op_number()
+            && stage.last_digest == Some(written.next_chain().previous_digest())
+        {
+            stage.generation = written.generation();
+        }
+    }
+
     /// Stage rows of operations written to the active segment. A stage starts
     /// with a segment's first operation; operations it cannot stage in order
     /// abandon it. Returns the reason when this call abandoned it.

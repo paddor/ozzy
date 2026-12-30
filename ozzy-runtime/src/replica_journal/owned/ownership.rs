@@ -32,6 +32,14 @@ impl JournalOwner {
         }
     }
 
+    /// The journal while nothing is staged to replace its log.
+    pub(super) fn unreplaced(&self) -> Option<&GroupJournal> {
+        match self {
+            Self::Installing(pending) => pending.kept(),
+            state => state.readable().ok(),
+        }
+    }
+
     pub(super) async fn retry_snapshot(
         &mut self,
         limits: ozzy_journal_segment::IndexBuildLimits,

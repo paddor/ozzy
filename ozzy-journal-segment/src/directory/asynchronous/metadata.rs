@@ -1,5 +1,5 @@
 use super::suffix::Unselected;
-use super::{DirectoryError, Journal, evidence, position_before};
+use super::{DirectoryError, Journal, PartitionIndex, evidence, position_before};
 use crate::directory::{position_regresses, validate_metadata_successor_fields};
 use crate::room::room;
 use crate::{CurrentReference, Manifest, MetadataLimits, NoRoom, async_metadata};
@@ -163,17 +163,20 @@ impl Journal {
     }
 
     /// Persist hard state without changing segment/checkpoint ownership.
-    /// Without room nothing changed, and it may be tried again.
+    /// Without room nothing changed, and it may be tried again. `index` finds
+    /// the positions in the log, which would take a scan of their segments
+    /// otherwise.
     pub async fn install_metadata(
         &mut self,
         next: Manifest,
+        index: Option<&mut PartitionIndex>,
     ) -> Result<Result<(), NoRoom>, DirectoryError> {
         self.healthy()?;
         if next.segments != self.manifest.segments {
             return Err(DirectoryError::ActiveSegmentChangeRequiresRoll);
         }
         validate_metadata_successor_fields(&self.manifest, &next)?;
-        self.validate_positions([next.accepted, next.committed])
+        self.validate_positions([next.accepted, next.committed], index)
             .await?;
         offer_selected(self, next).await
     }
@@ -181,6 +184,7 @@ impl Journal {
     pub(super) async fn validate_positions(
         &self,
         positions: [crate::LogPosition; 2],
+        mut index: Option<&mut PartitionIndex>,
     ) -> Result<(), DirectoryError> {
         let durable = position_before(self.writer.durable_position().next_chain())?;
         // The writer already validated and synchronized this exact boundary.
@@ -212,11 +216,14 @@ impl Journal {
             let next = segments
                 .get(at + 1)
                 .map_or(u64::MAX, |next| next.first_chain.next_op_number());
-            if !seen
-                .iter()
-                .zip(positions)
-                .any(|(found, position)| !found && (first..next).contains(&position.op_number))
-            {
+            let mut missing = false;
+            for (found, position) in seen.iter_mut().zip(positions) {
+                if !*found && (first..next).contains(&position.op_number) {
+                    *found = locates(index.as_deref_mut(), self, position).await;
+                    missing |= !*found;
+                }
+            }
+            if !missing {
                 continue;
             }
             let mut groups = self.segment_groups(*reference).await?;
@@ -237,4 +244,20 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+/// Whether `index` leads to the operation of `journal` at `position`. If not,
+/// for whatever reason, a scan decides.
+async fn locates(
+    index: Option<&mut PartitionIndex>,
+    journal: &Journal,
+    position: crate::LogPosition,
+) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    let read = index
+        .read_operation_number(journal, position.op_number)
+        .await;
+    matches!(read, Ok(Some(operation)) if operation.digest == position.digest)
 }

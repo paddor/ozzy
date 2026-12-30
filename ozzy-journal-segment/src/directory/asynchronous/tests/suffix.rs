@@ -3,6 +3,7 @@ mod bounds;
 mod checkpoint_transfer;
 mod crashes;
 mod kept;
+pub(super) use kept::keeping;
 mod leftovers;
 pub(super) mod no_room;
 mod staged;
@@ -131,7 +132,7 @@ fn async_suffix_preserves_exact_protected_fragment_and_old_captured_history() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position(old[5]);
     next.committed = position(old[2]);
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     let selected = journal.current();
@@ -231,7 +232,7 @@ fn async_suffix_keeps_a_verified_prefix_past_the_protected_commit() {
     }
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position(old[5]);
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
@@ -571,7 +572,7 @@ fn replacement_preserves_earlier_sealed_segments_and_supports_empty_selected_suf
         let mut next = journal.next_manifest().unwrap();
         next.accepted = position(ops[3]);
         next.committed = protected;
-        drive(&mut controller, journal.install_metadata(next))
+        drive(&mut controller, journal.install_metadata(next, None))
             .unwrap()
             .unwrap();
         let replacement = request(&journal, protected);
@@ -765,7 +766,7 @@ fn suffix_at_the_segment_limit_packs_sparse_segments() {
         let mut next = journal.next_manifest().unwrap();
         next.accepted = journal.accepted_position().unwrap();
         next.committed = next.accepted;
-        drive(&mut controller, journal.install_metadata(next))
+        drive(&mut controller, journal.install_metadata(next, None))
             .unwrap()
             .unwrap();
         let before = journal.manifest.segments.clone();

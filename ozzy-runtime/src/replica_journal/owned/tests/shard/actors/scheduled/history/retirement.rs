@@ -490,6 +490,10 @@ fn install_metadata(
         manifest.parent_generation = manifest.generation;
         manifest.generation += 1;
         change(&mut manifest);
-        stored.install_metadata(manifest).await.unwrap().unwrap();
+        stored
+            .install_metadata(manifest, None)
+            .await
+            .unwrap()
+            .unwrap();
     });
 }

@@ -8,8 +8,8 @@ use super::{AppendBuffer, FetchedHistory, JournalError, PipelineLimits};
 use crate::replica_journal::{history::Empty, owned::history::retained_predecessor};
 use ozzy_journal::operation::CanonicalOperation;
 use ozzy_journal_segment::{
-    GroupJournal, HistoryError, JournalIndexError, JournalPartitionIndex, LogPosition,
-    OperationRun, OperationRunLimits, WRITE_GROUP_ALIGNMENT,
+    GroupJournal, HistoryError, JournalIndexError, JournalPartitionIndex, OperationRun,
+    OperationRunLimits, WRITE_GROUP_ALIGNMENT,
 };
 use ozzy_replication::{LogSource, OpNumber, Prefix, wire::FetchOps};
 
@@ -22,14 +22,39 @@ pub(super) fn capture(
     limits: PipelineLimits,
 ) -> Option<(OperationRun, LogSource)> {
     let written = journal.writer().written_position();
-    let next = written.next_chain();
-    let through = next.next_op_number().checked_sub(1)?;
-    let run = reader?
+    let end = written_end(journal)?;
+    let run = run(journal, reader, predecessor, end.op, limits)?;
+    let source = LogSource {
+        voter: journal.manifest().identity.replica_node_id,
+        generation: written.generation(),
+        accepted: end,
+    };
+    Some((run, source))
+}
+
+/// The last operation written to `journal`.
+fn written_end(journal: &GroupJournal) -> Option<Prefix> {
+    let next = journal.writer().written_position().next_chain();
+    Some(Prefix {
+        op: OpNumber(next.next_op_number().checked_sub(1)?),
+        digest: next.previous_digest(),
+    })
+}
+
+/// The run after `predecessor` up to `through`.
+pub(in crate::replica_journal::owned) fn run(
+    journal: &GroupJournal,
+    reader: Option<&JournalPartitionIndex>,
+    predecessor: Prefix,
+    through: OpNumber,
+    limits: PipelineLimits,
+) -> Option<OperationRun> {
+    reader?
         .prepare_operation_run(
             journal,
             OperationRunLimits {
                 first: predecessor.op.0.checked_add(1)?,
-                through,
+                through: through.0,
                 max_operations: limits.max_operations,
                 // Each group is aligned for direct writes: an operation can
                 // take up to its body plus a few blocks of framing and padding.
@@ -39,22 +64,13 @@ pub(super) fn capture(
                     .saturating_add(limits.max_body_bytes),
             },
         )
-        .ok()??;
-    let source = LogSource {
-        voter: journal.manifest().identity.replica_node_id,
-        generation: written.generation(),
-        accepted: super::super::prefix(LogPosition {
-            op_number: through,
-            digest: next.previous_digest(),
-        }),
-    };
-    Some((run, source))
+        .ok()?
 }
 
 /// Read `run` and answer `request` as a history fetch with backpressure
 /// does: operations that continue its predecessor within its body budget,
 /// or the size the first one needs.
-pub(super) async fn fetch(
+pub(in crate::replica_journal::owned) async fn fetch(
     run: OperationRun,
     request: FetchOps,
     mut buffer: AppendBuffer,
@@ -107,29 +123,29 @@ pub(super) async fn fetch(
     })
 }
 
-/// The retained predecessor and the positions of `requested`, each read and
-/// checked through its selector, or `None` when the selectors cannot serve,
-/// such as during a roll. A position outside retained history is `None`.
-pub(super) async fn positions(
+/// The retained predecessor and the positions of `requested`. The writer knows
+/// the last one. Any other is read and checked through its selector. `None`
+/// when the selectors cannot serve, such as during a roll. A position outside
+/// retained history is `None`.
+pub(in crate::replica_journal::owned) async fn positions(
     journal: &GroupJournal,
     reader: Option<&mut JournalPartitionIndex>,
     requested: [OpNumber; 2],
 ) -> Option<Result<(Prefix, [Option<Prefix>; 2]), JournalError>> {
     let reader = reader?;
     let retained = retained_predecessor(journal);
-    let through = journal
-        .writer()
-        .written_position()
-        .next_chain()
-        .next_op_number()
-        .checked_sub(1)?;
+    let end = written_end(journal)?;
     let mut positions = [None; 2];
     for (position, op) in positions.iter_mut().zip(requested) {
         if op == retained.op {
             *position = Some(retained);
             continue;
         }
-        if op < retained.op || op.0 > through {
+        if op == end.op {
+            *position = Some(end);
+            continue;
+        }
+        if op < retained.op || op > end.op {
             continue;
         }
         *position = match reader.read_operation_number(journal, op.0).await {

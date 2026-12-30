@@ -1,6 +1,6 @@
 //! What an installation stages beside the log that stays selected.
 
-use super::{ImageLimits, Lacked, ReceivingCheckpoint, TransferMemory};
+use super::{ImageLimits, Lacked, OwnedJournal, ReceivingCheckpoint, Stopped, TransferMemory};
 use crate::replica_journal::{JournalError, authority::position};
 use ozzy_journal_segment::{
     CheckpointRecovery, GroupJournal, IndexBuildLimits, NoRoom, SuffixInstaller, SuffixRequest,
@@ -20,6 +20,26 @@ pub(super) enum Staging {
     Whole(Box<(SuffixInstaller, ReceivingCheckpoint)>),
 }
 
+/// What a copy brings to an installation.
+#[derive(Debug)]
+pub(super) struct Means {
+    /// For a checkpoint.
+    pub(super) whole: Option<(ImageLimits, TransferMemory)>,
+    pub(super) index: IndexBuildLimits,
+    /// Whether it still has what it served its log with.
+    pub(super) served: bool,
+}
+
+impl Means {
+    pub(super) fn of(owner: &OwnedJournal, memory: Option<TransferMemory>) -> Self {
+        Self {
+            whole: memory.map(|memory| (ImageLimits::of(owner), memory)),
+            index: owner.recovery.index,
+            served: matches!(owner.stopped, Stopped::Served(_)),
+        }
+    }
+}
+
 /// A step's result, or the journal as it was before an installation that
 /// found no room for it.
 pub(super) type Staged<T> = Result<T, NoRoom<Box<GroupJournal>>>;
@@ -29,21 +49,24 @@ impl Staging {
         mut journal: GroupJournal,
         request: &SuffixRequest,
         ticket: &InstallTicket,
-        whole: Option<(ImageLimits, TransferMemory)>,
-        index: IndexBuildLimits,
+        means: Means,
     ) -> Result<Staged<Self>, JournalError> {
-        if let Some((anchor, (limits, memory))) = ticket.anchor().zip(whole) {
+        if let Some((anchor, (limits, memory))) = ticket.anchor().zip(means.whole) {
             let id = CheckpointId::from_bytes(ticket.generation().0.to_be_bytes());
             let begun = Self::begin_whole(journal, request, (id, anchor), &limits, memory);
             return Box::pin(begun).await;
         }
-        // The copy may have sealed a segment just before the view changed.
-        if let Err(full) = index_sealed(&mut journal, index).await? {
+        let kept = journal.keeps_suffix(request)?;
+        // The copy may have sealed a segment just before the view changed. One
+        // that goes on as before needs its index no sooner than otherwise.
+        if !(kept && means.served)
+            && let Err(full) = index_sealed(&mut journal, means.index).await?
+        {
             let left = Box::new(journal);
             let error = full.error;
             return Ok(Err(NoRoom { error, left }));
         }
-        if journal.keeps_suffix(request)? {
+        if kept {
             return Ok(Ok(Self::Kept(Box::new((journal, *request)))));
         }
         // Attempts that a crash ended can leave more segments than the next
@@ -106,6 +129,14 @@ impl Staging {
             Self::Segments(segments) => Some(segments),
             Self::Kept(_) => None,
             Self::Whole(whole) => Some(&mut whole.0),
+        }
+    }
+
+    /// The journal whose log the selection keeps.
+    pub(super) fn kept(&self) -> Option<&GroupJournal> {
+        match self {
+            Self::Kept(kept) => Some(&kept.0),
+            Self::Segments(_) | Self::Whole(_) => None,
         }
     }
 

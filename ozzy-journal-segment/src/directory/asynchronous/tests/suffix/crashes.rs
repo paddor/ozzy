@@ -8,7 +8,7 @@ fn async_suffix_execution_observation_crash_cuts_select_only_complete_histories(
     let mut next = journal.next_manifest().unwrap();
     next.accepted = protected;
     next.committed = protected;
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     let original = controller

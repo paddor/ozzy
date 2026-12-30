@@ -4,19 +4,21 @@ mod staging;
 
 use super::lacked::Lacked;
 use super::receiving_checkpoint::{ImageLimits, ReceivingCheckpoint, TransferMemory};
+use super::served::{self, Selected, Stopped};
 use super::{AppendBuffer, GroupJournal, JournalError, JournalOwner, OwnedJournal, prefix};
 use crate::replica_journal::{
     CheckpointProgress, InstallationConfig, InstalledChunk, InstalledJournal,
     authority::{position, successor},
 };
+use ozzy_core::state::CanonicalState;
 use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
 use ozzy_journal_segment::{
-    IndexBuildLimits, NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement, SuffixRequest,
-    SuffixStreamLimits,
+    CanonicalRecoveryLimits, NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement,
+    SuffixRequest, SuffixStreamLimits,
 };
 use ozzy_proto::{Offset, PartitionIncarnation};
-use ozzy_replication::{InstallTicket, PreparedOperation, driver::ActivationTicket};
-use staging::{Staged, Staging};
+use ozzy_replication::{InstallTicket, Prefix, PreparedOperation, driver::ActivationTicket};
+use staging::{Means, Staged, Staging};
 
 /// Stage `operations` in physical groups within the stream's count and body
 /// bounds. An operation larger than one group's body bound is refused.
@@ -57,16 +59,15 @@ pub(super) struct PendingInstallation {
 
 impl PendingInstallation {
     /// Begin what `ticket` installs in place of the log that `journal`
-    /// selects. `whole` belongs to a ticket with a checkpoint.
+    /// selects.
     async fn begin(
         journal: GroupJournal,
         request: &SuffixRequest,
         ticket: &InstallTicket,
-        whole: Option<(ImageLimits, TransferMemory)>,
-        index: IndexBuildLimits,
+        means: Means,
     ) -> Result<Staged<Self>, JournalError> {
         let selected = journal.manifest().segments.clone();
-        let begun = Box::pin(Staging::begin(journal, request, ticket, whole, index));
+        let begun = Box::pin(Staging::begin(journal, request, ticket, means));
         Ok(begun.await?.map(|staging| Self {
             ticket: *ticket,
             staging,
@@ -75,9 +76,9 @@ impl PendingInstallation {
         }))
     }
 
-    /// Whether the old segments stay and nothing is staged.
-    const fn keeps_segments(&self) -> bool {
-        matches!(self.staging, Staging::Kept(_))
+    /// The journal if its segments stay and nothing is staged.
+    pub(super) fn kept(&self) -> Option<&GroupJournal> {
+        self.staging.kept()
     }
 
     pub(super) async fn give_up(self) -> Result<GroupJournal, JournalError> {
@@ -176,6 +177,26 @@ fn suffix_request(
     }
 }
 
+/// Read and validate the log that `journal` selects now: the operations after
+/// `applied` if `base` is the state through it, or all after the checkpoint.
+async fn read_selected(
+    journal: &mut GroupJournal,
+    limits: CanonicalRecoveryLimits,
+    applied: Prefix,
+    base: Option<CanonicalState>,
+) -> Result<Selected, JournalError> {
+    let candidate = match base {
+        Some(base) => {
+            let applied = position(applied);
+            journal
+                .recover_canonical_candidate_after(limits, applied, base)
+                .await?
+        }
+        None => journal.recover_canonical_candidate(limits).await?,
+    };
+    Ok(Selected::Read(Box::new(candidate)))
+}
+
 impl OwnedJournal {
     /// Stage a selected replacement after this writer's exact durable promise.
     /// The old selection and its protected prefix remain intact until finish.
@@ -232,19 +253,18 @@ impl OwnedJournal {
         }
         let limits = config.stream_limits(&self.limits, self.arenas.pool().limits())?;
         let request = suffix_request(&ticket, config, journal, limits);
-        let whole = memory.map(|memory| (ImageLimits::of(self), memory));
+        let means = Means::of(self, memory);
         let journal = self.journal.take_ready()?;
-        let begun =
-            PendingInstallation::begin(journal, &request, &ticket, whole, self.recovery.index);
+        let begun = PendingInstallation::begin(journal, &request, &ticket, means);
         let begun = Box::pin(begun).await?;
         // A staged segment or a leftover may have taken the spare's file.
-        if !matches!(&begun, Ok(pending) if pending.keeps_segments()) {
+        if !matches!(&begun, Ok(pending) if pending.kept().is_some()) {
             self.space.spare.changed();
         }
         let begun = match begun {
             Ok(pending) => {
                 if anchored {
-                    self.leave_normal();
+                    served::leave(self);
                 }
                 self.journal = JournalOwner::Installing(Box::new(pending));
                 Ok(ticket)
@@ -390,7 +410,7 @@ impl OwnedJournal {
         }
         let pending = self.journal.take_installing()?;
         let lacked = pending.staging.lacks_if_unpublished(&ticket);
-        let replaced = !pending.keeps_segments();
+        let replaced = pending.kept().is_none();
         let mut journal = match Box::pin(pending.staging.publish(self.recovery.index)).await? {
             Ok(journal) => journal,
             Err(full) => {
@@ -414,29 +434,27 @@ impl OwnedJournal {
         // Nobody elects from the log that a checkpoint replaced. It would
         // keep its files until the next election.
         let released = ticket.anchor().and_then(|_| self.history.release());
-        // Any other installation keeps the applied prefix, so replay starts
-        // from its state instead of the checkpoint.
-        let base = self
-            .committed_base
-            .take()
-            .filter(|state| ticket.anchor().is_none() && state.revision() == self.applied.op.0);
-        let candidate = match base {
-            Some(base) => {
-                journal
-                    .recover_canonical_candidate_after(self.recovery, position(self.applied), base)
-                    .await?
+        let mut selected = match std::mem::take(&mut self.stopped) {
+            Stopped::Served(served) if !replaced => {
+                self.indexing.rebind(&journal);
+                served.select(&journal, ticket.accepted())?
             }
-            None => journal.recover_canonical_candidate(self.recovery).await?,
+            stopped => {
+                self.indexing.reset();
+                // Any other installation keeps the applied prefix, so replay
+                // starts from its state instead of the checkpoint.
+                let base = stopped.committed(self.applied);
+                let base = base.filter(|_| ticket.anchor().is_none());
+                read_selected(&mut journal, self.recovery, self.applied, base).await?
+            }
         };
-        if candidate.accepted_position() != position(ticket.accepted())
-            || candidate.committed_images().committed().revision() != ticket.committed().op.0
-        {
+        if selected.accepted() != ticket.accepted() {
             return Err(JournalError::InstallationMismatch);
         }
+        selected.commit_through(ticket.committed())?;
         self.applied = ticket.committed();
-        let committed = candidate.committed_images().committed();
-        self.installed_ends = Some(InstalledEnds::of(ticket.scope().view, committed));
-        self.selected = Some(candidate);
+        self.installed_ends = Some(InstalledEnds::of(ticket.scope().view, selected.committed()));
+        self.selected = Some(selected);
         self.journal = JournalOwner::Ready(Box::new(journal));
         self.faulted = false;
         Ok(Ok(InstalledJournal {
@@ -458,7 +476,7 @@ impl OwnedJournal {
         self.faulted = true;
         let journal = self.journal.ready()?;
         let manifest = journal.manifest();
-        let candidate = self
+        let selected = self
             .selected
             .as_ref()
             .ok_or(JournalError::InstallationMismatch)?;
@@ -467,7 +485,7 @@ impl OwnedJournal {
             || ticket.scope().view != manifest.last_normal_view
             || ticket.scope().view != manifest.promised_view
             || ticket.generation() != journal.writer().durable_position().generation()
-            || ticket.through() != prefix(candidate.accepted_position())
+            || ticket.through() != selected.accepted()
             || ticket.applied() != self.applied
         {
             return Err(JournalError::InstallationMismatch);
@@ -475,15 +493,25 @@ impl OwnedJournal {
         let mut next = successor(manifest).ok_or(JournalError::InstallationMismatch)?;
         next.accepted = position(ticket.through());
         next.committed = next.accepted;
-        if let Err(full) = self.journal.ready_mut()?.install_metadata(next).await? {
+        if let Err(full) = self
+            .journal
+            .ready_mut()?
+            .install_metadata(next, None)
+            .await?
+        {
             self.faulted = false;
             return Err(JournalError::refused(full));
         }
-        let candidate = self
-            .selected
-            .take()
-            .ok_or(JournalError::InstallationMismatch)?;
-        self.indexing.reset();
+        let selected = self.selected.take();
+        self.retention.abandon();
+        let candidate = match selected.ok_or(JournalError::InstallationMismatch)? {
+            Selected::Read(candidate) => candidate,
+            Selected::Served(served) => {
+                served.resume(self, ticket.through())?;
+                self.faulted = false;
+                return Ok(ticket);
+            }
+        };
         self.reader = Some(
             ozzy_journal_segment::JournalPartitionIndex::open(
                 self.journal.ready()?,
@@ -491,9 +519,7 @@ impl OwnedJournal {
             )
             .await?,
         );
-        self.retention.abandon();
         self.images = Some(candidate.activate(self.journal.ready()?)?);
-        self.committed_base = None;
         self.applied = ticket.through();
         self.pending.clear();
         super::identities::restore_windows(self).await?;

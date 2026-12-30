@@ -200,13 +200,16 @@ fn metadata_install_requires_an_exact_durable_position() {
         digest,
     };
     assert!(matches!(
-        drive(&mut controller, journal.install_metadata(next.clone())),
+        drive(
+            &mut controller,
+            journal.install_metadata(next.clone(), None)
+        ),
         Err(DirectoryError::PositionNotDurable(1))
     ));
     drive(&mut controller, journal.sync_through(written)).unwrap();
     next.accepted.digest = Digest::from_bytes([0xfe; 32]);
     assert!(matches!(
-        drive(&mut controller, journal.install_metadata(next)),
+        drive(&mut controller, journal.install_metadata(next, None)),
         Err(DirectoryError::PositionMismatch(1))
     ));
     assert_eq!(journal.current().generation, 1);
@@ -220,7 +223,7 @@ fn ordinary_metadata_install_never_regresses_hard_state() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position_before(written.next_chain()).unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     let installed = journal.current().generation;
@@ -229,7 +232,7 @@ fn ordinary_metadata_install_never_regresses_hard_state() {
     regressed.accepted = LogPosition::GENESIS;
     regressed.committed = LogPosition::GENESIS;
     assert!(matches!(
-        drive(&mut controller, journal.install_metadata(regressed)),
+        drive(&mut controller, journal.install_metadata(regressed, None)),
         Err(DirectoryError::HardStateRegression)
     ));
     assert_eq!(journal.current().generation, installed);
@@ -245,13 +248,13 @@ fn generic_metadata_cannot_change_configuration_or_commit_mode() {
     let mut epoch = journal.next_manifest().unwrap();
     epoch.configuration_epoch = 2;
     assert!(matches!(
-        drive(&mut controller, journal.install_metadata(epoch)),
+        drive(&mut controller, journal.install_metadata(epoch, None)),
         Err(DirectoryError::ConfigurationChangeRequiresInstall)
     ));
     let mut mode = journal.next_manifest().unwrap();
     mode.commit_mode = CommitMode::LocalDurable;
     assert!(matches!(
-        drive(&mut controller, journal.install_metadata(mode)),
+        drive(&mut controller, journal.install_metadata(mode, None)),
         Err(DirectoryError::CommitModeChange)
     ));
     assert_eq!(journal.current().generation, 1);

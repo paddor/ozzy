@@ -732,7 +732,7 @@ fn retirement_prunes_live_reader_sources_and_preserves_already_captured_reads() 
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.written_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x71; 16]);
@@ -787,7 +787,7 @@ fn retirement_drops_cached_read_handles_so_cleanup_frees_the_segment() {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.written_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     let id = ozzy_proto::CheckpointId::from_bytes([0x73; 16]);

@@ -113,32 +113,37 @@ pub(super) fn at_moments(
     prepare: impl Fn() -> Cluster,
     disturb: impl Fn(&mut Cluster) -> (u64, u64),
 ) {
-    let mut met = BTreeSet::new();
-    for steps in (0..).step_by(stride) {
+    for steps in moments(stride, prepare()) {
         let context = format!("after {steps} steps");
         let mut cluster = prepare();
         cluster.come_back(0);
-        cluster.transport.sent = Some(Vec::new());
         cluster.steps(steps);
-        if has_caught_up(&cluster.nodes, COPY) {
-            cluster.finish();
-            break;
-        }
-        let sent = cluster.transport.sent.take().unwrap();
-        let phase = |(_, kind): &(usize, Opcode)| PHASES.iter().position(|phase| phase == kind);
-        met.insert(sent.iter().rev().find_map(phase));
         let (view, next) = disturb(&mut cluster);
         cluster.catch_up(view, &context);
         cluster.rely_on_copy(next);
         cluster.finish();
     }
-    // Wider steps can miss a short phase.
-    if stride == STRIDE {
-        let phases: Vec<_> = std::iter::once(None)
-            .chain((0..PHASES.len()).map(Some))
-            .collect();
-        assert_eq!(Vec::from_iter(met), phases);
+}
+
+/// Every `stride` steps until the copy has caught up, and where each phase
+/// begins. Some last for a few steps only.
+fn moments(stride: usize, mut cluster: Cluster) -> BTreeSet<u32> {
+    cluster.come_back(0);
+    cluster.transport.sent = Some(Vec::new());
+    let mut begins = [None; PHASES.len()];
+    let mut steps = 0;
+    while !has_caught_up(&cluster.nodes, COPY) {
+        cluster.steps(1);
+        steps += 1;
+        for (_, kind) in cluster.transport.sent.as_mut().unwrap().drain(..) {
+            if let Some(phase) = PHASES.iter().position(|phase| *phase == kind) {
+                begins[phase].get_or_insert(steps);
+            }
+        }
     }
+    cluster.finish();
+    let begins = begins.map(|begin| begin.expect("the copy goes through every phase"));
+    (0..steps).step_by(stride).chain(begins).collect()
 }
 
 /// Without a third broker the primary confirms nothing until the copy is
@@ -190,6 +195,11 @@ fn a_primary_that_retires_more_offers_what_it_still_has() {
 #[test]
 fn a_primary_that_restarts_offers_its_checkpoint_again() {
     at_every_moment(left_behind, |cluster| {
+        // It may be about to write an operation of its own.
+        assert!(cluster.run_until(|nodes| {
+            let journal = nodes[0].status().normal.unwrap().journal;
+            journal.durable == journal.accepted
+        }));
         cluster.reopen(0, session(1), |stop| {
             Some(stop.expect("a leader whose log is durable stops cleanly"))
         });

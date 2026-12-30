@@ -483,8 +483,8 @@ impl Lagging {
         let journal = &mut self.copy.journal;
         assert_eq!(installed.applied(), offer.committed);
         assert!(journal.images().is_err());
-        let rebuilt = journal.selected.as_ref().unwrap().committed_images();
-        assert_eq!(*rebuilt.committed(), offer.states[0]);
+        let rebuilt = journal.selected.as_ref().unwrap().committed();
+        assert_eq!(*rebuilt, offer.states[0]);
         self.copy
             .driver
             .complete_installation(ticket, installed.applied(), LAPSED)

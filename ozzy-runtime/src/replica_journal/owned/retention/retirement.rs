@@ -198,7 +198,7 @@ async fn publish_checkpoint(
     let mut next = successor(journal.manifest()).ok_or(JournalError::Configuration)?;
     next.accepted = applied;
     next.committed = applied;
-    if let Err(full) = journal.install_metadata(next).await? {
+    if let Err(full) = journal.install_metadata(next, None).await? {
         return Err(JournalError::refused(full));
     }
     if revision != journal.committed_position()?.op_number {

@@ -37,6 +37,7 @@ mod replay;
 mod retention;
 pub(super) use retention::Reclaimed;
 mod room;
+mod served;
 mod space;
 mod spare;
 pub(super) use identities::HeldIdentities;
@@ -55,6 +56,7 @@ pub use writeback::{
 };
 
 use ownership::JournalOwner;
+use served::Stopped;
 
 use super::read::capacity::ReadCapacity;
 use super::{
@@ -63,8 +65,8 @@ use super::{
 use ozzy_core::state::CanonicalImages;
 use ozzy_io::Local;
 use ozzy_journal_segment::{
-    CanonicalRecoveryCandidate, CanonicalRecoveryLimits, CommitMode, GroupJournal, JournalFormat,
-    JournalHistory, JournalIdentityIndex, JournalLimits, SegmentHeader,
+    CanonicalRecoveryLimits, CommitMode, GroupJournal, JournalFormat, JournalHistory,
+    JournalIdentityIndex, JournalLimits, SegmentHeader,
 };
 use ozzy_replication::{
     Digest, FrozenLog, JournalGeneration, PipelineLimits, Prefix, PromiseTicket, RecoveredState,
@@ -86,15 +88,14 @@ pub struct OwnedJournal {
     scope: Scope,
     images: Option<CanonicalImages<JournalIdentityIndex>>,
     indexing: indexing::Indexing,
-    /// Committed state through `applied` while an election holds no images.
-    /// An installation replays only after it.
-    committed_base: Option<ozzy_core::state::CanonicalState>,
+    /// What an election left of the images and all else derived from the log.
+    stopped: served::Stopped,
     room: room::Room,
     space: space::Space,
     dedup: dedup::State,
     delay: Option<DelayLimits>,
     held: Option<held::Held>,
-    selected: Option<CanonicalRecoveryCandidate>,
+    selected: Option<served::Selected>,
     history: history::ElectionSource,
     replay: replay::Replay,
     check: check::Check,
@@ -218,10 +219,11 @@ impl OwnedJournal {
         let accepted = prefix(journal.accepted_position()?);
         // A restarted replica holds no images until an election installs. Its
         // installation replays only after the recovered committed state.
-        let (images, committed_base) = if fresh {
-            (Some(candidate.activate(&journal)?), None)
+        let (images, stopped) = if fresh {
+            (Some(candidate.activate(&journal)?), Stopped::Nothing)
         } else {
-            (None, Some(candidate.committed_images().committed().clone()))
+            let state = candidate.committed_images().committed().clone();
+            (None, Stopped::Committed(Box::new(state)))
         };
         let manifest = journal.manifest();
         let scope = Scope {
@@ -256,7 +258,7 @@ impl OwnedJournal {
             images,
             reader,
         )?;
-        owner.committed_base = committed_base;
+        owner.stopped = stopped;
         if fresh {
             identities::restore_windows(&mut owner).await?;
         }
@@ -282,7 +284,7 @@ impl OwnedJournal {
             configuration,
             scope,
             images,
-            committed_base: None,
+            stopped: Stopped::Nothing,
             room: room::Room::default(),
             space: space::Space::default(),
             indexing: indexing::Indexing::default(),
@@ -379,8 +381,8 @@ impl OwnedJournal {
         let journal = self.journal.ready()?;
         let next = authority::promise_manifest(self.scope, journal, ticket)?;
         if let Some(next) = next {
-            self.leave_normal();
-            if let Err(full) = self.journal.ready_mut()?.install_metadata(next).await? {
+            served::leave(self);
+            if let Err(full) = served::publish(self, next).await? {
                 self.faulted = false;
                 return Err(JournalError::refused(full));
             }
@@ -388,36 +390,6 @@ impl OwnedJournal {
         }
         self.faulted = false;
         Ok(ticket)
-    }
-
-    /// Forget everything that serves the selected log, which another one is
-    /// about to replace. Readers keep the files they hold.
-    fn leave_normal(&mut self) {
-        self.retention.abandon();
-        // Committed state never rolls back; keep it for the installation.
-        let base = self
-            .images
-            .as_ref()
-            .map(CanonicalImages::committed)
-            .or_else(|| {
-                self.selected
-                    .as_ref()
-                    .map(|candidate| candidate.committed_images().committed())
-            })
-            .cloned();
-        if base.is_some() {
-            self.committed_base = base;
-        }
-        self.images = None;
-        self.dedup.clear();
-        self.held = None;
-        self.reader = None;
-        self.indexing.reset();
-        self.replay.clear();
-        self.check.clear();
-        self.donors = std::array::from_fn(|_| None);
-        self.selected = None;
-        self.pending.clear();
     }
 
     /// Write up to `bytes` zeros ahead in the active segment, where a freshly
@@ -448,7 +420,7 @@ impl OwnedJournal {
             self.donors = std::array::from_fn(|_| None);
             self.images = None;
             self.held = None;
-            self.committed_base = None;
+            self.stopped = Stopped::Nothing;
             self.selected = None;
             self.journal.take_ready()?.close().await?;
             Ok(())
