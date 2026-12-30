@@ -2462,6 +2462,7 @@ dependencies = [
  "ozzy-replication",
  "ozzy-runtime",
  "ozzy-sim",
+ "pin-project-lite",
  "rustix",
  "tempfile",
  "thiserror 2.0.21",
