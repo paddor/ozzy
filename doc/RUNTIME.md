@@ -367,9 +367,11 @@ On the broker:
 - A reply to a full destination waits for that destination's send progress.
   Later replies to it keep their order. Other destinations continue.
 - For each destination the dispatcher queues as many control replies as all
-  shards hand over at once. A shard offers one that finds that queue full again
-  10 ms later, and holds back its later ones to that destination. When its port to
-  the dispatcher is full, it goes on as soon as there is room.
+  shards hand over at once. A shard sets a destination whose queue is full aside
+  and offers its oldest reply again 10 ms later, then after twice the time, up to
+  160 ms. Its later replies wait behind that one. A destination set aside costs
+  the others no turns, however many there are. When a shard's port to the
+  dispatcher is full, it goes on as soon as there is room.
 - Partitions whose message finds no room line up for that destination. Room
   that gets free wakes as many of them as it fits, oldest first. So a client
   that reads hundreds of a shard's partitions slowly costs the shard no more
