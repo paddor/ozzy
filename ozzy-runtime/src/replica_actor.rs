@@ -61,7 +61,7 @@ pub use log_service::LogLane;
 mod partitions;
 pub use partitions::{
     DeferredWakes, PartitionActor, PartitionActors, PartitionError, PartitionStatus,
-    SessionReplacement, Stored, Uninserted,
+    SessionReplacement, Stored, Uninserted, Visited,
 };
 mod routes;
 pub use routes::{LeaderMoves, RoutePublicationError, RoutePublisher};

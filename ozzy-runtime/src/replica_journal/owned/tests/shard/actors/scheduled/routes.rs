@@ -279,7 +279,7 @@ fn publish(
     actors: &PartitionActors,
     port: &mut Port,
 ) {
-    publisher.observe(actors, actors.visited()).unwrap();
+    publisher.observe(actors, &actors.visited().groups).unwrap();
     assert!(publisher.poll_progress(cx, port).is_pending());
 }
 

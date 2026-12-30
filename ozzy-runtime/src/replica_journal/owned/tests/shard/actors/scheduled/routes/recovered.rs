@@ -55,7 +55,9 @@ impl Watch {
     fn turn(&mut self, shard: &PartitionActors) -> Poll<Result<(), RoutePublicationError>> {
         let mut cx = Context::from_waker(Waker::noop());
         self.port.poll_progress(&mut cx, true).unwrap();
-        self.publisher.observe(shard, shard.visited()).unwrap();
+        self.publisher
+            .observe(shard, &shard.visited().groups)
+            .unwrap();
         let result = self.publisher.poll_progress(&mut cx, &mut self.port);
         self.service.poll_command().unwrap();
         result
