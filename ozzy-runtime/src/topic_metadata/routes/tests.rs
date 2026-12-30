@@ -159,10 +159,25 @@ fn one_copys_newer_view_without_a_leader_does_not_hide_the_leader() {
 fn a_majority_in_a_newer_view_hides_the_old_leader_until_it_names_a_new_one() {
     let seen = reported(&[route(7, Some(peer(2))), route(8, None), route(8, None)]);
     assert_eq!(selected(&seen), Ok(Some(route(8, None))));
-    // One broker naming the new leader is enough.
+    // The new leader's own word is enough.
     let led = route(8, Some(peer(3)));
-    let seen = seen.replacing(peer(1), CURRENT, Some(&led));
+    let seen = seen.replacing(peer(3), CURRENT, Some(&led));
     assert_eq!(selected(&seen), Ok(Some(led)));
+}
+
+/// The followers finished view 8 before its leader, broker 2, did.
+#[test]
+fn a_leader_that_still_starts_its_view_is_waited_for() {
+    let follows = route(8, Some(peer(2)));
+    let seen = reported(&[follows.clone(), route(8, None), follows.clone()]);
+    assert_eq!(selected(&seen), Ok(Some(route(8, None))));
+    let ready = seen.replacing(peer(2), CURRENT, Some(&follows));
+    assert_eq!(leader(&ready), Ok(Some(peer(2))));
+    // Without its own word, or with an old one, the others count.
+    let silent = seen.replacing(peer(2), CURRENT, None);
+    assert_eq!(leader(&silent), Ok(Some(peer(2))));
+    let behind = seen.replacing(peer(2), CURRENT, Some(&route(7, None)));
+    assert_eq!(leader(&behind), Ok(Some(peer(2))));
 }
 
 #[test]

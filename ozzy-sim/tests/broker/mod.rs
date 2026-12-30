@@ -22,6 +22,7 @@ mod expand;
 mod expand_principals;
 mod expand_topics;
 mod full_start;
+mod give_back;
 mod group_reset;
 mod handover;
 mod idle_reader;

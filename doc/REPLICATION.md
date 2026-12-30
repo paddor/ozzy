@@ -168,6 +168,16 @@ waits until that follower acknowledged everything accepted, and steps down.
 Producers retry what waited with the next leader. After one second without
 that acknowledgment the leader goes on in its view.
 
+Leaders return the same way without an operator. By default a partition is led
+by the broker that led it when it was new, which takes turns by partition, so
+that every broker leads equally many. A minute after a broker got a new link to
+another one, each of its shards hands over the partitions it leads that another
+broker leads by default, one after the other. It tries those whose broker misses
+too much again a minute later. Once all are back it does nothing until the next
+new link, so a leader that an operator moved stays until then. Copies that catch
+up end views too, so this looks at all partitions, not only at those of the
+broker that was away.
+
 | Step | Gate |
 | --- | --- |
 | Suspicion | Two brokers send EXIT_VIEW for the current view |
@@ -591,7 +601,8 @@ In the expansion view:
   newcomer asks it for recovery: while one recovers, the other two cannot
   have formed a later view. From then on it serves reads of what it held.
 - The election after the first recovery is the ordinary one, so leadership
-  may move. Spreading leaders is not part of expansion.
+  may move. A minute after the last newcomer has its links, leaders spread as
+  they do [after any new link](#leader-change).
 - There is no way back: a failed group never becomes single.
 
 ## Retained history

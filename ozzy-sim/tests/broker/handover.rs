@@ -4,6 +4,7 @@ use super::runtime_topics::{class, spec};
 use super::*;
 use ozzy::admin::{Admin, PartitionStatus, Reply, Request};
 use ozzy_proto::{GroupId, NodeId};
+use ozzy_runtime::profiling::{Event, totals};
 
 /// Three brokers with admin endpoints.
 async fn cluster() -> broker::Cluster {
@@ -134,6 +135,9 @@ async fn a_leader_moves_to_each_broker_while_a_producer_writes() {
             to: cluster.node(0),
         };
         refused(&ask(&admins[0], unknown).await, "no such partition");
+        // Each of them led for the first time since it started, and served its
+        // writers from the moment it told them so.
+        assert_eq!(totals().get(Event::SdkAdmissionRefusal), 0);
         reader.close().await.unwrap();
         client.replay().await;
         client.close().await;

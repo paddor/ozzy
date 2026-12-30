@@ -230,13 +230,14 @@ curl http://127.0.0.1:9464/metrics
 ozzy-admin --config deployment.toml drain broker-1
 # stop broker-1, do the work, start it again
 ozzy-admin --config deployment.toml status    # until nothing is wrong
-ozzy-admin --config deployment.toml balance
 ```
 
 - `drain` ends once the other brokers serve everything `broker-1` led, so the
   stop interrupts no writes. Without it, the broker hands over what it leads
   when it gets SIGTERM, but goes after 5 s; clients of a partition it could not
   hand over by then wait for an election.
+- A minute after `broker-1` is back, the other brokers hand its partitions back to
+  it. `balance` does not wait for that, and spreads leaders that you moved by hand.
 - `drain` and `balance` move what they can. They exit with 1 when partitions stay
   where they are, and say which and why: the leader refuses as long as the other
   brokers still copy the partition, no other copy is up to date, or no broker

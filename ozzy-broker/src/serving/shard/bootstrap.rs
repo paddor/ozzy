@@ -13,14 +13,23 @@ use std::{
     task::{Context, Poll},
 };
 
+/// What a broker knows of its partition since it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Nothing,
+    /// The log of the broker's copy has it.
+    Exists,
+    /// It exists, and the broker led it.
+    Led,
+}
+
 /// Proposes a partition as its broker knows it. Only the leader does so, and
 /// a proposal the partition already follows changes nothing.
 pub(super) struct Bootstrap {
     submitter: ProposalSubmitter,
     buffer: Option<ProposalBuffer>,
     pending: Option<Pin<Box<PendingProposal>>>,
-    /// A proposal of this broker was confirmed: the partition exists.
-    created: bool,
+    known: Known,
     /// The partition follows what this broker knows of it.
     done: bool,
     /// The catalog may give the partition another policy, so the buffer
@@ -42,16 +51,28 @@ impl Bootstrap {
             submitter,
             buffer: Some(buffer),
             pending: None,
-            created: false,
+            known: Known::Nothing,
             done: false,
             lasting: plan.placement.retention_revision.is_some(),
             changed: None,
         }
     }
 
-    /// Whether this broker saw the partition created.
+    /// Whether this broker led the partition and saw that it exists.
     pub(super) const fn created(&self) -> bool {
-        self.created
+        matches!(self.known, Known::Led)
+    }
+
+    /// Whether the partition is known to exist.
+    pub(super) const fn exists(&self) -> bool {
+        !matches!(self.known, Known::Nothing)
+    }
+
+    /// The copy of this broker has the partition, which most often another
+    /// leader created. Once this broker leads, clients need not wait for its
+    /// proposal.
+    pub(super) const fn found(&mut self) {
+        self.known = Known::Exists;
     }
 
     /// Whether a proposal is under way or still to make.
@@ -69,6 +90,9 @@ impl Bootstrap {
     /// left while this broker `leads`. Call it after each visit of the
     /// partition: that is when either changes.
     pub(super) fn poll(&mut self, cx: &mut Context<'_>, leads: bool) -> Result<(), StartupError> {
+        if leads && self.exists() {
+            self.known = Known::Led;
+        }
         loop {
             if let Some(pending) = &mut self.pending {
                 let Poll::Ready(result) = pending.as_mut().poll(cx) else {
@@ -101,7 +125,7 @@ impl Bootstrap {
     fn answered(&mut self, mut reply: ProposalReply) -> Result<(), StartupError> {
         match reply.outcome {
             ProposalOutcome::Committed { .. } => {
-                self.created = true;
+                self.known = Known::Led;
                 self.done = self.changed.is_none();
                 if self.lasting {
                     reply.buffer.clear();

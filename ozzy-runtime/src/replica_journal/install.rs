@@ -98,6 +98,7 @@ pub struct InstalledJournal {
     pub(super) ticket: InstallTicket,
     pub(super) applied: Prefix,
     pub(super) released: Option<LogSource>,
+    pub(super) replaced: bool,
 }
 
 impl InstalledJournal {
@@ -113,6 +114,10 @@ impl InstalledJournal {
     /// checkpoint replaced that log. Do not release it again.
     pub const fn released(self) -> Option<LogSource> {
         self.released
+    }
+    /// Whether staged files took the place of others, which can go now.
+    pub const fn replaced(self) -> bool {
+        self.replaced
     }
 }
 

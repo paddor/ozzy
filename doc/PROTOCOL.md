@@ -221,7 +221,7 @@ first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
   answers it as retry after backoff: the client asks that broker again
   within its request deadline.
 - One broker requires policy 1; three brokers require 2. Each partition
-  lists every page broker once, initial leader first.
+  lists every page broker once, in the order in which they lead views.
 - Endpoints use `tcp`, `lz4+tcp`, `zstd+tcp`, `ipc`, or `inproc` and are at
   most 1,024 bytes.
 - Pages shrink to negotiated bounds. Clients advance by the returned count and
@@ -251,7 +251,9 @@ Route entry: group ID `16`, config epoch `u64`, incarnation `16`, member count
   become known.
 - Clients use the highest view naming a leader. A newer view with no leader
   hides it only once a majority of members report newer views, because one
-  copy in recovery can report a view no other broker joined.
+  copy in recovery can report a view no other broker joined. A leader that
+  itself reports the view without a leader has yet to start it, so clients wait
+  for its own notice instead of having their requests refused.
 - Updates coalesce; overflow emits STATE_RESYNC. Lost notices, timeouts, or
   wrong-leader replies trigger a fresh snapshot. Replacement drops interests.
 

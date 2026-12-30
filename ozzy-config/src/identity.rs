@@ -58,7 +58,7 @@ pub struct PartitionIdentity {
     pub config_epoch: u64,
     /// Partition record namespace, independent of election view.
     pub incarnation: Uuid,
-    /// Initial leader is first. Later leaders follow the election state machine.
+    /// The brokers that hold it, in the order in which they lead its views.
     pub members: Vec<Uuid>,
 }
 

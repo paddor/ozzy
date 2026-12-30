@@ -5,7 +5,7 @@
 
 use super::{Bootstrap, Config, failure};
 use crate::{PartitionJournal, StartupError};
-use ozzy_proto::{GroupId, PartitionIncarnation};
+use ozzy_proto::{GroupId, NodeId, PartitionIncarnation};
 use ozzy_runtime::{
     frontend::{Links, ShardGrants},
     log::LogPort,
@@ -83,6 +83,9 @@ pub(super) struct Partition {
     pub(super) group: GroupId,
     pub(super) incarnation: PartitionIncarnation,
     pub(super) reach: Reach,
+    /// The broker that led it when it was new, and leads it by default. It
+    /// takes turns by partition, so all brokers lead equally many that way.
+    pub(super) first_leader: NodeId,
     /// The proposal that creates the partition. Absent while the copy
     /// recovers.
     pub(super) bootstrap: Option<Bootstrap>,

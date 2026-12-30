@@ -162,6 +162,9 @@ impl State {
                 }
                 None => false,
             };
+            if !bootstrap.exists() && self.actors.facts(group, incarnation).is_some() {
+                bootstrap.found();
+            }
             bootstrap.poll(cx, leads)?;
         }
         Ok(())

@@ -390,6 +390,7 @@ impl OwnedJournal {
         }
         let pending = self.journal.take_installing()?;
         let lacked = pending.staging.lacks_if_unpublished(&ticket);
+        let replaced = !pending.keeps_segments();
         let mut journal = match Box::pin(pending.staging.publish(self.recovery.index)).await? {
             Ok(journal) => journal,
             Err(full) => {
@@ -442,6 +443,7 @@ impl OwnedJournal {
             ticket,
             applied: self.applied,
             released,
+            replaced,
         }))
     }
 

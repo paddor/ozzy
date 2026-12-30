@@ -121,8 +121,9 @@ impl RouteObservations {
 
     /// Highest view naming a leader, among observations whose session is
     /// still `current`. A newer view with no leader hides it only once a
-    /// majority of members report newer views. Without a known leader, the
-    /// highest view. Conflicting equal-view leaders are rejected.
+    /// majority of members report newer views, and so does the leader itself
+    /// while it still starts that view. Without a known leader, the highest
+    /// view. Conflicting equal-view leaders are rejected.
     pub(crate) fn matching(
         &self,
         mut current: impl FnMut(NodeId, LinkSessionId) -> bool,
@@ -183,8 +184,21 @@ fn select_route<'a>(
     } else if conflict {
         Err(RouteHintError::Conflict)
     } else {
-        Ok(Some(led.clone()))
+        // Its followers can finish the view first. Until the leader does too,
+        // it refuses work, and it says so once it takes some.
+        let starts = routes
+            .iter()
+            .any(|(peer, route)| led.leader == Some(*peer) && is_leaderless_at(route, led.view));
+        let mut led = led.clone();
+        if starts {
+            led.leader = None;
+        }
+        Ok(Some(led))
     }
+}
+
+fn is_leaderless_at(route: &RouteState, view: u64) -> bool {
+    route.view == view && route.leader.is_none()
 }
 
 /// Take `candidate` into `current` unless it is older. A known leader of the

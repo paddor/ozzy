@@ -313,7 +313,7 @@ WantedBy=multi-user.target
   a disk that is not mounted.
 - `systemctl stop` sends SIGTERM, on which the broker hands its partitions to the
   other two for up to 5 seconds, and finishes its writes. Stop one broker at a
-  time, and run `ozzy-admin balance` once it is back. On a busy disk,
+  time. It leads its partitions again a minute after it is back. On a busy disk,
   `ozzy-admin drain` first gives the partitions more time.
 - The broker needs [about 5000 open files](doc/RUNTIME.md#deployment-configuration)
   with the defaults, more with several storage controllers or many clients.
@@ -362,7 +362,7 @@ never go back to one.
   copy. Writes wait until one new broker holds the history, then confirm by
   disk quorum.
 - The new broker that has a partition's history first leads it, so one of them
-  may lead most. `ozzy-admin balance` spreads the leaders once both caught up.
+  may lead most. Leaders spread a minute after both caught up.
 - Restart clients with the three-broker configuration. Their links to the
   single broker fail once it serves as one of three.
 - See [expanding a single broker](doc/REPLICATION.md#expanding-a-single-broker).
