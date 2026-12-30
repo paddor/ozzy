@@ -20,6 +20,7 @@ mod storage;
 mod timers;
 mod validation;
 
+pub use exit_view::Suspicion;
 pub use installation::{ActivationTicket, CleanStop};
 pub use validation::ValidationTicket;
 
@@ -345,21 +346,32 @@ impl ReplicaDriver {
         }
     }
 
-    fn normal_timed_out(&self, snapshot: &ReplicaSnapshot) -> bool {
+    /// Which timeout of a normal view passed, if any did.
+    fn timed_out(&self, snapshot: &ReplicaSnapshot) -> Option<Suspicion> {
         let primary = self.leads(snapshot.scope.view);
         let outstanding = snapshot.accepted != snapshot.committed || !snapshot.ready_for_appends;
         // Backups repeat their votes, so a primary that hears none for long is
         // cut off from both. Its heartbeats may still arrive and would keep
         // them in a view in which nothing can commit.
         let listens = snapshot.ready_for_appends && !snapshot.expanding && self.covered.is_empty();
-        (!primary
-            && !self.primary_covered(VoterIndex::primary(snapshot.scope.view))
-            && self.now >= self.timers.contact_deadline)
-            || (primary && listens && self.now >= self.timers.unheard_at(self.timing))
-            || (outstanding && self.now >= self.timers.progress_deadline)
-            || (snapshot.accepted.op > snapshot.journal.durable
-                && self.now >= self.timers.persistence_deadline)
-            || self.timers.storage_timed_out(self.now, self.timing)
+        if !primary
+            && !(self.covered).contains(VoterIndex::primary(snapshot.scope.view))
+            && self.now >= self.timers.contact_deadline
+        {
+            Some(Suspicion::PrimarySilent)
+        } else if primary && listens && self.now >= self.timers.unheard_at(self.timing) {
+            Some(Suspicion::BackupsSilent)
+        } else if self.timers.storage_timed_out(self.now, self.timing) {
+            Some(Suspicion::StorageStalled)
+        } else if snapshot.accepted.op > snapshot.journal.durable
+            && self.now >= self.timers.persistence_deadline
+        {
+            Some(Suspicion::NotDurable)
+        } else if outstanding && self.now >= self.timers.progress_deadline {
+            Some(Suspicion::NotCommitted)
+        } else {
+            None
+        }
     }
 
     fn next_view(&mut self) -> Result<(), DriverError> {

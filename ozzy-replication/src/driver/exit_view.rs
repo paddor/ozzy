@@ -6,6 +6,22 @@ use crate::{Scope, StartViewChange, VoterIndex, VoterSet, Voters};
 use ozzy_proto::NodeId;
 use std::time::Duration;
 
+/// Why a voter asks the others to leave a normal view: what did not happen
+/// for the primary timeout. Of several, the first in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suspicion {
+    /// A backup heard nothing from its primary.
+    PrimarySilent,
+    /// The primary heard neither backup, for twice that time.
+    BackupsSilent,
+    /// The local storage had work and completed none.
+    StorageStalled,
+    /// No accepted operation became durable here.
+    NotDurable,
+    /// No accepted operation was committed.
+    NotCommitted,
+}
+
 /// Requests to leave a view: timeout suspicions of the current one, and the
 /// answers owed to voters asking to leave another.
 #[derive(Debug)]
@@ -16,6 +32,8 @@ pub(super) struct ViewExit {
     heard_at: Voters<Duration>,
     /// `None` means local suspicion is inactive or was withdrawn after progress.
     pub(super) retry_at: Option<Duration>,
+    /// Why this voter began to suspect a view, until the adapter took it.
+    raised: Option<Suspicion>,
     /// An older view peers still ask to leave, and which voters asked. This
     /// voter already left it.
     echo: Option<(Scope, VoterSet)>,
@@ -35,6 +53,7 @@ impl Default for ViewExit {
             votes: VoterSet::EMPTY,
             heard_at: Voters::splat(Duration::ZERO),
             retry_at: None,
+            raised: None,
             echo: None,
             echo_at: Voters::splat(Duration::ZERO),
             fence_answers: VoterSet::EMPTY,
@@ -52,6 +71,14 @@ impl ViewExit {
         self.retry_at = None;
         self.fence_answers = VoterSet::EMPTY;
         self.stale_answers = VoterSet::EMPTY;
+    }
+
+    /// `local` suspects the current view for the reason `why`. Only the first
+    /// one counts until it withdraws.
+    pub(super) fn raise(&mut self, local: VoterIndex, why: Suspicion) {
+        if !self.votes.contains(local) {
+            self.raised = Some(why);
+        }
     }
 
     /// End the suspicion of the current view that `local` raised.
@@ -121,7 +148,7 @@ impl ReplicaDriver {
         }
         if let Some(normal) = self.normal() {
             let snapshot = normal.snapshot();
-            if !self.normal_timed_out(&snapshot) {
+            if self.timed_out(&snapshot).is_none() {
                 self.exit.withdraw(self.local);
             }
         }
@@ -171,6 +198,12 @@ impl ReplicaDriver {
             self.request_exit()?;
         }
         Ok(())
+    }
+
+    /// Why this voter began to suspect a normal view, once for each time it
+    /// did.
+    pub const fn take_suspicion(&mut self) -> Option<Suspicion> {
+        self.exit.raised.take()
     }
 
     pub(super) fn request_exit(&mut self) -> Result<(), DriverError> {

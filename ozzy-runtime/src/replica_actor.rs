@@ -81,7 +81,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use omq_tokio::Message;
 use ozzy_proto::{LinkSessionId, NodeId};
-use ozzy_replication::driver::{Action, CleanStop, DriverError, ReplicaDriver, Timing};
+use ozzy_replication::driver::{Action, CleanStop, DriverError, ReplicaDriver, Suspicion, Timing};
 use ozzy_replication::wire::{self, Control, PeerBinding, ReplicaMessage, WireLimits};
 use ozzy_replication::{
     Configuration, JournalGeneration, LogSource, NormalReplica, PipelineLimits, Prefix,
@@ -236,6 +236,9 @@ impl ReplicaActor {
                 break;
             };
             self.action(action)?;
+        }
+        if let Some(why) = self.driver.take_suspicion() {
+            crate::profiling::event(suspected(why));
         }
         self.normal_round(now)?;
         self.donor_round()?;
@@ -418,6 +421,18 @@ fn require_normal(driver: &ReplicaDriver) -> Result<&ozzy_replication::NormalRep
     driver
         .normal()
         .ok_or_else(|| DriverError::from(ozzy_replication::ReplicationError::NotNormal).into())
+}
+
+/// The event that counts a suspicion.
+const fn suspected(why: Suspicion) -> crate::profiling::Event {
+    use crate::profiling::Event;
+    match why {
+        Suspicion::PrimarySilent => Event::SuspectedSilentLeader,
+        Suspicion::BackupsSilent => Event::SuspectedSilentFollowers,
+        Suspicion::StorageStalled => Event::SuspectedStalledStorage,
+        Suspicion::NotDurable => Event::SuspectedNotDurable,
+        Suspicion::NotCommitted => Event::SuspectedNotCommitted,
+    }
 }
 
 /// The voter slot of `node` in `configuration`, if it votes there.

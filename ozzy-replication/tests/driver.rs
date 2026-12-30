@@ -16,7 +16,7 @@ use ozzy_journal::operation::{
     encode_operation_body,
 };
 use ozzy_proto::{LinkSessionId, NodeId, OperationId};
-use ozzy_replication::driver::{Action, DriverError, ReplicaDriver, Timing};
+use ozzy_replication::driver::{Action, DriverError, ReplicaDriver, Suspicion, Timing};
 use ozzy_replication::wire::{
     Control, PeerBinding, ReplicaMessage, WireLimits, decode, encode_control,
 };

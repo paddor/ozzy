@@ -727,3 +727,55 @@ fn a_vote_ends_the_suspicion_of_an_unheard_primary() {
         Some(Action::Broadcast(Control::ExitView(_)))
     ));
 }
+
+/// A voter says why it suspects a view, once until the suspicion ends.
+#[test]
+fn a_suspicion_names_what_did_not_happen() {
+    let at = Duration::from_millis;
+    let reason = |replica: &mut ReplicaDriver, now| {
+        while replica.poll(now).unwrap().is_some() {}
+        replica.take_suspicion()
+    };
+    let mut backup = driver(normal(1));
+    assert_eq!(reason(&mut backup, at(99)), None);
+    let silent = Some(Suspicion::PrimarySilent);
+    assert_eq!(reason(&mut backup, at(100)), silent);
+    assert_eq!(reason(&mut backup, at(110)), None, "it still suspects");
+    let mut primary = driver(normal(0));
+    while let Some(action) = primary.poll(at(120)).unwrap() {
+        if let Action::Broadcast(message @ Control::Commit(_)) = action {
+            backup.receive(node(0), message, at(120)).unwrap();
+        }
+    }
+    assert_eq!(reason(&mut backup, at(120)), None, "it heard its primary");
+    assert_eq!(reason(&mut backup, at(220)), silent);
+
+    assert_eq!(reason(&mut primary, at(199)), None);
+    let silent = Some(Suspicion::BackupsSilent);
+    assert_eq!(reason(&mut primary, at(200)), silent);
+
+    // A write that stays undurable, one that no backup acknowledged, and
+    // storage that completes nothing at all.
+    for (durable, busy, why) in [
+        (false, false, Suspicion::NotDurable),
+        (true, false, Suspicion::NotCommitted),
+        (false, true, Suspicion::StorageStalled),
+    ] {
+        let mut primary = driver(normal(0));
+        let scope = configuration().scope();
+        let admitted = primary
+            .prepare(node(0), scope, &[operation()], at(0))
+            .unwrap();
+        let Admission::Write { ticket, .. } = admitted else {
+            panic!("new operation");
+        };
+        if durable {
+            primary.complete_durable_write(ticket, at(0)).unwrap();
+        }
+        if busy {
+            primary.observe_storage(Some(at(0)), at(0)).unwrap();
+        }
+        assert_eq!(reason(&mut primary, at(99)), None);
+        assert_eq!(reason(&mut primary, at(100)), Some(why));
+    }
+}

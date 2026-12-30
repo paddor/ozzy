@@ -108,9 +108,4 @@ impl ReplicaDriver {
         self.covered = VoterSet::EMPTY;
         self.heartbeat = Heartbeat::Sending;
     }
-
-    /// Whether the adapter covers this backup's primary.
-    pub(super) fn primary_covered(&self, primary: VoterIndex) -> bool {
-        self.covered.contains(primary)
-    }
 }

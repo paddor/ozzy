@@ -32,9 +32,10 @@ impl ReplicaDriver {
             if snapshot.status != Status::Normal {
                 return Err(ReplicationError::NotNormal.into());
             }
-            if !self.normal_timed_out(&snapshot) {
+            let Some(why) = self.timed_out(&snapshot) else {
                 return self.poll_normal(&snapshot, now);
-            }
+            };
+            self.exit.raise(self.local, why);
             self.request_exit()?;
             if self.normal().is_some() {
                 return Ok(self.exit_action());
