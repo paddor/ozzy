@@ -486,8 +486,8 @@ fn async_identity_handoff_checks_lineage_and_every_claim_it_covers() {
     )
     .unwrap();
     let mut identities = JournalIdentityIndex::new(initial, 4);
-    let sealed = drive(&mut controller, barrier(&mut journal, 2));
-    identities.reserve_validated(&[sealed]).unwrap();
+    let sealed_claim = drive(&mut controller, barrier(&mut journal, 2));
+    identities.reserve_validated(&[sealed_claim]).unwrap();
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     let active = drive(&mut controller, barrier(&mut journal, 3));
     identities.reserve_validated(&[active]).unwrap();
@@ -504,7 +504,8 @@ fn async_identity_handoff_checks_lineage_and_every_claim_it_covers() {
     let extended = drive_with(
         &mut controller,
         async {
-            let replacement = crate::capture_sealed(&mut journal, build_limits())
+            let known = identities.snapshot();
+            let replacement = crate::capture_sealed(&mut journal, known, build_limits())
                 .await
                 .unwrap();
             identities.handoff(replacement).await
@@ -520,26 +521,62 @@ fn async_identity_handoff_checks_lineage_and_every_claim_it_covers() {
     )
     .unwrap();
     assert_eq!(logs, 0, "a handoff reads no segment");
-    assert_eq!(extended.snapshot().through().op_number, sealed.op_number);
+    assert_eq!(
+        extended.snapshot().through().op_number,
+        sealed_claim.op_number
+    );
     let held: Vec<_> = extended.overlay().claims().collect();
     assert_eq!(held, [active]);
     drive(
         &mut controller,
-        extended.resolve(&[before.key(), sealed.key(), active.key()]),
+        extended.resolve(&[before.key(), sealed_claim.key(), active.key()]),
     )
     .unwrap();
-    for claim in [before, sealed, active] {
+    for claim in [before, sealed_claim, active] {
         assert_eq!(extended.lookup(claim.key()), Ok(Some(claim)));
     }
 
-    // Nothing was sealed since, so the same capture changes nothing.
-    let replacement = drive(
-        &mut controller,
-        crate::capture_sealed(&mut journal, build_limits()),
-    )
-    .unwrap();
-    let repeated = drive(&mut controller, extended.handoff(replacement)).unwrap();
-    assert_eq!(repeated.overlay().len(), 1);
+    // The next one reads only the index of what was sealed since. Without a
+    // new segment it reads nothing and changes nothing.
+    let mut extended = extended;
+    for (sealed, held) in [(true, 0), (false, 0)] {
+        if sealed {
+            drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+            drive(
+                &mut controller,
+                crate::index_sealed(&mut journal, build_limits()),
+            )
+            .unwrap()
+            .unwrap();
+        }
+        let mut reads = 0;
+        let next = drive_with(
+            &mut controller,
+            async {
+                let known = extended.snapshot();
+                let replacement = crate::capture_sealed(&mut journal, known, build_limits())
+                    .await
+                    .unwrap();
+                extended.handoff(replacement).await
+            },
+            |operation| {
+                reads += usize::from(matches!(operation, Operation::Read { offset: 0, .. }));
+                Effect::Normal
+            },
+        )
+        .unwrap();
+        assert_eq!(reads, usize::from(sealed));
+        assert_eq!(next.overlay().len(), held);
+        extended = next;
+        drive(
+            &mut controller,
+            extended.resolve(&[before.key(), sealed_claim.key(), active.key()]),
+        )
+        .unwrap();
+        for claim in [before, sealed_claim, active] {
+            assert_eq!(extended.lookup(claim.key()), Ok(Some(claim)));
+        }
+    }
 
     let absent = IdentityClaim {
         operation_id: OperationId::from_bytes(std::array::from_fn(|at| at as u8)),
@@ -548,7 +585,7 @@ fn async_identity_handoff_checks_lineage_and_every_claim_it_covers() {
     identities.reserve_validated(&[absent]).unwrap();
     let replacement = drive(
         &mut controller,
-        crate::capture_sealed(&mut journal, build_limits()),
+        crate::capture_sealed(&mut journal, identities.snapshot(), build_limits()),
     )
     .unwrap();
     assert!(matches!(
@@ -561,9 +598,14 @@ fn async_identity_handoff_checks_lineage_and_every_claim_it_covers() {
         drive(&mut other_controller, barrier(&mut other_journal, id));
     }
     drive(&mut other_controller, other_journal.roll_active(32768, 4)).unwrap();
+    let known = drive(
+        &mut other_controller,
+        other_journal.build_index_snapshot(Boundary::Accepted, build_limits()),
+    )
+    .unwrap();
     let conflicting = drive(
         &mut other_controller,
-        crate::capture_sealed(&mut other_journal, build_limits()),
+        crate::capture_sealed(&mut other_journal, &known, build_limits()),
     )
     .unwrap();
     assert!(matches!(

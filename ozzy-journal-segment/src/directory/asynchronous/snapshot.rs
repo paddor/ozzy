@@ -26,7 +26,14 @@ impl Journal {
         prefix: Option<ActivePrefix>,
     ) -> Result<(Snapshot, Option<ActivePrefix>), JournalIndexError> {
         self.healthy()?;
-        let sealed = sealed_catalog(self, limits).await?;
+        let sealed = Catalog::open(
+            self.access.clone(),
+            self.root().join("indexes"),
+            self.sealed_sources()?,
+            limits,
+            self.limits.io.chunk_bytes,
+        )
+        .await?;
         let through = match boundary {
             JournalIndexBoundary::Written => self.written_position()?,
             JournalIndexBoundary::Accepted => self.accepted_position()?,
@@ -130,29 +137,17 @@ fn sealed_view(
     })
 }
 
-async fn sealed_catalog(
-    journal: &Journal,
-    limits: IndexLimits,
-) -> Result<Catalog, JournalIndexError> {
-    Ok(Catalog::open(
-        journal.access.clone(),
-        journal.root().join("indexes"),
-        journal.sealed_sources()?,
-        limits,
-        journal.limits.io.chunk_bytes,
-    )
-    .await?)
-}
-
-/// Build missing indexes, then capture every sealed segment. This reads their
-/// indexes and nothing of the active segment.
+/// Build missing indexes, then capture every sealed segment. This reads the
+/// indexes that `earlier`, a capture of the same journal, lacks, and nothing of
+/// the active segment.
 pub async fn capture_sealed(
     journal: &mut Journal,
+    earlier: &Snapshot,
     limits: IndexBuildLimits,
 ) -> Result<Snapshot, JournalIndexError> {
     journal.healthy()?;
     index_missing(journal, limits).await?;
-    let sealed = sealed_catalog(journal, limits.file).await?;
+    let sealed = earlier.sealed.follow(journal.sealed_sources()?).await?;
     let (active, references) = journal
         .manifest
         .segments

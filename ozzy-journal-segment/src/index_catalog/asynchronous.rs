@@ -74,18 +74,39 @@ impl Catalog {
         limits: IndexLimits,
         chunk: usize,
     ) -> Result<Self, Error> {
-        validate_sources(&sources)?;
         let handle = access.open_directory(directory.clone()).await?;
         access.done(ozzy_io::Operation::Close { handle }).await?;
+        let empty = Self {
+            access,
+            directory,
+            sources: Rc::default(),
+            schedules: Rc::default(),
+            limits,
+            chunk,
+            cache: Rc::new(RefCell::new(IndexCache::new(0))),
+        };
+        empty.follow(sources).await
+    }
+
+    /// A catalog of `sources` that reads only the indexes this one does not
+    /// hold. The filters and cached indexes of the others move to it; without
+    /// them this one still answers, but reads more.
+    pub(crate) async fn follow(&self, sources: Vec<IndexSource>) -> Result<Self, Error> {
+        validate_sources(&sources)?;
         let mut cache = IndexCache::new(sources.len());
         let mut schedules = Vec::with_capacity(sources.len());
         for (at, source) in sources.iter().enumerate() {
+            if let Some(held) = self.position(*source) {
+                cache.adopt(at, &mut self.cache.borrow_mut(), held, *source);
+                schedules.push(self.schedules[held].clone());
+                continue;
+            }
             let index = crate::index_builder::asynchronous::open(
-                &access,
-                directory.join(segment_index_name(*source)),
+                &self.access,
+                self.directory.join(segment_index_name(*source)),
                 *source,
-                limits,
-                chunk,
+                self.limits,
+                self.chunk,
             )
             .await?;
             cache.filter(at, &index);
@@ -95,12 +116,12 @@ impl Catalog {
             }
         }
         Ok(Self {
-            access,
-            directory,
+            access: self.access.clone(),
+            directory: self.directory.clone(),
             sources: sources.into(),
             schedules: schedules.into(),
-            limits,
-            chunk,
+            limits: self.limits,
+            chunk: self.chunk,
             cache: Rc::new(RefCell::new(cache)),
         })
     }

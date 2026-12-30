@@ -87,14 +87,18 @@ impl OwnedJournal {
             return Err(JournalError::CompletionMismatch);
         }
         self.faulted = true;
-        let sealed =
-            ozzy_journal_segment::capture_sealed(self.journal.ready_mut()?, self.recovery.index)
-                .await?;
         let images = self
             .images
             .as_mut()
             .ok_or(JournalError::CompletionMismatch)?;
-        let replacement = images.committed_identities().handoff(sealed).await?;
+        let identities = images.committed_identities();
+        let sealed = ozzy_journal_segment::capture_sealed(
+            self.journal.ready_mut()?,
+            identities.snapshot(),
+            self.recovery.index,
+        )
+        .await?;
+        let replacement = identities.handoff(sealed).await?;
         images.replace_settled_identity_index(self.applied.op.0, replacement)?;
         self.faulted = false;
         Ok(())
