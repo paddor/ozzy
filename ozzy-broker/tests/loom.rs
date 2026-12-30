@@ -30,7 +30,7 @@ use loom::thread;
 fn queue_closure_after_either_owner_stops_is_an_expected_shutdown() {
     for frontend_first in [false, true] {
         loom::model(move || {
-            let (application, frontend) = lifecycle::startup_groups(2);
+            let (application, frontend) = lifecycle::startup_groups(2, 1);
             race_owner_exit(application, frontend, frontend_first);
         });
     }
@@ -40,7 +40,7 @@ fn queue_closure_after_either_owner_stops_is_an_expected_shutdown() {
 fn failure_in_either_owner_requests_peer_shutdown_before_closing_its_queue() {
     for frontend_failed in [false, true] {
         loom::model(move || {
-            let (application, frontend) = lifecycle::startup_groups(2);
+            let (application, frontend) = lifecycle::startup_groups(2, 1);
             let application_state = application.state();
             let frontend_state = frontend.state();
             let (failed, peer) = if frontend_failed {
