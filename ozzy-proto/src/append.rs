@@ -23,6 +23,10 @@ pub mod stream;
 /// Bytes in the common owner-routed identity header, before policy and descriptors.
 pub const IDENTITY_METADATA_BYTES: usize = 89;
 
+/// APPENDs of one producer to one partition whose results a broker keeps for
+/// a retry, at least. A producer has no more than this many unconfirmed.
+pub const RETAINED_APPENDS: usize = 64;
+
 /// Profile tag of an APPEND whose records are delivered at once.
 const IMMEDIATE_PROFILE: u8 = 1;
 /// Profile tag of an APPEND whose records wait for their due times. Its

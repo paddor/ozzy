@@ -28,6 +28,8 @@ use ozzy_proto::{
 mod assignment;
 #[path = "state/dedup_policy.rs"]
 mod dedup_policy;
+#[path = "state/excerpt.rs"]
+mod excerpt;
 #[path = "state/group.rs"]
 mod group;
 #[path = "state/images.rs"]

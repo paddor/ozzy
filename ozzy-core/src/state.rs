@@ -15,6 +15,7 @@ mod groups;
 pub use groups::{CoordinatorGroup, group_targets};
 mod append;
 mod delay;
+mod excerpt;
 pub use delay::{DelayState, PendingSchedule, carry_entries, schedule_entries};
 mod identity;
 mod images;
@@ -45,6 +46,9 @@ pub struct StateLimits {
     pub max_producers: usize,
     /// Maximum retained producer sequence-to-offset spans.
     pub max_retry_spans: usize,
+    /// Retry spans one producer keeps on a partition without deduplication,
+    /// where each append or schedule adds at most one.
+    pub max_producer_retry_spans: usize,
     /// Maximum individual or group progress entries.
     pub max_progress: usize,
     /// Maximum consumer-group partition assignments.
@@ -65,6 +69,7 @@ impl Default for StateLimits {
             max_partitions: 65_536,
             max_producers: 1_048_576,
             max_retry_spans: 1_048_576,
+            max_producer_retry_spans: ozzy_proto::append::RETAINED_APPENDS,
             max_progress: 1_048_576,
             max_assignments: 1_048_576,
             max_groups: 65_536,
@@ -281,7 +286,7 @@ struct AppendCursor {
     first_offset: Offset,
     records: u64,
     new_span: bool,
-    /// At the span limit, the producer first drops its oldest result span.
+    /// At a span limit, the producer first drops its oldest result span.
     evict: bool,
     next_sequence: ProducerSequence,
     next_offset: Offset,
