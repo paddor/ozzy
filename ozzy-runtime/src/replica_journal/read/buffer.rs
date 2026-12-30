@@ -79,6 +79,12 @@ impl PartitionReadBuffer {
         Self(Rc::new(RefCell::new(Lent::new(arena, wake))))
     }
 
+    /// Whether [`Self::try_lease`] would get the arena. If not, its return wakes
+    /// the owner.
+    pub(crate) fn is_free(&self) -> bool {
+        self.0.borrow_mut().is_home()
+    }
+
     /// Take the existing arena when no disk command or delivery still owns it.
     /// The lease reserves its return slot now, so dropping it cannot fail.
     pub(crate) fn try_lease(&self) -> Option<PartitionReadLease> {
