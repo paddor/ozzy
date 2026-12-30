@@ -92,7 +92,7 @@ impl NativeIntake {
             hint,
         };
         self.slots.ready(&self.config, slot)?;
-        self.remaining = self.slots.len();
+        self.round.remaining = self.slots.len();
         if link.remote.roles & handshake::CONSUMER == 0
             || link.remote.capabilities & kind.capability == 0
         {

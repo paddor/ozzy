@@ -116,6 +116,11 @@ pub struct ProposalSubmitter {
 }
 
 impl ProposalSubmitter {
+    /// How many proposals finished, of any lane into the actor.
+    pub(super) fn finished(&self) -> u64 {
+        self.queue.finished.get()
+    }
+
     /// Enqueue only. Syntax, hashing, and disk work run on the journal worker.
     #[expect(
         clippy::result_large_err,
@@ -169,6 +174,8 @@ struct Queue {
     submissions: RefCell<VecDeque<Submission>>,
     /// Submissions whose reply has not finished, queued or taken.
     outstanding: Cell<usize>,
+    /// Submissions whose reply finished.
+    finished: Cell<u64>,
     slots: usize,
     closed: CloseSignal,
     /// The actor's partition, from its last readiness poll. The first
@@ -202,6 +209,7 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         self.0.outstanding.set(self.0.outstanding.get() - 1);
+        self.0.finished.set(self.0.finished.get().wrapping_add(1));
     }
 }
 
@@ -283,6 +291,7 @@ impl Ingress {
         let queue = Rc::new(Queue {
             submissions: RefCell::new(VecDeque::new()),
             outstanding: Cell::new(0),
+            finished: Cell::new(0),
             slots,
             closed: CloseSignal::default(),
             waker: RefCell::new(None),

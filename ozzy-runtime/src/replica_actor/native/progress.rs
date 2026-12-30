@@ -146,7 +146,7 @@ impl NativeIntake {
         } else {
             Riders::new()
         };
-        self.remaining = self.slots.len();
+        self.round.remaining = self.slots.len();
         match self.submitter.try_submit(buffer) {
             Ok(proposal) => {
                 crate::profiling::event(crate::profiling::Event::NativeProposalSubmitted);
@@ -292,7 +292,7 @@ impl NativeIntake {
                 _ => None,
             })
             .collect::<smallvec::SmallVec<[_; PROGRESS_BATCH]>>();
-        self.remaining = self.slots.len();
+        self.round.remaining = self.slots.len();
         if matches!(outcome, ProposalOutcome::Invalid(_)) {
             let slots = riders.iter().map(|&(slot, _)| slot).collect();
             self.split_batch(carrier, pending, &slots, buffer)?;

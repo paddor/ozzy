@@ -312,6 +312,9 @@
   until something else happens. With 100 readers of 64 partitions and 300 records/s,
   the median time from send to delivery falls from 3.8 ms to 1.8 ms. With
   20 records/s, the longest falls from 260 ms to 27 ms.
+- When more than 32 APPENDs wait in one partition, as when many producers send at
+  the same moment, none is confirmed late any more. A confirmation could wait
+  for up to 100 ms for the partition's next event.
 - A partition no longer stops to read its whole active segment after about
   2,000 producers opened. With 1,000 clients that came and went, all partitions
   did so at once. On a single broker at 10,000 records/s, the 99th percentile
