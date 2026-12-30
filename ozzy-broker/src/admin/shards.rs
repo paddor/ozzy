@@ -6,7 +6,14 @@ use super::{failure, peer};
 use crate::StartupError;
 use omq_tokio::{Context, Endpoint, IdentitySocket, Message};
 use ozzy_proto::admin::{self, Reply, Request};
-use std::{collections::BTreeSet, time::Duration};
+use ozzy_runtime::OnWake;
+use std::{
+    collections::BTreeSet,
+    future::Future,
+    pin::Pin,
+    task::{self, Poll},
+    time::Duration,
+};
 
 /// How long a request waits for the shards.
 const ANSWER: Duration = Duration::from_secs(1);
@@ -95,9 +102,16 @@ impl Shards {
     }
 }
 
+/// A request and its ID; `None` for a malformed one. Fails once the admin
+/// owner has gone.
+type Query = Result<Option<(u64, Request)>, omq_tokio::Error>;
+
 /// A shard's end of the lane.
 #[derive(Debug)]
-pub(crate) struct ShardLane(IdentitySocket);
+pub(crate) struct ShardLane {
+    socket: IdentitySocket,
+    query: OnWake<Pin<Box<dyn Future<Output = Query>>>>,
+}
 
 impl ShardLane {
     /// Connect shard `id` to the admin owner's lane.
@@ -108,29 +122,30 @@ impl ShardLane {
     ) -> Result<Self, StartupError> {
         let socket = peer(context, &identity(id), 1 << 10);
         socket.connect(hooks.lane.clone()).map_err(failure)?;
-        Ok(Self(
-            socket.into_async().identity_routing().map_err(failure)?,
-        ))
+        Ok(Self {
+            socket: socket.into_async().identity_routing().map_err(failure)?,
+            query: OnWake::default(),
+        })
     }
 
-    /// The next request and its ID; `None` for a malformed one. Fails once
-    /// the admin owner has gone.
-    pub(crate) fn query(
-        &self,
-    ) -> impl Future<Output = Result<Option<(u64, Request)>, omq_tokio::Error>> + use<> {
-        let socket = self.0.clone_shared();
-        async move {
-            let (_, query) = socket.recv_with_receipt(None).await?;
-            let bytes = query.iter().next();
-            Ok(bytes.and_then(|bytes| admin::decode_request(&bytes).ok()))
-        }
+    /// The next request.
+    pub(crate) fn poll_query(&mut self, cx: &task::Context<'_>) -> Poll<Query> {
+        let Self { socket, query } = self;
+        query.poll(cx, || {
+            let socket = socket.clone_shared();
+            Box::pin(async move {
+                let (_, query) = socket.recv_with_receipt(None).await?;
+                let bytes = query.iter().next();
+                Ok(bytes.and_then(|bytes| admin::decode_request(&bytes).ok()))
+            })
+        })
     }
 
     /// Answer request `id`. A full lane drops the answer; the admin owner
     /// then counts this shard as missing.
     pub(crate) fn answer(&self, id: u64, reply: &Reply) {
         if let Ok(bytes) = admin::encode_reply(id, reply) {
-            let _ = self.0.try_send_to(ADMIN, Message::from(bytes));
+            let _ = self.socket.try_send_to(ADMIN, Message::from(bytes));
         }
     }
 }

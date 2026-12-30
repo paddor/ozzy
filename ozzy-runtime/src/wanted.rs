@@ -6,8 +6,7 @@ use loom::sync::atomic::{AtomicU8, Ordering};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const WANTED: u8 = 1;
-const PUBLISHED: u8 = 2;
-const PACED: u8 = 4;
+const PACED: u8 = 2;
 
 /// Whether an owner waits for work that other threads publish. A producer
 /// publishes its work, then calls `publish`, and wakes the owner only if it
@@ -53,14 +52,10 @@ impl Wanted {
     /// After publishing work: whether the owner waits for any work, and
     /// whether it waits for work past its mark.
     pub(crate) fn publish_paced(&self) -> (bool, bool) {
-        let state = self.0.fetch_or(PUBLISHED, Ordering::AcqRel);
+        // Changes nothing, but unlike a load it sees a wait that started
+        // before it.
+        let state = self.0.fetch_or(0, Ordering::AcqRel);
         (state & WANTED != 0, state & PACED != 0)
-    }
-
-    /// Whether work was published since the last call. The owner takes this
-    /// before it checks for work, so later work sets it again.
-    pub(crate) fn take_published(&self) -> bool {
-        self.0.fetch_and(!PUBLISHED, Ordering::AcqRel) & PUBLISHED != 0
     }
 
     /// After publishing work: whether to wake the owners that wait, which

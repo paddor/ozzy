@@ -2,6 +2,7 @@ use super::*;
 use crate::dispatch::Class;
 use crate::frontend::{Kind, test_support};
 use ozzy_proto::ProducerId;
+use std::future::poll_fn;
 
 fn input() -> DataInput {
     let binding = test_support::binding(Kind::Client);
@@ -18,28 +19,39 @@ fn input() -> DataInput {
 }
 
 #[tokio::test]
-async fn received_input_observes_sender_close_before_its_dequeue_receipt() {
-    let (mut sender, receiver) = data_channel(
+async fn a_waiting_lane_wakes_for_input_and_for_its_senders_end() {
+    let (mut sender, mut receiver) = data_channel(
         &omq_tokio::Context::new(),
         0,
         Kind::Client,
         Class::Data,
         DataLaneLimits {
-            slots: 1,
+            slots: 2,
             maximum_retained_bytes: 4096,
-            retained_budget_bytes: 8192,
+            retained_budget_bytes: 12288,
         },
     )
     .unwrap();
+    assert!(futures::poll!(poll_fn(|cx| receiver.poll_ready(cx))).is_pending());
+    assert!(receiver.try_recv().unwrap().is_none());
     sender.try_send(input(), 4096).unwrap();
-    let message = receiver.socket.recv().await.unwrap();
-    // Drop signals closure before destroying the sender's socket. Hold that
-    // exact interval so receipt routing cannot make this schedule flaky.
-    sender.closed.close();
+    // The lane keeps the input it waited for, and what came behind it.
+    poll_fn(|cx| receiver.poll_ready(cx)).await.unwrap();
+    sender.try_send(input(), 4096).unwrap();
+    for _ in 0..2 {
+        assert!(receiver.try_recv().unwrap().is_some());
+    }
+    assert!(receiver.try_recv().unwrap().is_none());
+    assert!(futures::poll!(poll_fn(|cx| receiver.poll_ready(cx))).is_pending());
+    sender.try_send(input(), 4096).unwrap();
+    drop(sender);
     assert!(matches!(
-        decode(&receiver.socket, &receiver.closed, message),
+        poll_fn(|cx| receiver.poll_ready(cx)).await,
         Err(DataLaneError::Closed)
     ));
+    // What came before the end can still be taken.
+    assert!(receiver.try_recv().unwrap().is_some());
+    assert!(matches!(receiver.try_recv(), Err(DataLaneError::Closed)));
 }
 
 #[tokio::test]

@@ -1,17 +1,24 @@
 //! Bounded dispatcher/shard handoff over OMQ inproc DEALER/ROUTER.
-//! A binary metadata frame precedes the unchanged native frames. Replies return
-//! dequeue accounting; one further maximum frame backs the shard's pending slot.
+//! A binary metadata frame precedes the unchanged native frames. Every dequeue
+//! returns its count and bytes to the sender; one further maximum frame backs
+//! the shard's pending slot.
 
-use super::{Binding, Kind, Placement, Routed};
-use crate::{dispatch::Class, signal::CloseSignal};
+use super::{Binding, Kind, Placement, Routed, inproc::Inbox};
+use crate::{
+    OnWake,
+    dispatch::Class,
+    signal::{CloseSignal, Closed, StateSignal},
+};
 use bytes::Bytes;
 use omq_tokio::{Context, Message, Options, Socket, TrySendError};
 use ozzy_proto::layout::Fixed;
 use std::{
+    pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
+    task::{Poll, ready},
     time::Duration,
 };
 
@@ -26,11 +33,12 @@ pub struct DataInput {
     pub message: Message,
 }
 
+/// Room the shard gave back that the sender has not counted yet.
 #[derive(Debug, Default)]
 struct Returned {
     bytes: AtomicUsize,
     slots: AtomicUsize,
-    generation: AtomicU64,
+    changed: StateSignal,
 }
 
 /// Nonblocking dispatcher-owned sender for one kind/class queue.
@@ -53,9 +61,12 @@ pub struct DataSender {
 /// Shard-owned receiver. OMQ owns queueing and readiness.
 #[derive(Debug)]
 pub struct DataReceiver {
-    socket: Socket,
+    inbox: Inbox,
     _context: Context,
+    returned: Arc<Returned>,
     closed: CloseSignal,
+    /// Ends once the sender closed.
+    ended: OnWake<Pin<Box<Closed>>>,
 }
 
 /// Original input is returned unchanged when it cannot enter the queue.
@@ -131,11 +142,12 @@ pub fn data_channel(
         .linger(Duration::ZERO);
     let (sender, receiver) = super::inproc::pair(context, options)?;
     let closed = CloseSignal::default();
+    let returned = Arc::new(Returned::default());
     Ok((
         DataSender {
             socket: sender,
             _context: context.clone(),
-            returned: Arc::new(Returned::default()),
+            returned: returned.clone(),
             closed: closed.clone(),
             shard,
             kind,
@@ -147,9 +159,11 @@ pub fn data_channel(
             queue_bytes: retained_budget_bytes - maximum_retained_bytes,
         },
         DataReceiver {
-            socket: receiver,
+            inbox: Inbox::new(receiver),
             _context: context.clone(),
+            returned,
             closed,
+            ended: OnWake::default(),
         },
     ))
 }
@@ -166,31 +180,19 @@ impl DataSender {
     }
     /// Capture before trying admission. Only a dequeue or close makes room.
     pub fn space_generation(&self) -> u64 {
-        self.returned.generation.load(Ordering::Acquire)
+        self.returned.changed.generation()
     }
-    /// A dequeue receipt is consumed by this future and charged back to its
-    /// sending owner. Cancellation before receipt consumption leaves it queued.
+    /// Completes once the shard dequeued after `generation`, or closed.
     pub fn space_changed_after(
         &self,
         generation: u64,
     ) -> impl std::future::Future<Output = ()> + use<> {
-        let socket = self.socket.clone_shared();
         let returned = self.returned.clone();
-        let closed = self.closed.clone();
+        let closed = self.closed.closed();
         async move {
-            if returned.generation.load(Ordering::Acquire) != generation
-                || returned.slots.load(Ordering::Acquire) != 0
-                || closed.is_closed()
-            {
-                return;
-            }
             tokio::select! {
-                reply = socket.recv() => {
-                    if let Ok(reply) = reply && !returned.credit(&reply) {
-                        closed.close();
-                    }
-                },
-                () = closed.closed() => {},
+                () = returned.changed.changed_after(generation) => {},
+                () = closed => {},
             }
         }
     }
@@ -226,12 +228,6 @@ impl DataSender {
         if self.closed.is_closed() {
             return Err(DataSendError::Closed(input));
         }
-        while let Ok(reply) = self.socket.try_recv() {
-            if !self.returned.credit(&reply) {
-                self.closed.close();
-                return Err(DataSendError::Closed(input));
-            }
-        }
         self.queued_bytes -= self.returned.bytes.swap(0, Ordering::AcqRel);
         self.queued_slots -= self.returned.slots.swap(0, Ordering::AcqRel);
         if self.queued_slots == self.slots || retained_bytes > self.queue_bytes - self.queued_bytes
@@ -256,8 +252,12 @@ impl DataSender {
 impl DataReceiver {
     /// Dequeue one frame. Its pending slot remains separately backed.
     pub fn try_recv(&mut self) -> Result<Option<DataInput>, DataLaneError> {
-        match self.socket.try_recv() {
-            Ok(message) => decode(&self.socket, &self.closed, message).map(Some),
+        match self.inbox.try_recv() {
+            Ok(message) => {
+                let (input, retained_bytes) = decode(message)?;
+                self.returned.credit(retained_bytes);
+                Ok(Some(input))
+            }
             Err(omq_tokio::Error::WouldBlock) if self.closed.is_closed() => {
                 Err(DataLaneError::Closed)
             }
@@ -265,19 +265,15 @@ impl DataReceiver {
             Err(error) => Err(error.into()),
         }
     }
-    /// Wait and consume one input. The caller installs it in the reserved
-    /// pending slot before beginning another receive.
-    pub fn ready(
-        &self,
-    ) -> impl std::future::Future<Output = Result<DataInput, DataLaneError>> + use<> {
-        let socket = self.socket.clone_shared();
-        let closed = self.closed.clone();
-        async move {
-            tokio::select! {
-                message = socket.recv() => decode(&socket, &closed, message?),
-                () = closed.closed() => Err(DataLaneError::Closed),
-            }
+    /// Whether `try_recv` has an input. A pending lane wakes `cx` for the
+    /// next one, and when the sender closes.
+    pub fn poll_ready(&mut self, cx: &std::task::Context<'_>) -> Poll<Result<(), DataLaneError>> {
+        let Self { closed, ended, .. } = self;
+        if ended.poll(cx, || Box::pin(closed.closed())).is_ready() {
+            return Poll::Ready(Err(DataLaneError::Closed));
         }
+        ready!(self.inbox.poll_ready(cx))?;
+        Poll::Ready(Ok(()))
     }
 }
 impl Drop for DataSender {
@@ -292,20 +288,11 @@ impl Drop for DataReceiver {
 }
 
 impl Returned {
-    /// Credit one private dequeue receipt. A malformed receipt credits nothing
-    /// and returns false; the caller closes the lane.
-    fn credit(&self, receipt: &Message) -> bool {
-        let Some(bytes) = receipt
-            .part_slice(0)
-            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-            .and_then(|bytes| usize::try_from(u64::from_be_bytes(bytes)).ok())
-        else {
-            return false;
-        };
+    /// Give one dequeued input's room back.
+    fn credit(&self, bytes: usize) {
         self.bytes.fetch_add(bytes, Ordering::Release);
         self.slots.fetch_add(1, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
-        true
+        self.changed.notify_changed();
     }
 }
 
@@ -326,15 +313,9 @@ fn encode(input: &DataInput, retained: usize) -> [u8; HEADER_BYTES] {
     bytes[87..95].copy_from_slice(&(retained as u64).to_be_bytes());
     bytes
 }
-fn decode(
-    socket: &Socket,
-    closed: &CloseSignal,
-    mut message: Message,
-) -> Result<DataInput, DataLaneError> {
-    let identity = message
-        .pop_front_payload()
-        .ok_or(DataLaneError::Frame)?
-        .as_bytes();
+/// An input and its retained bytes.
+fn decode(mut message: Message) -> Result<(DataInput, usize), DataLaneError> {
+    let _identity = message.pop_front_payload().ok_or(DataLaneError::Frame)?;
     let header = message
         .pop_front_payload()
         .ok_or(DataLaneError::Frame)?
@@ -346,6 +327,7 @@ fn decode(
     if bytes[..3].iter().any(|&byte| byte > 1) {
         return Err(DataLaneError::Frame);
     }
+    let retained = usize::try_from(bytes.u64_at::<87>()).map_err(|_| DataLaneError::Frame)?;
     let input = DataInput {
         binding: Binding {
             kind: if bytes[0] == 1 {
@@ -372,22 +354,7 @@ fn decode(
         },
         message,
     };
-    // Local closure can race an already-ready receive. The sender signals it
-    // before dropping its socket; routing a receipt is no longer meaningful.
-    if closed.is_closed() {
-        return Err(DataLaneError::Closed);
-    }
-    let reply = Message::with_prefix(
-        identity,
-        Message::single(Bytes::copy_from_slice(&bytes[87..95])),
-    );
-    match socket.try_send(reply) {
-        Ok(()) => Ok(input),
-        Err(_) if closed.is_closed() => Err(DataLaneError::Closed),
-        Err(TrySendError::Closed) => Err(DataLaneError::Closed),
-        Err(TrySendError::Error(error)) => Err(DataLaneError::Transport(error)),
-        Err(TrySendError::Full(_)) => Err(DataLaneError::Frame),
-    }
+    Ok((input, retained))
 }
 
 #[cfg(test)]

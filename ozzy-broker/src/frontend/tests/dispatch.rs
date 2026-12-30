@@ -13,6 +13,7 @@ use ozzy_runtime::{
     },
     replica_transport::QueueLimits,
 };
+use std::task::Poll;
 
 fn target(shard: u32) -> Placement {
     Placement {
@@ -146,15 +147,15 @@ async fn run_shard(
     let count = if id == 0 { 3 } else { 1 };
     let mut classes = Vec::new();
     for _ in 0..count {
-        let work = if let Some(work) = control_rx
-            .try_recv()
-            .unwrap()
-            .or_else(|| data_rx.try_recv().unwrap())
-        {
-            work
-        } else {
-            tokio::select! { input = control_rx.ready() => input.unwrap(), input = data_rx.ready() => input.unwrap() }
-        };
+        let work = std::future::poll_fn(|cx| {
+            for lane in [&mut control_rx, &mut data_rx] {
+                if lane.poll_ready(cx).is_ready() {
+                    return Poll::Ready(lane.try_recv().unwrap().unwrap());
+                }
+            }
+            Poll::Pending
+        })
+        .await;
         assert_eq!(work.binding.session, binding.session);
         classes.push(work.route.class);
         let message = work.message;
