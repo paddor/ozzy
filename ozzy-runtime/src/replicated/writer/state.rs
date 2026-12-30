@@ -69,8 +69,8 @@ pub(super) struct Driver {
     pub(super) shared: Arc<Shared>,
     incoming: pipe::Receiver,
     incoming_batch: VecDeque<Queued>,
-    reorder: Vec<Option<Queued>>,
-    reordered: usize,
+    /// Records that came before the one of `ready_next`: its place is the first.
+    reorder: VecDeque<Option<Queued>>,
     ready_next: u64,
     /// Records before this sequence moved into request ownership.
     staged: u64,
@@ -168,6 +168,15 @@ impl Queued {
             .chain(multipart.iter().map(|&length| length as usize))
     }
 }
+/// Halve the room of a queue that got empty. Each partition has queues of its
+/// own, and none keeps the room of its largest burst.
+fn give_back(queue: &mut VecDeque<Queued>) {
+    const KEPT: usize = 64;
+    if queue.is_empty() && queue.capacity() > KEPT {
+        queue.shrink_to((queue.capacity() / 2).max(KEPT));
+    }
+}
+
 impl Admission {
     /// Retire the first `count` records once the confirmed prefix covering
     /// them is public: wake claimed observers, then return pending charges
@@ -182,6 +191,7 @@ impl Admission {
                 releases.add(budget, record.admission_bytes());
             }
         }
+        give_back(&mut self.records);
     }
 
     pub(super) fn profile_queue(&self, records: std::ops::Range<usize>) {
@@ -224,10 +234,7 @@ impl Shared {
         let inbox = Inbox::new(inbox_capacity, inbox_bytes, capacity.clone());
         let (direct, incoming) = pipe::channel(inbox_capacity, work.clone());
         let batches = super::batch::PayloadPool::new(&config, &work);
-        let records = VecDeque::with_capacity(lane_capacity);
-        let reorder = (0..inbox_capacity).map(|_| None).collect();
         let next = config.next_sequence;
-        let incoming_capacity = config.limits.max_records.max(1024);
         let shared = Arc::new(Self {
             _runtime: runtime,
             progress: Arc::new(Progress::new(&config)),
@@ -256,14 +263,15 @@ impl Shared {
                 _finished: Finished(shared.finished.clone()),
                 shared,
                 incoming,
-                incoming_batch: VecDeque::with_capacity(incoming_capacity),
-                reorder,
-                reordered: 0,
+                incoming_batch: VecDeque::new(),
+                reorder: VecDeque::new(),
                 ready_next: next,
                 staged: next,
                 last_outcome: None,
                 last_stored_offset: None,
-                admission: Admission { records },
+                admission: Admission {
+                    records: VecDeque::new(),
+                },
                 batches,
                 _resources: resources,
             },
@@ -415,6 +423,7 @@ impl Driver {
                 self.incoming_batch = batch.into();
             }
             let Some(record) = self.incoming_batch.pop_front() else {
+                give_back(&mut self.incoming_batch);
                 break;
             };
             bytes += record.body.len();
@@ -453,27 +462,22 @@ impl Driver {
         }
     }
 
+    /// Take a record in sequence order, with those that waited for it.
     fn accept(&mut self, record: Queued) {
-        if record.sequence == self.ready_next {
+        // The inbox admits no more than its capacity past `ready_next`.
+        let ahead = (record.sequence - self.ready_next) as usize;
+        if ahead == 0 && self.reorder.is_empty() {
             self.ready_next += 1;
             self.admission.records.push_back(record);
-        } else {
-            let index = (record.sequence % self.reorder.len() as u64) as usize;
-            assert!(
-                self.reorder[index].is_none(),
-                "admission reorder window collision"
-            );
-            self.reorder[index] = Some(record);
-            self.reordered += 1;
             return;
         }
-        while self.reordered != 0 {
-            let index = (self.ready_next % self.reorder.len() as u64) as usize;
-            let Some(record) = self.reorder[index].take() else {
-                break;
-            };
+        if self.reorder.len() <= ahead {
+            self.reorder.resize_with(ahead + 1, || None);
+        }
+        let place = self.reorder[ahead].replace(record);
+        assert!(place.is_none(), "two records of one sequence");
+        while let Some(record) = self.reorder.pop_front_if(|place| place.is_some()).flatten() {
             assert_eq!(record.sequence, self.ready_next);
-            self.reordered -= 1;
             self.ready_next += 1;
             self.admission.records.push_back(record);
         }

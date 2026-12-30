@@ -50,11 +50,8 @@ struct SessionBinding<'a> {
 
 struct Session {
     route: Bytes,
-    frames: crate::native_frames::ControlFrames,
     window: Window,
     pending: Option<Prepared>,
-    metadata: Vec<u8>,
-    incoming: Vec<Message>,
     deadline: Option<std::time::Duration>,
     retry_at: Option<std::time::Duration>,
     refused: Option<ozzy_proto::RequestId>,
@@ -74,11 +71,8 @@ impl Session {
         let first = shared.progress.confirmed();
         Ok(Self {
             route: Bytes::copy_from_slice(remote.as_bytes()),
-            frames: crate::native_frames::ControlFrames::new(shared.config.inflight_appends),
             window: Window::new(first, shared.config.inflight_appends),
             pending: None,
-            metadata: Vec::with_capacity(shared.config.limits.envelope.max_metadata_bytes),
-            incoming: Vec::with_capacity(TURN_RECORDS),
             deadline: None,
             retry_at: None,
             refused: None,
@@ -155,20 +149,17 @@ impl Session {
         shared: &mut super::state::Driver,
         binding: &mut SessionBinding<'_>,
     ) -> Result<(bool, bool), Failure> {
-        match binding
-            .connection
-            .try_recv_many_into(TURN_RECORDS, &mut self.incoming)
-        {
+        let mut incoming = std::mem::take(&mut binding.connection.buffers().incoming);
+        match (binding.connection).try_recv_many_into(TURN_RECORDS, &mut incoming) {
             Ok(_) | Err(omq_tokio::Error::WouldBlock) => {}
             Err(_) => return Err(Failure::Retry(None)),
         }
-        let incoming = std::mem::take(&mut self.incoming);
         let receive_full = incoming.len() == TURN_RECORDS;
         for message in &incoming {
             self.receive(shared, binding, message)?;
         }
-        self.incoming = incoming;
-        self.incoming.clear();
+        incoming.clear();
+        binding.connection.buffers().incoming = incoming;
         let filled = self.send_ready(shared, binding)?;
         Ok((filled, receive_full))
     }
@@ -372,17 +363,22 @@ impl Session {
                 encoded_bytes: encoded_payload_bytes,
             },
         };
+        let mut buffers = binding.connection.buffers();
+        let append::TurnBuffers {
+            frames, metadata, ..
+        } = &mut *buffers;
+        // The encoder refuses what goes past the capacity it finds.
+        metadata.clear();
+        metadata.reserve(limits.envelope.max_metadata_bytes);
         let header = self
             .batch
-            .encode(shared, request, &mut self.metadata, limits)
+            .encode(shared, request, metadata, limits)
             .map_err(Failure::Fatal)?;
         let bytes = self.batch.bytes;
         let end = self.window.next() + self.batch.records.len() as u64;
         let payload = compressed.map_or(decoded_payload, |(_, frame)| frame);
         let prepared = Prepared {
-            message: self
-                .frames
-                .message(&self.route, header, &self.metadata, payload),
+            message: frames.message(&self.route, header, metadata, payload),
             sent: Sent {
                 id,
                 start: self.window.next(),

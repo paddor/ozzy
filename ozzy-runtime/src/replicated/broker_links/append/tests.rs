@@ -192,7 +192,7 @@ fn stream(registry: &Owner, writer: u8) -> (Arc<Stream>, mpsc::Receiver<Message>
 
 fn admit(registry: &Owner, stream: &Arc<Stream>, node: u8, id: u8, end: u64) {
     let lease = registry.budget.acquire(cost()).unwrap();
-    registry.requests.borrow_mut().insert(
+    registry.local.requests.borrow_mut().insert(
         RequestId::from_bytes([id; 16]),
         Request {
             stream: Arc::downgrade(stream),
@@ -260,6 +260,7 @@ fn partial_confirmation_and_local_retry_do_not_fence_other_writers() {
     registry.forget(first.id, Some(2));
     assert!(
         registry
+            .local
             .requests
             .borrow()
             .contains_key(&RequestId::from_bytes([11; 16]))
