@@ -295,7 +295,7 @@ fn replaced_sessions_stop_waking_quiet_partition_actors() {
     for _ in 0..50 {
         step(&mut shards, None);
         assert!(
-            shards.iter().all(|shard| shard.visited().is_empty()),
+            shards.iter().all(|shard| shard.visited().groups.is_empty()),
             "settled session changes keep idle actors runnable"
         );
     }
@@ -374,12 +374,12 @@ fn quiet_partitions_wait_for_the_sweep(turn_actors: usize, swept: usize) {
     // Nothing happens and no time passes: no partition is visited.
     for _ in 0..50 {
         budgeted_step(&mut shards, now, usize::MAX);
-        assert!(shards.iter().all(|shard| shard.visited().is_empty()));
+        assert!(shards.iter().all(|shard| shard.visited().groups.is_empty()));
     }
     now += interval;
     budgeted_step(&mut shards, now, 0);
     for shard in &shards {
-        assert_eq!(shard.visited().len(), swept);
+        assert_eq!(shard.visited().groups.len(), swept);
     }
     close_set(&mut controller, shards);
 }
@@ -421,7 +421,8 @@ fn quiet_partitions_are_visited_at_their_own_timers_between_sweeps() {
         .min()
         .unwrap();
     assert!(deadline > now && deadline < now + sweep, "{deadline:?}");
-    let visited = |shards: &[PartitionActors]| shards.iter().any(|it| !it.visited().is_empty());
+    let visited =
+        |shards: &[PartitionActors]| shards.iter().any(|it| !it.visited().groups.is_empty());
     budgeted_step(
         &mut shards,
         deadline.saturating_sub(Duration::from_micros(1)),

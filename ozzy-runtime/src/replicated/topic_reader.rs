@@ -6,7 +6,6 @@ pub use config::{PartitionPosition, ReaderStart, TopicCheckpoint, TopicReaderCon
 mod cursor;
 mod decoder;
 mod parked;
-mod ready;
 mod sweep;
 use super::{
     BrokerLinkError, BrokerLinks, RouteGeneration, TopicRoutes,
@@ -22,7 +21,7 @@ use ozzy_proto::{MessageId, Offset, PartitionIncarnation, TopicId};
 use parked::Parked;
 use std::{
     future::poll_fn,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 use sweep::Sweep;
@@ -59,13 +58,12 @@ pub struct TopicReaderStats {
 /// when its stop condition held.
 type Waited<I> = Result<Result<Option<TopicRecord>, TopicReaderError>, I>;
 
-/// Polls one [`TopicReader::try_next`] makes at most while the reader
-/// stages received frames.
-const TRY_POLLS: usize = 64;
+/// Received frames and replies one poll takes at most before it lets the
+/// task's others run.
+const POLL_INPUTS: usize = 64;
 
 /// What ended one wait of `TopicReader::wait`.
 enum Woke<I> {
-    Polled(Result<Option<TopicRecord>, TopicReaderError>),
     Interrupted(I),
     Failed(TopicReaderError),
     Again,
@@ -92,6 +90,19 @@ pub struct TopicReader {
     closing: Option<std::sync::Arc<Closing>>,
     closed_checkpoint: Option<TopicCheckpoint>,
     closed_stats: Option<TopicReaderStats>,
+}
+
+/// Ready once its task is polled again, whatever woke it.
+async fn woken() {
+    let mut waited = false;
+    poll_fn(|_| {
+        if std::mem::replace(&mut waited, true) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 impl std::fmt::Debug for TopicReader {
@@ -263,14 +274,15 @@ impl TopicReader {
             return Ok(Some(record));
         }
         // `next` polls again with its task's waker before it waits, so no
-        // wakeup depends on these polls.
-        match ready::ready(TRY_POLLS, |cx| self.poll(&|_| true, cx)) {
-            Some(Ok(record)) => Ok(Some(record)),
-            Some(Err(error)) => {
+        // wakeup depends on this poll.
+        let mut cx = Context::from_waker(Waker::noop());
+        match self.poll(self.generations(), &|_| true, &mut cx) {
+            Poll::Ready(Ok(record)) => Ok(Some(record)),
+            Poll::Ready(Err(error)) => {
                 self.failed = true;
                 Err(error)
             }
-            None => Ok(None),
+            Poll::Pending => Ok(None),
         }
     }
 
@@ -347,64 +359,44 @@ impl TopicReader {
         stop: &impl Fn(&[Cursor]) -> bool,
         mut interrupt: std::pin::Pin<&mut impl std::future::Future<Output = I>>,
     ) -> Waited<I> {
-        // A received record needs no wait, so it skips the capacity scan
-        // over every cursor below. That scan comes before any wait.
-        if let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(self.poll_or(gate, stop, cx))).await {
-            if result.is_err() {
-                self.failed = true;
-            }
-            return Ok(result);
-        }
+        // Whether a release of frame permits wakes the reader.
+        let mut wants_capacity = false;
         loop {
-            let seen = (self.input.generation(), self.links.reader_generation());
-            let routes_seen = self.routes.generation();
-            // A cursor without frame permits waits for their release. Raise
-            // the wait before polling, so a release in between is seen.
-            let capacity = self.cursors.iter().any(Cursor::waiting_for_capacity);
-            if capacity {
-                self.links.want_reader_capacity();
-            }
             // Received records still pass through the cursor's source fences.
             // Capture generations first so an empty poll cannot lose a wakeup.
-            if let Poll::Ready(result) =
-                poll_fn(|cx| Poll::Ready(self.poll_or(gate, stop, cx))).await
-            {
+            let (seen, observed) = (self.input.generation(), self.generations());
+            let polled = poll_fn(|cx| Poll::Ready(self.poll_or(observed, gate, stop, cx)));
+            if let Poll::Ready(result) = polled.await {
                 if result.is_err() {
                     self.failed = true;
                 }
                 return Ok(result);
             }
-            if !capacity && self.cursors.iter().any(Cursor::waiting_for_capacity) {
+            // A cursor without frame permits waits for their release. Raise
+            // the wait, then poll again, so a release in between is seen.
+            if !wants_capacity && self.cursors.iter().any(Cursor::waiting_for_capacity) {
+                self.links.want_reader_capacity();
+                wants_capacity = true;
                 continue;
             }
+            wants_capacity = false;
             let deadline = self.gated_deadline(gate);
-            let links = self.links.clone();
-            let routes = self.routes.clone();
-            let input = self.input.clone();
-            let clock = self.clock.clone();
-            let mut timer = std::mem::take(&mut self.timer);
             let woke = tokio::select! {
-                result = poll_fn(|cx| self.poll_or(gate, stop, cx)) => Woke::Polled(result),
+                // A cursor's own request, or one that has more to take.
+                () = woken() => Woke::Again,
                 interrupted = interrupt.as_mut() => Woke::Interrupted(interrupted),
-                () = input.changed_after(seen.0) => Woke::Again,
-                () = links.reader_changed_after(seen.1) => Woke::Again,
-                result = routes.changed_after(routes_seen) => match result {
+                () = self.input.changed_after(seen) => Woke::Again,
+                () = self.links.reader_changed_after(observed.0) => Woke::Again,
+                result = self.routes.changed_after(observed.1) => match result {
                     Ok(()) => Woke::Again,
                     Err(error) => Woke::Failed(error.into()),
                 },
                 // Without a deadline, retained payloads can consume every
                 // frame permit. Alias release wakes through reader_changed_after.
-                () = clock.until_due_kept(&mut timer, deadline) => Woke::Again,
-                () = links.closed() => Woke::Failed(links.closed_error().into()),
+                () = self.clock.until_due_kept(&mut self.timer, deadline) => Woke::Again,
+                () = self.links.closed() => Woke::Failed(self.links.closed_error().into()),
             };
-            self.timer = timer;
             match woke {
-                Woke::Polled(result) => {
-                    if result.is_err() {
-                        self.failed = true;
-                    }
-                    return Ok(result);
-                }
                 Woke::Interrupted(interrupted) => return Err(interrupted),
                 Woke::Failed(error) => return Ok(Err(error)),
                 Woke::Again => {}
@@ -412,49 +404,68 @@ impl TopicReader {
         }
     }
 
+    /// Generations of the shared frame capacity and of the routes. Capture
+    /// them before a poll, which skips cursors that saw the same.
+    fn generations(&self) -> (u64, RouteGeneration) {
+        (self.links.reader_generation(), self.routes.generation())
+    }
+
     /// [`Self::poll`], ready with `None` once `stop` holds instead.
     fn poll_or(
         &mut self,
+        observed: (u64, RouteGeneration),
         gate: &impl Fn(u32) -> bool,
         stop: &impl Fn(&[Cursor]) -> bool,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<TopicRecord>, TopicReaderError>> {
-        match self.poll(gate, cx) {
+        match self.poll(observed, gate, cx) {
             Poll::Ready(result) => Poll::Ready(result.map(Some)),
             Poll::Pending if stop(&self.cursors) => Poll::Ready(Ok(None)),
             Poll::Pending => Poll::Pending,
         }
     }
 
+    /// Pending without waking the task once every cursor in turn had nothing
+    /// to take. One poll visits them all: a wake that comes between two polls
+    /// may be for a cursor the first one passed.
     fn poll(
         &mut self,
+        input: (u64, RouteGeneration),
         gate: &impl Fn(u32) -> bool,
         cx: &mut Context<'_>,
     ) -> Poll<Result<TopicRecord, TopicReaderError>> {
         let count = self.cursors.len();
-        if count == 0 {
-            return Poll::Pending;
-        }
-        let input = (self.links.reader_generation(), self.routes.generation());
         let now = VisitTime::new(&self.clock);
-        for _ in 0..self.sweep.visits(count, 16) {
+        let (mut idle, mut staged) = (0, 0);
+        while idle < count {
             let index = self.sweep.step(count);
-            if !gate(self.cursors[index].number) {
+            let cursor = &mut self.cursors[index];
+            if !gate(cursor.number) {
                 self.sweep.passed();
+                idle += 1;
                 continue;
             }
             let observed = Observed { input, now: &now };
-            match self.cursors[index].poll(&self.routes, &mut self.decoder, observed, cx) {
+            match cursor.poll(&self.routes, &mut self.decoder, observed, cx) {
                 Poll::Ready(Ok(record)) => {
-                    self.sweep.delivered(index, count);
+                    self.sweep.took(index);
                     return Poll::Ready(Ok(record));
                 }
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => self.sweep.passed(),
+                Poll::Pending if cursor.takes_more() => {
+                    self.sweep.took(index);
+                    idle = 0;
+                    staged += 1;
+                    if staged == POLL_INPUTS {
+                        cx.waker().wake_by_ref();
+                        break;
+                    }
+                }
+                Poll::Pending => {
+                    self.sweep.passed();
+                    idle += 1;
+                }
             }
-        }
-        if self.sweep.unfinished() {
-            cx.waker().wake_by_ref();
         }
         Poll::Pending
     }

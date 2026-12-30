@@ -396,7 +396,7 @@ impl PartitionActors {
         now: Duration,
         try_send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<Visit, PartitionError> {
-        self.visited.push(self.slots[slot].actor.group());
+        self.visited.groups.push(self.slots[slot].actor.group());
         let mut refused = false;
         let Mark { woken, waker, .. } = &self.wakeups.marks[slot];
         let (woken, waker) = (woken.clone(), waker.clone());
@@ -425,6 +425,7 @@ impl PartitionActors {
             }
         }
         drop(visiting);
+        self.visited.progressed |= visited.as_ref().is_ok_and(|visit| visit.progressed);
         // Progress can leave more to observe in the same partition.
         if visited.as_ref().is_ok_and(|visit| visit.more) {
             woken.keep();

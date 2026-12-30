@@ -303,6 +303,15 @@
 
 ### Fixed
 
+- Many readers that start together get every record, and in time. When a
+  partition had no room for a request, nothing told the broker to look at it
+  again, and all later requests to that shard waited too. With 300 readers of
+  64 partitions, confirmations took up to 10 s, and in most runs no reader got the
+  last record of some partitions. Now the longest confirmation takes 0.1 s.
+- A reader of many partitions no longer leaves a record it has received waiting
+  until something else happens. With 100 readers of 64 partitions and 300 records/s,
+  the median time from send to delivery falls from 3.8 ms to 1.8 ms. With
+  20 records/s, the longest falls from 260 ms to 27 ms.
 - A partition no longer stops to read its whole active segment after about
   2,000 producers opened. With 1,000 clients that came and went, all partitions
   did so at once. On a single broker at 10,000 records/s, the 99th percentile

@@ -1,10 +1,11 @@
 use super::*;
 
 pub(super) fn incarnation(number: usize) -> PartitionIncarnation {
-    if number == 0 {
-        partition()
-    } else {
-        PartitionIncarnation::from_bytes([number as u8 + 1; 16])
+    match number {
+        0 => partition(),
+        // None may equal the first one.
+        1..10 => PartitionIncarnation::from_bytes([number as u8 + 1; 16]),
+        _ => PartitionIncarnation::from_bytes([number as u8 + 100; 16]),
     }
 }
 

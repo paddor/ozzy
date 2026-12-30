@@ -40,6 +40,11 @@ impl State {
             .actors
             .poll_progress(cx, now, |cx, message| self.outbound.send(cx, message))
             .map_err(failure)?;
+        // The visits may have made room for a refused input. Nothing else has
+        // a turn offer it again.
+        if self.lanes.refused() && self.actors.visited().progressed {
+            cx.waker().wake_by_ref();
+        }
         // Send what the visits queued in this turn, not at the next wakeup.
         self.outbound.poll(cx, &mut binding.port, now)?;
         self.install_recovered(binding)?;
@@ -135,7 +140,7 @@ impl State {
     /// Go on with the proposals that create the visited partitions or give
     /// them another policy. The proposal's answer comes in a visit too.
     fn poll_bootstrap(&mut self, cx: &mut Context<'_>) -> Result<(), StartupError> {
-        for &group in self.actors.visited() {
+        for &group in &self.actors.visited().groups {
             let Some(partition) = self.partitions.of_mut(group) else {
                 continue;
             };

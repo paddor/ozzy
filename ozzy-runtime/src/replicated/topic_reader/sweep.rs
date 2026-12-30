@@ -1,33 +1,23 @@
 //! Which cursor a reader poll visits next.
 
-/// Most records one cursor returns in a row while others wait. A busy
-/// partition then pays the visits of quiet ones once per run, not per record.
-pub(super) const RUN_RECORDS: usize = 64;
+/// Most records and frames taken from one cursor in a row while others wait.
+/// A busy partition then pays the visits of quiet ones once per run, not per
+/// record.
+pub(super) const RUN: usize = 64;
 
-/// Round-robin position over the reader's cursors, the visits left before
-/// the reader may wait, and the records the current cursor returned in a row.
+/// Round-robin position over the reader's cursors, and how often the reader
+/// took something from the current one in a row.
 #[derive(Debug, Default)]
 pub(super) struct Sweep {
     next: usize,
-    remaining: usize,
     run: usize,
 }
 
 impl Sweep {
-    /// The cursor set changed to `count` cursors: start a new sweep.
+    /// The cursor set changed to `count` cursors.
     pub(super) fn reset(&mut self, count: usize) {
         self.next = if count == 0 { 0 } else { self.next % count };
-        self.remaining = 0;
         self.run = 0;
-    }
-
-    /// Visits this poll may make: a fresh sweep covers all `count` cursors,
-    /// at most `limit` of them per poll.
-    pub(super) fn visits(&mut self, count: usize, limit: usize) -> usize {
-        if self.remaining == 0 {
-            self.remaining = count;
-        }
-        self.remaining.min(limit)
     }
 
     /// The cursor to visit, stepping past it. A compare, not `%`: a division
@@ -35,66 +25,50 @@ impl Sweep {
     pub(super) fn step(&mut self, count: usize) -> usize {
         let index = self.next;
         self.next = if index + 1 == count { 0 } else { index + 1 };
-        self.remaining -= 1;
         index
     }
 
-    /// Cursor `index` returned a record. It may hold more: stay on it for a
-    /// bounded run. Every cursor is visited again before the reader waits.
-    pub(super) fn delivered(&mut self, index: usize, count: usize) {
+    /// Cursor `index` returned a record or staged a frame. It may hold more:
+    /// stay on it for a bounded run.
+    pub(super) fn took(&mut self, index: usize) {
         self.run += 1;
-        if self.run < RUN_RECORDS {
+        if self.run < RUN {
             self.next = index;
         } else {
             self.run = 0;
         }
-        self.remaining = count;
     }
 
-    /// The visited cursor was gated or had nothing to return.
+    /// The visited cursor was gated or had nothing to take.
     pub(super) fn passed(&mut self) {
         self.run = 0;
-    }
-
-    /// The sweep has cursors left to visit before the reader may wait.
-    pub(super) fn unfinished(&self) -> bool {
-        self.remaining > 0
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{RUN_RECORDS, Sweep};
+    use super::{RUN, Sweep};
 
     /// Poll like `TopicReader::poll` over cursors holding `held` records:
     /// the cursor that returned each record, and `None` where a poll found
-    /// nothing in a finished sweep.
+    /// nothing in all of them.
     fn deliver(held: &mut [usize], polls: usize) -> Vec<Option<usize>> {
         let mut sweep = Sweep::default();
         let count = held.len();
-        let mut order = Vec::new();
-        for _ in 0..polls * count {
-            if order.len() == polls {
-                break;
-            }
-            let mut found = None;
-            for _ in 0..sweep.visits(count, 16) {
+        let mut poll = || {
+            for _ in 0..count {
                 let index = sweep.step(count);
                 if held[index] == 0 {
                     sweep.passed();
                     continue;
                 }
                 held[index] -= 1;
-                sweep.delivered(index, count);
-                found = Some(index);
-                break;
+                sweep.took(index);
+                return Some(index);
             }
-            if found.is_none() && sweep.unfinished() {
-                continue;
-            }
-            order.push(found);
-        }
-        order
+            None
+        };
+        (0..polls).map(|_| poll()).collect()
     }
 
     #[test]
@@ -107,12 +81,7 @@ mod tests {
             .collect();
         assert_eq!(
             runs,
-            vec![
-                (0, RUN_RECORDS),
-                (2, RUN_RECORDS),
-                (0, 100 - RUN_RECORDS),
-                (2, 100 - RUN_RECORDS),
-            ]
+            vec![(0, RUN), (2, RUN), (0, 100 - RUN), (2, 100 - RUN)]
         );
         // Every record went out before the reader found nothing.
         assert_eq!(order[200], None);
@@ -129,14 +98,11 @@ mod tests {
     #[test]
     fn reset_keeps_the_position_inside_the_new_cursor_set() {
         let mut sweep = Sweep::default();
-        assert_eq!(sweep.visits(5, 16), 5);
         for _ in 0..4 {
             sweep.step(5);
         }
-        // A detach left three cursors; the sweep starts over at 4 % 3.
+        // A detach left three cursors; the reader goes on at 4 % 3.
         sweep.reset(3);
-        assert!(!sweep.unfinished());
-        assert_eq!(sweep.visits(3, 16), 3);
         assert_eq!(sweep.step(3), 1);
     }
 }

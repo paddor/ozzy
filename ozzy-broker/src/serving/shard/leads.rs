@@ -60,7 +60,7 @@ impl Leads {
         port: &mut Port,
     ) -> Result<(), StartupError> {
         self.routes
-            .observe(actors, actors.visited())
+            .observe(actors, &actors.visited().groups)
             .map_err(super::failure)?;
         let _ = self
             .routes

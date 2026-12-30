@@ -47,13 +47,22 @@ pub struct PartitionActors {
     now: Duration,
     stopped: bool,
     wakeups: Box<Wakeups>,
-    /// Partitions the last poll visited.
-    visited: Vec<GroupId>,
+    visited: Visited,
     beats: Option<resting::ShardBeats>,
     /// Shared by the copies that need a checkpoint.
     checkpoint_turns: Turns,
     /// Shared by the readers of all partitions.
     reader_buffers: Buffers,
+}
+
+/// What one [`PartitionActors::poll_progress`] visited.
+#[derive(Debug, Default)]
+pub struct Visited {
+    /// The partitions.
+    pub groups: Vec<GroupId>,
+    /// Whether one of them got on. That can have made room for an input
+    /// refused as busy before.
+    pub progressed: bool,
 }
 
 /// One partition's actor and the services attached to it.
@@ -127,7 +136,7 @@ impl PartitionActors {
             turn_actors,
             now: Duration::ZERO,
             stopped: false,
-            visited: Vec::new(),
+            visited: Visited::default(),
             beats: None,
             checkpoint_turns,
             reader_buffers: Buffers::default(),
@@ -137,7 +146,7 @@ impl PartitionActors {
     /// The partitions the last [`Self::poll_progress`] visited. What a
     /// partition shows to others, such as its leader, changed at most for
     /// these: input and calls that change it also have it visited.
-    pub fn visited(&self) -> &[GroupId] {
+    pub fn visited(&self) -> &Visited {
         &self.visited
     }
 
@@ -246,7 +255,8 @@ impl PartitionActors {
         if let Err(error) = self.observe(now) {
             return Poll::Ready(Err(error));
         }
-        self.visited.clear();
+        self.visited.groups.clear();
+        self.visited.progressed = false;
         self.beat_round(now);
         match self.poll_woken(cx, now, &mut try_send) {
             Ok(()) => Poll::Pending,

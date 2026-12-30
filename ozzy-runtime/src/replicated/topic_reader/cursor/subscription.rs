@@ -213,7 +213,7 @@ impl Cursor {
                     // subscription was still closing.
                     self.due = Duration::ZERO;
                 }
-                cx.waker().wake_by_ref();
+                self.more = true;
             }
             Poll::Ready(Err(error)) => {
                 if classify(&error, None)?.is_none() {

@@ -1,4 +1,4 @@
-//! Harness construction: one or two partitions behind shared broker links,
+//! Harness construction: one or more partitions behind shared broker links,
 //! with optional writers, reader windows, and consumer progress history.
 
 use super::*;
@@ -114,13 +114,14 @@ pub(super) async fn setup_shared_directory_profile(
     SdkClock,
     ozzy_proto::nack::AuthorityHint,
 ) {
-    assert!(matches!(count, 1 | 2));
+    assert!((1..=40).contains(&count));
     let runtime = WriterRuntime::new().unwrap();
     let mut wire = limits();
     if readers.is_some() {
         wire.envelope.max_payload_bytes = 4096;
     }
-    let (mut controller, io) = setup();
+    let (mut controller, mut lanes) = setup_device(Image::default(), 1, count.div_ceil(10));
+    let io = lanes.remove(0);
     let capacity = multiple::budgets(count);
     let memory = |budget: crate::dispatch::Budget| {
         crate::memory::Domain::new(None, budget.bytes)
@@ -345,6 +346,7 @@ pub(super) async fn setup_shared_directory_profile(
     };
     let clock = SdkClock::manual();
     let mut options = config(link(70, 80).binding.peer, addresses, clock.clone());
+    options.maximum_partitions = options.maximum_partitions.max(count);
     // Four logical owners must fit even when each allows two caller handles.
     // Test the owner bound, independently of the queue representation's size.
     let writer = crate::replicated::SharedTopicWriterConfig {
@@ -359,6 +361,7 @@ pub(super) async fn setup_shared_directory_profile(
         .link_reservation(options.parameters.receive.envelope.max_metadata_bytes)
         .unwrap();
     let append = options.append.as_mut().unwrap();
+    append.writers = append.writers.max(count);
     append.bytes =
         append.writers * reservation.idle_bytes + (append.requests + 1) * reservation.request_bytes;
     if let Some((queue_messages, subscriptions)) = readers {
@@ -368,7 +371,7 @@ pub(super) async fn setup_shared_directory_profile(
         options.parameters.capabilities |= handshake::OWNER_ROUTING | handshake::OWNER_READ;
         options.reader = Some(crate::replicated::ReaderLinkLimits {
             subscriptions,
-            bytes: 4 * 1024 * 1024,
+            bytes: 4 * 1024 * 1024 * count.div_ceil(4),
             queue_messages,
         });
     }

@@ -71,6 +71,12 @@ impl Lanes {
         }
         Poll::Pending
     }
+
+    /// Whether a partition refused an input that waits here. The later inputs
+    /// of its lane wait behind it.
+    fn refused(&self) -> bool {
+        self.pending.iter().any(Option::is_some)
+    }
 }
 
 /// How far the partitions follow the frontend's links and the clock guard.
