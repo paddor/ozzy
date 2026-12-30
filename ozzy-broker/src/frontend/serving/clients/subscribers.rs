@@ -11,11 +11,14 @@ use ozzy_runtime::{
     frontend::ReaderGrants,
     profiling::{self, Event},
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 /// Interval between checks of held topics against the grants. A connection
-/// that holds a revoked topic at two checks in a row is closed, so a client
-/// has at least this long to cancel it.
+/// that holds the same revoked topic at two checks in a row is closed, so a
+/// client has at least this long to cancel each one.
 const CHECK: Duration = Duration::from_secs(1);
 /// Connections one check closes at most, so a mass revocation spreads
 /// reconnects.
@@ -141,8 +144,10 @@ struct Connection {
     node: Option<NodeId>,
     /// Admitted SUBSCRIBEs not yet cancelled. PUB counts repeats.
     topics: BTreeMap<Bytes, u32>,
-    /// Held a revoked topic at the last check.
-    suspect: bool,
+    /// Those of `topics` that were revoked at the last check. When many
+    /// partitions change their leader one after another, each check may find
+    /// some, but not the same ones.
+    revoked: BTreeSet<Bytes>,
 }
 
 impl Held {
@@ -162,13 +167,13 @@ impl Held {
                 connection_id,
                 prefix,
             } => {
-                let connection = self.connections.get_mut(connection_id);
-                if let Some(topics) = connection.map(|connection| &mut connection.topics)
-                    && let Some(count) = topics.get_mut(prefix)
+                if let Some(connection) = self.connections.get_mut(connection_id)
+                    && let Some(count) = connection.topics.get_mut(prefix)
                 {
                     *count -= 1;
                     if *count == 0 {
-                        topics.remove(prefix);
+                        connection.topics.remove(prefix);
+                        connection.revoked.remove(prefix);
                     }
                 }
             }
@@ -186,9 +191,10 @@ impl Held {
     fn rebuild(&mut self, peers: impl IntoIterator<Item = (u64, Option<NodeId>, Vec<Bytes>)>) {
         let mut connections = BTreeMap::new();
         for (id, node, prefixes) in peers {
+            let known = self.connections.remove(&id);
             let mut connection = Connection {
                 node,
-                suspect: self.connections.get(&id).is_some_and(|known| known.suspect),
+                revoked: known.map(|known| known.revoked).unwrap_or_default(),
                 ..Connection::default()
             };
             for prefix in prefixes {
@@ -211,23 +217,25 @@ impl Held {
         taken.map(|(id, _)| id).collect()
     }
 
-    /// Connections to close: each held a revoked topic at this check and
-    /// the last one. They are forgotten here.
+    /// Connections to close: each held the same revoked topic at this check
+    /// and the last one. They are forgotten here.
     fn check(&mut self, grants: &ReaderGrants) -> Vec<u64> {
-        let mut revoked = Vec::new();
+        let mut close = Vec::new();
         for (&id, connection) in &mut self.connections {
             let node = connection.node;
-            let violates = (connection.topics.keys())
-                .any(|topic| node.is_none_or(|node| grants.revokes(topic, node)));
-            if violates && connection.suspect && revoked.len() < REVOCATIONS {
-                revoked.push(id);
+            let revoked: BTreeSet<_> = (connection.topics.keys())
+                .filter(|topic| node.is_none_or(|node| grants.revokes(topic, node)))
+                .cloned()
+                .collect();
+            if !revoked.is_disjoint(&connection.revoked) && close.len() < REVOCATIONS {
+                close.push(id);
             }
-            connection.suspect = violates;
+            connection.revoked = revoked;
         }
-        for id in &revoked {
+        for id in &close {
             self.connections.remove(id);
         }
-        revoked
+        close
     }
 }
 

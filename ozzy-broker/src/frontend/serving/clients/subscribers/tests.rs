@@ -91,6 +91,29 @@ fn a_cancel_or_a_new_subscription_within_the_grace_keeps_the_connection() {
     assert_eq!(held.check(&grants), NONE, "the grace starts over");
 }
 
+/// The leaders of many partitions change one after another. The client cancels
+/// each of their topics soon, but there is one at every check.
+#[test]
+fn each_revoked_topic_has_a_grace_of_its_own() {
+    let reader = node(1);
+    let grants = grants(&[reader]);
+    let mut held = holding(reader);
+    for moved in 1..=4 {
+        let prefix = Bytes::from(vec![moved; 32]);
+        held.observe(&MonitorEvent::SubscribeReceived {
+            connection_id: 1,
+            prefix: prefix.clone(),
+        });
+        let shard = grants.shard(0).unwrap();
+        shard.set([moved; 32], BTreeSet::new());
+        assert_eq!(held.check(&grants), NONE, "topic {moved}");
+        held.observe(&MonitorEvent::UnsubscribeReceived {
+            connection_id: 1,
+            prefix,
+        });
+    }
+}
+
 #[test]
 fn a_topic_whose_incarnation_ended_is_harmless_to_hold() {
     let grants = grants(&[]);
