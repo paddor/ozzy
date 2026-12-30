@@ -307,6 +307,13 @@
   16 consumers that read older records were stopped or cut off, a shard sent
   nothing to any client: with 20 of them, producers waited 27 s for a
   confirmation. Now 100 of them make no difference, and the median stays at 0.9 ms.
+- A consumer that stops taking records no longer delays the other live consumers.
+  With one of them stopped, the 99th percentile of delivery to 20 others was
+  1.9 s. Now it is 3 ms, as without it.
+- Clients and brokers notice within about 20 s that the other end is gone without
+  closing its connections, as after a power loss or a network cut. Such clients
+  kept their places in `max_clients`. Consumers of a broker that came back after
+  a power loss did not get the new records of some partitions.
 - Many readers that start together get every record, and in time. When a
   partition had no room for a request, nothing told the broker to look at it
   again, and all later requests to that shard waited too. With 300 readers of

@@ -2,6 +2,7 @@ use super::publications::WAIT;
 use super::*;
 use bytes::Bytes;
 use ozzy_proto::{Envelope, LinkSessionId, RequestId};
+use ozzy_runtime::frontend::PUBLICATION_PATIENCE;
 
 fn limits() -> EnvelopeLimits {
     EnvelopeLimits {
@@ -188,9 +189,10 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
             Bytes::from_static(b"records"),
         ])
     };
-    // Frames a stalled subscriber keeps fill the budget.
+    // The dispatcher takes nothing for now, so these keep its queue full.
     for _ in 0..2 {
-        port.try_publish(publication(), 64 * 1024).unwrap();
+        port.try_publish(publication(), 64 * 1024, Duration::ZERO)
+            .unwrap();
     }
     let mut outbound = Outbound::new(1, 62 * 1024, limits());
     let waker = std::task::Waker::noop();
@@ -199,7 +201,10 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
     send(&mut outbound, publication()).unwrap();
     outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
     assert!(outbound.port_refused());
-    assert_eq!(outbound.next_retry(Duration::ZERO), Some(WAIT));
+    // It is offered again when the port may count fewer, and when its wait ends.
+    let patience = PUBLICATION_PATIENCE;
+    assert_eq!(outbound.next_retry(Duration::ZERO), Some(patience));
+    assert_eq!(outbound.next_retry(patience), Some(WAIT));
     let before = WAIT.saturating_sub(Duration::from_millis(1));
     outbound.poll(&mut cx, &mut port, before).unwrap();
     assert_eq!(waiting(&outbound), 1, "still within its wait");

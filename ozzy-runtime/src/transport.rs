@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use ozzy_proto::{EnvelopeLimits, NodeId};
+use std::time::Duration;
 
 /// Ozzy's wire format prefixes a zero-leading node ID with 0x01.
 pub fn peer_identity(node: NodeId) -> Bytes {
@@ -100,12 +101,22 @@ impl Frames for omq_tokio::Message {
     }
 }
 
+/// How often each end of a connection asks the other for a sign of life.
+const HEARTBEAT: Duration = Duration::from_secs(5);
+/// How long the answer may take before the connection is closed. A host that
+/// lost power or its network never closes one itself: it would keep its place
+/// among the clients, and a reader would never hear that its broker is back.
+const SILENCE: Duration = Duration::from_secs(15);
+
 /// Base options for every Ozzy socket. A compressing transport such as
 /// `lz4+tcp://` compresses on the socket's own OMQ I/O thread, never on
 /// Tokio's blocking pool.
 #[must_use]
 pub fn socket_options() -> omq_tokio::Options {
-    omq_tokio::Options::default().compression_offload_threshold(None)
+    omq_tokio::Options::default()
+        .compression_offload_threshold(None)
+        .heartbeat_interval(HEARTBEAT)
+        .heartbeat_timeout(SILENCE)
 }
 
 /// Submit an existing native routing envelope through a checked identity view.

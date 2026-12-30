@@ -18,6 +18,7 @@ use ozzy_replication::{PipelineLimits, driver::ValidationTicket};
 use std::{
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 /// Messages one poll publishes. A shard turn takes several appends for a
@@ -70,6 +71,11 @@ impl Publication {
     /// A sent frame that a slow SUB retains does not count.
     pub(super) fn waiting(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// When the next message goes although an earlier one is still out.
+    pub(super) fn next_deadline(&self) -> Option<Duration> {
+        self.outgoing.next_deadline()
     }
 
     pub(super) fn changed(&mut self, fenced: bool, active: bool) {
@@ -168,7 +174,7 @@ impl Publication {
                 .complete(ReadOutcome::CaughtUp)
                 .unwrap_or(false));
         }
-        if !self.outgoing.ready() {
+        if !self.outgoing.ready(visit.now) {
             return Ok(false);
         }
         let buffers = self.buffers.clone();
@@ -206,7 +212,7 @@ impl Publication {
         let (header, shared) = output
             .finish_with_payload()
             .map_err(|_| ActorError::Limits)?;
-        let payload = self.outgoing.publish(buffers, shared, decoded);
+        let payload = self.outgoing.publish(buffers, shared, decoded, visit.now);
         self.pending = Some(crate::native_frames::message(
             &reader::publication_topic(source),
             header,

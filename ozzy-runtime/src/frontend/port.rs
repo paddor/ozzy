@@ -18,7 +18,8 @@ pub use outcome::{
     InstallError, InstallResult, PortError, ProgressError, ReplyResult, RouteError, RouteResult,
 };
 use ozzy_proto::{GroupId, PartitionIncarnation, directory::TopicPage};
-use retention::{Capacity, Retention};
+pub use retention::PATIENCE as PUBLICATION_PATIENCE;
+use retention::{Capacity, PUBLICATIONS, Retention};
 pub(super) use service::Mailboxes;
 pub use service::PortSetupError;
 use std::{
@@ -27,6 +28,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
+    time::Duration,
 };
 use tokio::sync::oneshot;
 use wire::Status;
@@ -222,7 +224,7 @@ impl Port {
             message: &message,
             sequence,
         };
-        match self.send(index(class), class, bytes, body) {
+        match self.send(class, bytes, body) {
             Ok(sent) => Ok(self.track(sent, |reply| Command::Reply { message, reply })),
             Err(error) => Err((error, message)),
         }
@@ -232,11 +234,13 @@ impl Port {
     /// validates its owning shard and current source before PUB admission, and
     /// drops one that fails: PEER repairs any loss, so nobody waits for an
     /// answer. Full capacity preserves the message; no control capacity is
-    /// consumed.
+    /// consumed. A message that subscribers keep longer than
+    /// [`PUBLICATION_PATIENCE`] after `now` takes no capacity from later ones.
     pub fn try_publish(
         &mut self,
         message: Message,
         retained_bytes: usize,
+        now: Duration,
     ) -> Result<(), (PortError, Message)> {
         if message.len() != 4
             || message
@@ -248,11 +252,11 @@ impl Port {
         let Some(bytes) = message_charge(&message, retained_bytes) else {
             return Err((PortError::Charge, message));
         };
-        if self.capacity.limits[2] == Budget::default() {
+        if self.capacity.limits[PUBLICATIONS] == Budget::default() {
             return Err((PortError::Publication, message));
         }
         // The aliases on their way to subscribers keep the charge.
-        self.send(2, Class::Data, bytes, wire::Body::Publication(&message))
+        self.send(Class::Data, bytes, wire::Body::Publication(&message, now))
             .map(drop)
             .map_err(|error| (error, message))
     }
@@ -269,7 +273,7 @@ impl Port {
             return Err((PortError::Route, route));
         };
         let body = wire::Body::Route(encoded);
-        match self.send(index(Class::Control), Class::Control, COMMAND_BYTES, body) {
+        match self.send(Class::Control, COMMAND_BYTES, body) {
             Ok(sent) => Ok(self.track(sent, Command::Route)),
             Err(error) => Err((error, route)),
         }
@@ -290,7 +294,7 @@ impl Port {
             .checked_add(message.byte_len())
             .ok_or(PortError::Charge)?;
         let body = wire::Body::Install(message);
-        let sent = self.send(index(Class::Control), Class::Control, bytes, body)?;
+        let sent = self.send(Class::Control, bytes, body)?;
         Ok(self.track(sent, Command::Install))
     }
 
@@ -302,7 +306,7 @@ impl Port {
         partition: PartitionIncarnation,
     ) -> Result<Pending<InstallResult>, PortError> {
         let body = wire::Body::Withdraw(wire::withdraw_message(group, partition));
-        let sent = self.send(index(Class::Control), Class::Control, COMMAND_BYTES, body)?;
+        let sent = self.send(Class::Control, COMMAND_BYTES, body)?;
         Ok(self.track(sent, Command::Install))
     }
 
@@ -432,11 +436,10 @@ impl Port {
         Ok(())
     }
 
-    /// Queue one command under `bytes` of `bucket` capacity. Failure leaves
-    /// the borrowed content with the caller.
+    /// Queue one command under `bytes` of its class's capacity, or of that of
+    /// publications. Failure leaves the borrowed content with the caller.
     fn send(
         &mut self,
-        bucket: usize,
         class: Class,
         bytes: usize,
         body: wire::Body<'_>,
@@ -445,12 +448,16 @@ impl Port {
         // publication has none.
         let watched = match body {
             wire::Body::Reply { .. } => class == Class::Data,
-            wire::Body::Publication(_) => false,
+            wire::Body::Publication(..) => false,
             _ => true,
         };
         let next_id = self.next_id.checked_add(1).ok_or(PortError::Exhausted)?;
         self.collect_results()?;
-        let (queue, retention) = match self.capacity.reserve(bucket, bytes) {
+        let reserved = match body {
+            wire::Body::Publication(_, now) => self.capacity.reserve_publication(bytes, now),
+            _ => self.capacity.reserve(index(class), bytes),
+        };
+        let (queue, retention) = match reserved {
             Ok(reserved) => reserved,
             Err(error) => {
                 self.refuse()?;

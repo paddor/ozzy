@@ -383,14 +383,23 @@ On the broker:
 - A shard sends up to 64 publications before subscribers release the first, and
   no more bytes than two of the largest messages. The dispatcher answers none.
   One that finds no room for a second drops. PEER repairs it.
+- A subscriber that takes nothing keeps up to 64 messages in OMQ. Publications
+  that are out for 100 ms therefore no longer count towards that limit, but
+  towards one of 1,024 messages and four times the bytes. Without that, one
+  stopped consumer would end live delivery for all.
 - Shards and the dispatcher send in this order: publications for followers, since
   writes wait for them, control replies such as confirmations, publications for
   readers, which cost OMQ one write per reader, and replayed records.
 - A partition's next small publication waits until the last one is released, so
-  records that come meanwhile share it. Compressed batches below 16 KiB of
+  records that come meanwhile share it, but for 20 ms at most. Compressed batches below 16 KiB of
   records are unpacked for that when several wait. After a message with 16 KiB
   or more the next one follows at once, up to eight of them.
 - OMQ provides fairness between connections inside each socket.
+- Both ends of a TCP or IPC connection send OMQ heartbeats every 5 s, and close
+  it after 15 s without an answer. A host that lost its power or its network
+  closes nothing itself. Its clients would keep their places in `max_clients`,
+  and a client would wait forever on a connection its restarted broker does not
+  know.
 
 On the SDK:
 

@@ -34,8 +34,8 @@ pub use service::{
 
 mod port;
 pub use port::{
-    InstallError, InstallResult, Pending, Port, PortError, PortSetupError, ProgressError,
-    ReplyResult, RouteError, RouteResult,
+    InstallError, InstallResult, PUBLICATION_PATIENCE, Pending, Port, PortError, PortSetupError,
+    ProgressError, ReplyResult, RouteError, RouteResult,
 };
 
 mod grants;
