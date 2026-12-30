@@ -57,10 +57,11 @@ async fn a_brokers_backlog_does_not_wait_for_a_round_of_every_client() {
     let mut ingress = Ingress::new(&server, true, &shutdown, serving);
 
     // The broker has as much to say as each client. What they say means
-    // nothing: the ingress takes it in and drops it.
+    // nothing: the ingress takes it in and drops it. The broker is first, so
+    // that its messages are here before the turns begin.
     let nodes = (20..20 + CLIENTS).map(|id| NodeId::from_bytes([id; 16]));
     let mut senders = Vec::new();
-    for node in nodes.chain([LINK]) {
+    for node in std::iter::once(LINK).chain(nodes) {
         let sender = peer(&context, node);
         sender.connect(endpoint.clone()).await.unwrap();
         sender

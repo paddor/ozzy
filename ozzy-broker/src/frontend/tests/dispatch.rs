@@ -15,7 +15,7 @@ use ozzy_runtime::{
 };
 use std::task::Poll;
 
-fn target(shard: u32) -> Placement {
+pub(super) fn target(shard: u32) -> Placement {
     Placement {
         shard,
         group: GroupId::from_bytes([shard as u8 + 10; 16]),

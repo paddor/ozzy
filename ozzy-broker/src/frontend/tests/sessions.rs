@@ -8,17 +8,17 @@ use ozzy_proto::{
 use ozzy_runtime::frontend::{LinkIds, LinkSessions};
 use std::num::NonZeroU64;
 
-const REPLICA: u32 = 8;
+pub(super) const REPLICA: u32 = 8;
 const REPLICATION: u16 = (1 << 3) | (1 << 8);
 
-fn profile(roles: u32) -> Parameters {
+pub(super) fn profile(roles: u32) -> Parameters {
     let mut parameters = Parameters::streaming(DataLimits::default(), roles).unwrap();
     parameters.capabilities |= handshake::OWNER_READ | REPLICATION;
     parameters.required_capabilities = 0;
     parameters
 }
 
-fn source(id: u8, roles: u32) -> LinkSessions {
+pub(super) fn source(id: u8, roles: u32) -> LinkSessions {
     LinkSessions::with_ids(
         NodeId::from_bytes([id; 16]),
         profile(roles),

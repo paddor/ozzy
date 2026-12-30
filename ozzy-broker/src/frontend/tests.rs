@@ -12,6 +12,7 @@ mod admission;
 mod dispatch;
 mod network;
 pub(super) mod sessions;
+mod stopping;
 
 fn plan() -> BrokerPlan {
     let mut deployment = Deployment::parse(include_str!(
