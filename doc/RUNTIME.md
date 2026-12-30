@@ -395,6 +395,11 @@ On the broker:
   records are unpacked for that when several wait. After a message with 16 KiB
   or more the next one follows at once, up to eight of them.
 - OMQ provides fairness between connections inside each socket.
+- Both ends of a TCP or IPC connection send OMQ heartbeats every 5 s, and close
+  it after 15 s without an answer. A host that lost its power or its network
+  closes nothing itself. Its clients would keep their places in `max_clients`,
+  and a client would wait forever on a connection its restarted broker does not
+  know.
 
 On the SDK:
 

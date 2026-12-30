@@ -7,6 +7,7 @@ mod keys;
 mod local;
 mod recovery;
 mod replacing;
+mod silent;
 mod soak;
 mod stalled;
 mod topics;
@@ -173,6 +174,14 @@ async fn cli_tcp_brokers_with_keys_serve_known_keys_alone() {
 async fn cli_a_broker_that_hangs_is_not_connected() {
     let scenario = hanging::a_broker_that_hangs_is_not_connected();
     tokio::time::timeout(Duration::from_secs(60), Box::pin(scenario))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cli_tcp_both_ends_leave_a_connection_that_went_silent() {
+    let scenario = silent::both_ends_leave_a_connection_that_went_silent();
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
         .await
         .unwrap();
 }
