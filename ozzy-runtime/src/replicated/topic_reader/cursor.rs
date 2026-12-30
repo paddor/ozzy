@@ -66,6 +66,8 @@ struct Seen {
     verified: Option<RouteGeneration>,
     /// The route read under a generation.
     route: Option<(RouteGeneration, Option<RouteState>)>,
+    /// Last route that named a leader, as view and broker.
+    leader: Option<(u64, NodeId)>,
 }
 
 impl Seen {
@@ -145,8 +147,8 @@ pub(super) struct Cursor {
     /// delivery: the next acceptance renews its SUBSCRIBE.
     renew: bool,
     seen: Seen,
-    /// Last route that named a leader, as view and broker.
-    leader: Option<(u64, NodeId)>,
+    /// The last visit left something the next one can take or start.
+    more: bool,
 }
 
 /// Records between the inbox and the caller: the batch being delivered, a
@@ -206,7 +208,7 @@ impl Cursor {
             live: LiveCursor::new(from, refresh),
             renew: true,
             seen: Seen::default(),
-            leader: None,
+            more: false,
         })
     }
 
@@ -226,6 +228,12 @@ impl Cursor {
             return None;
         }
         Some(self.live.deadline().map_or(self.due, |at| at.min(self.due)))
+    }
+
+    /// Whether the last visit left something for another one right away. The
+    /// reader makes that visit before it waits: nothing else asks for it.
+    pub(super) fn takes_more(&mut self) -> bool {
+        std::mem::take(&mut self.more)
     }
 
     pub(super) fn waiting_for_capacity(&self) -> bool {
@@ -300,7 +308,7 @@ impl Cursor {
             return Poll::Ready(Ok(record));
         }
         self.staged.pending = None;
-        self.take_input(links, now, cx)?;
+        self.take_input(links, now)?;
         self.retire(links, routes, cx)?;
         if self.staged.pending.is_none() && self.replay_ended() {
             self.selected = None;
@@ -325,7 +333,7 @@ impl Cursor {
                 self.open(links, routes, route)?;
             }
             if opens && self.opening.is_some() {
-                cx.waker().wake_by_ref();
+                self.more = true;
             } else {
                 routes.refresh(self.number)?;
             }
@@ -385,8 +393,8 @@ impl Cursor {
     /// names one, not at its next refresh.
     fn follow_leader(&mut self, route: Option<&RouteState>, now: Duration) {
         let leader = route.and_then(|route| route.leader.map(|leader| (route.view, leader)));
-        if leader != self.leader {
-            self.leader = leader;
+        if leader != self.seen.leader {
+            self.seen.leader = leader;
             if leader.is_some() && self.selected.is_none() && self.opening.is_none() {
                 self.due = now;
             }
@@ -394,24 +402,19 @@ impl Cursor {
     }
 
     /// Stage the held live records, else apply one publication and one
-    /// replay input, waking the reader after each.
-    fn take_input(
-        &mut self,
-        links: &BrokerLinks,
-        now: Duration,
-        cx: &mut Context<'_>,
-    ) -> Result<(), TopicReaderError> {
+    /// replay input.
+    fn take_input(&mut self, links: &BrokerLinks, now: Duration) -> Result<(), TopicReaderError> {
         if let Some(ready) = self.staged.ready.take() {
             self.staged.pending = Some(ready);
             self.staged.pending_live = true;
-            cx.waker().wake_by_ref();
+            self.more = true;
             return Ok(());
         }
         if self.accepted.is_some() && !self.live.is_paused() {
             if let Some(message) = self.received.input.publication() {
                 self.seen.input = None;
                 self.publication(links, &message, now)?;
-                cx.waker().wake_by_ref();
+                self.more = true;
             } else if self.received.input.lost_publication() && self.live.lost() {
                 self.due = now;
             }
@@ -422,8 +425,8 @@ impl Cursor {
             && let Some(message) = self.received.replay(self.current())
         {
             self.seen.input = None;
-            self.replay(links, &message, now, cx)?;
-            cx.waker().wake_by_ref();
+            self.replay(links, &message, now)?;
+            self.more = true;
         }
         Ok(())
     }

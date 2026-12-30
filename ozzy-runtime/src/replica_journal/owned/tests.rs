@@ -173,18 +173,23 @@ fn setup_image(image: Image) -> (Controller, Local) {
 
 /// One storage lane per shard on one device.
 fn setup_lanes(image: Image, shards: usize) -> (Controller, Vec<Local>) {
+    setup_device(image, shards, 1)
+}
+
+/// A device with `scale` times the files and bytes that a few partitions need.
+fn setup_device(image: Image, shards: usize, scale: usize) -> (Controller, Vec<Local>) {
     let (controller, clients) = Controller::new(
         simulation::Config {
             limits: ozzy_io::Limits {
                 shards,
                 ..device_limits()
             },
-            handles: 96,
+            handles: 96 * scale,
             image: ImageLimits {
-                nodes: 512,
+                nodes: 512 * scale,
                 directory_entries: 2048,
                 file_bytes: 256 * 1024,
-                total_bytes: 8 * 1024 * 1024,
+                total_bytes: 8 * 1024 * 1024 * scale,
             },
             trace_events: 100_000,
         },

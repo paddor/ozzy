@@ -265,6 +265,10 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 | Behind retention | Fail with `TopicReaderError::RetentionGap`; readers do not extend retention |
 
 - PUB and PEER replay merge by offset. The reader drops duplicates.
+- One poll of a reader visits all its partitions, and those that took
+  something again. It waits only once none has anything left to take. A wake
+  names no partition, so a round spread over several polls would miss the
+  partitions it had passed.
 - A reader's SUB joins a partition's live topic once the broker replies
   SUBSCRIBED, which admits it. The reader goes live after eight publications
   in a row, each within 20 times `refresh` of the one before: 2 s by default.

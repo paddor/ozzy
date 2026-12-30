@@ -1,6 +1,7 @@
 //! A quiet partition resumes on actual replay input without a timer advance.
 
 use super::*;
+use futures::{StreamExt as _, stream::FuturesUnordered};
 
 #[tokio::test(flavor = "current_thread")]
 async fn publication_gap_starts_replay_without_waiting_for_refresh() {
@@ -587,4 +588,40 @@ async fn quiet_routes() {
     harness.drive(reader.close(), true).await.unwrap();
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_of_any_of_many_partitions_needs_no_further_input() {
+    const PARTITIONS: usize = 40;
+    let scenario = async {
+        let (mut harness, links, clock, _) =
+            setup_shared_profile(&[], PARTITIONS, Some((1, PARTITIONS))).await;
+        harness.publish = false;
+        let mut writer = open_writer(&mut harness, &links).await;
+        let open = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
+        let mut reader = harness.drive(open, true).await.unwrap();
+        harness.drive(reader.subscribed(), true).await.unwrap();
+        for number in 0..PARTITIONS as u32 {
+            // The reader waits when the record comes. No other record follows
+            // and no time passes. As in a runtime, only a wake has the read
+            // polled again.
+            let mut reads = FuturesUnordered::from_iter([reader.next()]);
+            assert!(futures::poll!(reads.next()).is_pending());
+            let id = MessageId::from_bytes([50 + number as u8; 16]);
+            let record = RecordInput::copy_from_slice(id, b"record");
+            let pending = writer.send_to_partition(record, number).await.unwrap();
+            harness.drive(pending.confirmed(), true).await.unwrap();
+            let record = harness.drive(reads.next(), true).await.unwrap().unwrap();
+            drop(reads);
+            assert_eq!((record.partition, record.message_id), (number, id));
+            harness.publications.clear();
+        }
+        assert_eq!(clock.now(), Duration::ZERO);
+        harness.drive(reader.close(), true).await.unwrap();
+        harness.drive(writer.close(), true).await.unwrap();
+        harness.drive(links.shutdown(), true).await.unwrap();
+        harness.shutdown().await;
+    };
+    let scenario = Box::pin(scenario);
+    (tokio::time::timeout(Duration::from_secs(20), scenario).await).unwrap();
 }

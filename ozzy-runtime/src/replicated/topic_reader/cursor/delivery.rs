@@ -1,8 +1,8 @@
 //! Private delivery buffers and individual checkpoint advancement.
 
 use super::{
-    BrokerLinkError, BrokerLinks, Context, Cursor, Decoder, Duration, FrameRecords, Message,
-    Offset, Publication, Replayed, TopicReaderError, TopicRecord, TopicRoutes, reader,
+    BrokerLinkError, BrokerLinks, Cursor, Decoder, Duration, FrameRecords, Message, Offset,
+    Publication, Replayed, TopicReaderError, TopicRecord, TopicRoutes, reader,
 };
 use crate::replicated::retry::classify;
 use crate::transport::Frames;
@@ -54,7 +54,6 @@ impl Cursor {
         links: &BrokerLinks,
         message: &Message,
         now: Duration,
-        cx: &mut Context<'_>,
     ) -> Result<(), TopicReaderError> {
         let (broker, session, selected) = self.selected.ok_or(BrokerLinkError::Session)?;
         let (_, frames) = message
@@ -87,7 +86,6 @@ impl Cursor {
                 // Data routing can lag the independent control connection.
                 // Reopen exact history after a lost or reordered replay frame.
                 self.reset();
-                cx.waker().wake_by_ref();
                 return Ok(());
             }
             Err(_) => return Err(BrokerLinkError::Response.into()),
@@ -112,7 +110,6 @@ impl Cursor {
             .into_batch(skip),
         );
         self.staged.pending_live = false;
-        cx.waker().wake_by_ref();
         Ok(())
     }
 
