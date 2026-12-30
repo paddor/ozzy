@@ -18,8 +18,9 @@ impl TopicRoutes {
         refresh: Duration,
     ) -> Result<LeaderRoute, BrokerLinkError> {
         let clock = self.links.clock();
+        let changed = &self.partition(number)?.changed;
         loop {
-            let generation = self.generation();
+            let generation = self.generation_of(changed);
             let selected = self.route(number)?.and_then(|route| {
                 Some(LeaderRoute {
                     leader: route.leader?,
@@ -30,7 +31,7 @@ impl TopicRoutes {
                 return Ok(selected);
             }
             tokio::select! {
-                result = self.changed_after(generation) => result?,
+                result = self.signaled(changed, generation) => result?,
                 () = clock.until(clock.now().saturating_add(refresh)) => self.refresh(number)?,
             }
         }
@@ -64,7 +65,8 @@ impl TopicRoutes {
         selected: &RouteState,
         work: F,
     ) -> Result<F::Output, BrokerLinkError> {
-        let mut generation = self.generation();
+        let changed = &self.partition(number)?.changed;
+        let mut generation = self.generation_of(changed);
         let mut running = pin!(work);
         loop {
             if self
@@ -75,15 +77,15 @@ impl TopicRoutes {
             }
             tokio::select! {
                 result = running.as_mut() => return Ok(result),
-                result = self.changed_after(generation) => {
+                result = self.signaled(changed, generation) => {
                     result?;
-                    generation = self.generation();
+                    generation = self.generation_of(changed);
                 }
             }
         }
     }
 
-    /// Unrelated link or route notifications cannot shorten retry pacing.
+    /// Unrelated link notifications cannot shorten retry pacing.
     pub(in crate::replicated) async fn wait_retry(
         &self,
         number: u32,
@@ -91,9 +93,10 @@ impl TopicRoutes {
         backoff: Duration,
     ) -> Result<bool, BrokerLinkError> {
         let clock = self.links.clock();
+        let changed = &self.partition(number)?.changed;
         let deadline = clock.now().saturating_add(backoff);
         loop {
-            let generation = self.generation();
+            let generation = self.generation_of(changed);
             if self.route(number)?.is_some_and(|route| {
                 route.leader.is_some()
                     && (route.view != selected.view || route.leader != selected.leader)
@@ -101,7 +104,7 @@ impl TopicRoutes {
                 return Ok(true);
             }
             tokio::select! {
-                result = self.changed_after(generation) => result?,
+                result = self.signaled(changed, generation) => result?,
                 () = clock.until(deadline) => return Ok(false),
             }
         }

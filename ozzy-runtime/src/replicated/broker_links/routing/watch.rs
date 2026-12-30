@@ -171,7 +171,6 @@ impl Watcher {
             if current != Some(entry.session) && !entry.ended {
                 entry.ended = true;
                 entry.publish(self.remote, group);
-                entry.state.changed.notify_changed();
             }
         }
     }
@@ -389,7 +388,6 @@ impl Watcher {
             self.timers.remove(&(entry.retry_at, pending.group));
             entry.retry_at = now.saturating_add(self.retry);
             self.timers.insert((entry.retry_at, pending.group));
-            entry.state.changed.notify_changed();
         }
         self.rescan();
     }

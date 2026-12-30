@@ -59,9 +59,9 @@ fn cached_idle_topics_share_identity_and_preserve_aggregate_partition_capacity()
     assert_eq!(registry.used, 40960);
     assert!(
         first
-            .interests
+            .partitions
             .iter()
-            .all(|interest| interest.revision() == 0),
+            .all(|partition| partition.interest.revision() == 0),
         "metadata lookup installed eager interests"
     );
 }
@@ -117,4 +117,25 @@ fn a_forgotten_topic_gives_back_its_room_and_its_groups() {
     let again = registry.topic(topic(1, 2, 7)).unwrap();
     assert!(!Arc::ptr_eq(&again, &first));
     assert_eq!(registry.partitions, 4);
+}
+
+#[test]
+fn a_changed_route_wakes_the_waiters_of_its_partition_alone() {
+    let mut registry = Registry::new(4, 1 << 20);
+    let state = registry.topic(topic(1, 3, 1)).unwrap();
+    let group = state.topic.groups().nth(1).unwrap();
+    let broker = state.topic.brokers()[0].node;
+    let generations = || -> Vec<u64> {
+        let partitions = state.partitions.iter();
+        partitions.map(|it| it.changed.generation()).collect()
+    };
+
+    state.publish_route(group, broker, LinkSessionId::from_bytes([1; 16]), None);
+
+    assert_eq!(generations(), [0, 1, 0]);
+    assert_eq!(state.changed.generation(), 1);
+    // Nothing to forget, so nobody wakes.
+    state.clear_rejection(group, broker);
+    assert_eq!(generations(), [0, 1, 0]);
+    assert_eq!(state.changed.generation(), 1);
 }

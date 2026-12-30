@@ -59,7 +59,6 @@ impl Watcher {
             let update = directory::decode_update(packet, limits, directory::Limits::default())?;
             entry.update(self.remote, group, |route| route.update(update.route))?;
         }
-        entry.state.changed.notify_changed();
         self.rescan();
         Ok(true)
     }
@@ -92,7 +91,6 @@ impl Watcher {
                         retry: reply.retry,
                     },
                 );
-                entry.state.changed.notify_changed();
             }
             return Ok(true);
         }
@@ -110,7 +108,6 @@ impl Watcher {
         self.timers.remove(&(entry.retry_at, group));
         entry.retry_at = Duration::ZERO;
         entry.rejected = None;
-        entry.state.changed.notify_changed();
         self.pending = None;
         self.rescan();
         Ok(true)
