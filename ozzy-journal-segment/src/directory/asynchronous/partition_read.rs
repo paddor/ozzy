@@ -256,6 +256,19 @@ impl Index {
         Ok(())
     }
 
+    /// Follow `journal` to a new writer that keeps its log as it is.
+    pub fn rebind(&mut self, journal: &Journal) -> Result<(), Error> {
+        journal.healthy()?;
+        if self.identity != journal.manifest.identity
+            || journal.record_source()?.map(|source| source.index)
+                != self.active.as_ref().map(ActiveReadIndex::source)
+        {
+            return Err(Error::StaleCatalog);
+        }
+        self.generation = journal.writer.written_position().generation();
+        Ok(())
+    }
+
     /// Read exact written offsets from retained incremental selectors. A miss
     /// leaves uncached sealed history to the snapshot path. Reuse the active,
     /// predecessor, and bounded cold indexes without rescanning their segments.

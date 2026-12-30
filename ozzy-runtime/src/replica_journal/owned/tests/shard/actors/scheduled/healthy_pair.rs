@@ -24,6 +24,7 @@ mod cut_off_leader;
 pub(in crate::replica_journal::owned::tests) mod donor_memory;
 mod full_device;
 mod full_retention;
+mod kept_log;
 mod recovery_room;
 mod resumed_leader;
 pub(super) mod retired_base;
@@ -473,6 +474,8 @@ struct Cluster {
     restarts: u64,
     /// Most segments of a journal that opens again.
     segments: usize,
+    /// Bytes that the actors read from their stores.
+    read: usize,
 }
 
 impl Cluster {
@@ -502,6 +505,7 @@ impl Cluster {
             now: Duration::ZERO,
             restarts: 0,
             segments: settings.segments,
+            read: 0,
         }
     }
 
@@ -535,6 +539,13 @@ impl Cluster {
         for _ in 0..count {
             self.now += Duration::from_micros(100);
             self.transport.step(&mut self.nodes, self.now);
+            for (job, _) in self.controller.jobs() {
+                if let Some(Operation::Read { length, .. }) =
+                    self.controller.operation(job).map(Operation::unprotected)
+                {
+                    self.read += length;
+                }
+            }
             settle(&mut self.controller, &[]);
             for node in &mut self.nodes {
                 if let Node::Recovering(recovery) = node

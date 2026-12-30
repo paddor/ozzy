@@ -12,13 +12,14 @@ fn settled(committed: usize) -> (Controller, Journal, Vec<CanonicalOperation<'st
     let mut next = journal.next_manifest().unwrap();
     next.accepted = position(old[3]);
     next.committed = position(old[committed - 1]);
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     (controller, journal, old)
 }
 
-fn keeping(journal: &Journal) -> crate::SuffixRequest {
+/// Select the whole log of `journal` for the next view.
+pub(in super::super) fn keeping(journal: &Journal) -> crate::SuffixRequest {
     let end = journal.accepted_position().unwrap();
     let replacement = SuffixReplacement {
         segment_capacity: journal.manifest.segments[0].capacity,

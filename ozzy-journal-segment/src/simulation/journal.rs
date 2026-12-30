@@ -133,7 +133,7 @@ impl Journal {
         next.last_normal_view = normal;
         next.accepted = journal.accepted_position()?;
         next.committed = committed;
-        let result = self.device.run(journal.install_metadata(next));
+        let result = self.device.run(journal.install_metadata(next, None));
         self.manifest = journal.manifest().clone();
         Ok(result?.map_err(|full| full.error)?)
     }

@@ -50,10 +50,13 @@ impl Search {
         let mut opened = 0;
         let mut read = None;
         until(&mut harness, &mut reader, "a read", |harness| {
+            // Until the broker has the request, a read is one that the first
+            // reader left behind.
+            let asked = subscribes(harness) > 0;
             for (id, _) in harness.controller.jobs() {
                 let operation = harness.controller.operation(id).unwrap();
                 match operation.unprotected() {
-                    Operation::Read { .. } if opened == 0 => {
+                    Operation::Read { .. } if asked && opened == 0 => {
                         read = Some(id);
                         continue;
                     }

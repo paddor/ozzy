@@ -1,6 +1,9 @@
 //! Source-bound election history with asynchronous reads and deletion protection.
 
-use super::{AppendBuffer, GroupJournal, JournalError, JournalHistory, OwnedJournal, prefix};
+use super::{
+    AppendBuffer, GroupJournal, JournalError, JournalHistory, OwnedJournal, prefix,
+    replay::indexed, served,
+};
 use crate::replica_journal::{
     FetchedHistory, HistoryPosition, authority::position, history::Empty,
 };
@@ -83,9 +86,16 @@ impl OwnedJournal {
         op: OpNumber,
     ) -> Result<HistoryPosition, JournalError> {
         self.healthy()?;
-        let history = self.history.exact(source)?;
-        let retained_predecessor = prefix(history.predecessor());
-        let result = history.position(op.0).await.map_err(JournalError::from);
+        let retained_predecessor = prefix(self.history.exact(source)?.predecessor());
+        let located = served::position_before(self, source.accepted, op).await;
+        let result = if let Some(position) = located {
+            position.map(Some)
+        } else {
+            let position = self.history.exact(source)?.position(op.0).await;
+            position
+                .map(|it| it.map(prefix))
+                .map_err(JournalError::from)
+        };
         self.faulted |= result
             .as_ref()
             .err()
@@ -94,7 +104,7 @@ impl OwnedJournal {
             source,
             op,
             retained_predecessor,
-            position: result?.map(prefix),
+            position: result?,
         })
     }
 
@@ -116,7 +126,12 @@ impl OwnedJournal {
         {
             return Err(JournalError::HistorySourceMismatch);
         }
-        let result = if let Ok(history) = self.history.exact(request.source) {
+        let result = if let Some(run) = served::run(self, &request).await {
+            match run {
+                Ok(run) => indexed::fetch(run, request, buffer).await,
+                Err(error) => Err(error),
+            }
+        } else if let Ok(history) = self.history.exact(request.source) {
             fetch(history, request, buffer, Answer::Rescan).await
         } else {
             // The capture holds the exact end of the requested source, or

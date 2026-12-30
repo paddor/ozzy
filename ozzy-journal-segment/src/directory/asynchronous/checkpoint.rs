@@ -386,7 +386,7 @@ impl Journal {
             &source,
             manifest_digest(&bytes, self.limits.metadata)?,
         )?;
-        self.validate_positions([checkpoint.manifest.position; 2])
+        self.validate_positions([checkpoint.manifest.position; 2], None)
             .await?;
         Ok(CheckpointReference {
             checkpoint_id: id,

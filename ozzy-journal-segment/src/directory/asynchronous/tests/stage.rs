@@ -168,6 +168,25 @@ fn staged_indexes_match_ones_built_from_the_sealed_segments_without_reading_them
     }
 }
 
+/// As after a view change that keeps the log.
+#[test]
+fn a_new_writer_of_the_same_segment_goes_on_with_its_stage() {
+    let (mut controller, journal) = empty_journal();
+    let mut stages = IndexStages::default();
+    let mut journal = write_staged(&mut controller, journal, &mut stages, 0, 10);
+    let written = journal.writer.written_position();
+    drive(&mut controller, journal.sync_through(written)).unwrap();
+    let request = suffix::keeping(&journal);
+    let journal = drive(&mut controller, journal.keep_suffix(request))
+        .unwrap()
+        .unwrap();
+    stages.rebind(&journal);
+    let mut journal = write_staged(&mut controller, journal, &mut stages, 10, 10);
+    roll(&mut controller, &mut journal, &mut stages);
+    assert_eq!(index_job(&mut controller, &journal, &mut stages), NONE);
+    assert!(journal.sealed_indexes_validated());
+}
+
 #[test]
 fn a_gap_abandons_the_stage_and_the_index_reads_the_sealed_segment() {
     let (mut controller, journal) = empty_journal();

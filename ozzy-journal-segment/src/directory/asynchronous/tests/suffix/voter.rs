@@ -133,7 +133,7 @@ pub(super) fn voter() -> Image {
         let mut next = journal.next_manifest().unwrap();
         next.promised_view = VIEW;
         next.last_normal_view = VIEW;
-        journal.install_metadata(next).await.unwrap().unwrap();
+        journal.install_metadata(next, None).await.unwrap().unwrap();
         for (index, op) in history()[..OWN_ACCEPTED].iter().enumerate() {
             let written = journal.append(&[*op]).await.unwrap();
             journal.sync_through(written).await.unwrap();
@@ -142,7 +142,7 @@ pub(super) fn voter() -> Image {
                 let mut next = journal.next_manifest().unwrap();
                 next.accepted = position(*op);
                 next.committed = position(*op);
-                journal.install_metadata(next).await.unwrap().unwrap();
+                journal.install_metadata(next, None).await.unwrap().unwrap();
             }
             if index + 1 == OWN_CHECKPOINT {
                 let id = CheckpointId::from_bytes([92; 16]);

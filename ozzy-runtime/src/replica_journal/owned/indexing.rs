@@ -60,6 +60,11 @@ impl Indexing {
         abandoned(self.stages.written(journal, locations, records, limits));
     }
 
+    /// A new writer continues the active segment of `journal`.
+    pub(super) fn rebind(&mut self, journal: &GroupJournal) {
+        self.stages.rebind(journal);
+    }
+
     /// The active segment of `journal` was sealed.
     pub(super) fn rolled(&mut self, journal: &GroupJournal) {
         self.stages.rolled(journal);

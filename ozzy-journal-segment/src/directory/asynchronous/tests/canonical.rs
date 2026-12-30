@@ -93,7 +93,7 @@ async fn confirm(journal: &mut Journal) {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    journal.install_metadata(next).await.unwrap().unwrap();
+    journal.install_metadata(next, None).await.unwrap().unwrap();
 }
 fn apply(
     state: &mut CanonicalState,
@@ -353,7 +353,7 @@ fn async_candidate_keeps_large_selected_tail_private_and_checks_activation() {
     let candidate = drive(&mut controller, journal.recover_canonical_candidate(limits)).unwrap();
     let mut next = journal.next_manifest().unwrap();
     next.promised_view = 1;
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     drive(&mut controller, confirm(&mut journal));

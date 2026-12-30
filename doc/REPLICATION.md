@@ -218,9 +218,12 @@ broker that was away.
   nothing, and the copy asks again. A copy that stages its own history reads it
   again after a retransmission interval. A leader repeats a journal repair once
   there is memory, unless its view ends first. That wait is no stalled storage.
-- A lookup scans the source from the checked prefix to its exact tail, and
-  records every report position it passes, so a lagging copy's commit and
-  accept cost one scan.
+- A copy that served before the election finds a position, or the operations
+  after it, with the read index of its log. The committed position that its
+  promise names is one of them. Any other copy, such as one that just started,
+  scans its log for a lookup from the checked prefix to its exact tail, and
+  records every report position it passes, so a lagging copy's commit and accept
+  cost one scan.
 - A backup looks up neither its commit nor a higher announced commit. Its
   installation streams the source from its commit to the exact tail and
   checks both on the way. A lower announced commit is checked locally, unless
@@ -235,6 +238,11 @@ broker that was away.
   the selected source, at most the selected commit: the new leader's own
   accepted prefix when it shares the source's normal view, otherwise its
   commit. Only the rest is fetched and staged.
+- A copy whose whole log the view selects goes on with what it served that log
+  with: its state, its read index, and its identities, which it set aside with
+  the promise. It reads none of its log again, so the change takes as long with
+  full segments as with empty ones. A copy that started since, or whose log
+  changes, replays the operations after its commit first.
 - A higher durable promise fences old authority at once.
 - Selection keeps every reported commit and every accepted prefix from the
   selected normal view. Only older uncertain suffixes may be dropped.

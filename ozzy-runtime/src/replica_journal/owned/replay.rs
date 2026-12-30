@@ -12,7 +12,7 @@ use ozzy_proto::RequestId;
 use ozzy_replication::{OpNumber, Prefix, driver::ValidationTicket, wire::FetchOps};
 use std::rc::Rc;
 
-mod indexed;
+pub(super) mod indexed;
 
 #[derive(Debug, Default)]
 pub(super) struct Replay {

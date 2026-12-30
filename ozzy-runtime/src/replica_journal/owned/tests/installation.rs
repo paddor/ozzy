@@ -70,7 +70,7 @@ fn voter(controller: &mut Controller, io: Local, index: u8, count: u8) -> Voter 
         next.generation += 1;
         next.accepted = crate::replica_journal::authority::position(end);
         next.committed = committed;
-        stored.install_metadata(next).await.unwrap().unwrap();
+        stored.install_metadata(next, None).await.unwrap().unwrap();
     });
     drive(controller, journal.shutdown()).unwrap();
     // The retained tail exceeds both the transfer and live transition window.
@@ -246,8 +246,8 @@ fn finish(controller: &mut Controller, voter: &mut Voter, ticket: &InstallTicket
     // The commit point is recorded under the installed view only.
     let view = ticket.scope().view;
     let ends = voter.journal.installed_ends.as_ref().unwrap();
-    let images = voter.journal.selected.as_ref().unwrap().committed_images();
-    for (partition, state) in images.committed().partitions() {
+    let committed = voter.journal.selected.as_ref().unwrap().committed();
+    for (partition, state) in committed.partitions() {
         assert_eq!(ends.end(view, partition), Some(state.next_offset));
         assert_eq!(ends.end(view + 1, partition), None);
     }

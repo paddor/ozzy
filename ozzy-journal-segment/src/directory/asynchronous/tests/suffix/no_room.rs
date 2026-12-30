@@ -311,7 +311,7 @@ fn sparse() -> Image {
     let mut next = journal.next_manifest().unwrap();
     next.accepted = journal.accepted_position().unwrap();
     next.committed = next.accepted;
-    drive(&mut controller, journal.install_metadata(next))
+    drive(&mut controller, journal.install_metadata(next, None))
         .unwrap()
         .unwrap();
     drop(journal);
@@ -629,7 +629,7 @@ fn a_manifest_without_room_changes_nothing() {
         let mut device = Ending::after(room, io::ErrorKind::StorageFull);
         let published = drive_with(
             &mut controller,
-            Box::pin(journal.install_metadata(next)),
+            Box::pin(journal.install_metadata(next, None)),
             |operation| device.effect(operation),
         )
         .unwrap();
@@ -643,7 +643,7 @@ fn a_manifest_without_room_changes_nothing() {
         assert_eq!(contents(&mut controller, &io), before);
         let mut next = journal.next_manifest().unwrap();
         next.promised_view = promised;
-        drive(&mut controller, journal.install_metadata(next))
+        drive(&mut controller, journal.install_metadata(next, None))
             .unwrap()
             .unwrap();
         assert_eq!(journal.manifest.promised_view, promised);
