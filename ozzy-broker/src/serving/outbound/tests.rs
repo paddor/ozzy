@@ -550,6 +550,31 @@ fn follower_publication_pressure_preserves_reader_publication_capacity() {
     assert!(outbound.usage.is_empty());
 }
 
+/// The dispatcher takes one message of the lane they share. The reply is the
+/// one if it has its result afterwards.
+#[test]
+fn replies_go_between_follower_and_reader_publications() {
+    let budget = ozzy_runtime::dispatch::Budget {
+        queue_slots: 2,
+        retained_messages: 2,
+        bytes: 64 * 1024,
+    };
+    for (publication, reply_waits) in [(records(1), false), (frame(Opcode::PreparePub, 0), true)] {
+        let (mut service, mut port, _shard) = dispatcher_with(1, Some(budget));
+        let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
+        send(&mut outbound, publication).unwrap();
+        send(&mut outbound, frame(Opcode::Records, 8)).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
+        assert_eq!(waiting(&outbound), 0);
+        assert!(service.poll_command().unwrap());
+        outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
+        assert_eq!(!outbound.usage.is_empty(), reply_waits);
+        assert!(service.poll_command().unwrap());
+        assert!(!service.poll_command().unwrap());
+    }
+}
+
 #[test]
 fn large_control_frames_cannot_consume_data_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());

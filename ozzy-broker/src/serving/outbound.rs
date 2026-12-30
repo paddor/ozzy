@@ -259,8 +259,19 @@ impl Outbound {
         port.poll_progress(cx, !self.waiting.is_empty())
             .map_err(failure)?;
         drop(collecting);
-        let published = self.publications.poll(port, now)?;
-        self.publication_refused = published.refused;
+        // Writes wait for followers, and OMQ writes to each reader: replies
+        // go between the two.
+        let followers = self.publications.poll(Audience::Followers, port, now)?;
+        self.offer_replies(port, now)?;
+        let readers = self.publications.poll(Audience::Readers, port, now)?;
+        self.publication_refused = followers || readers;
+        self.wake_waiting();
+        Ok(())
+    }
+
+    /// Hand over the oldest due replies and collect the results of those on
+    /// their way.
+    fn offer_replies(&mut self, port: &mut Port, now: Duration) -> Result<(), StartupError> {
         self.reply_refused = [false; 2];
         // Visit the oldest entries first, at most 64 per turn. One destination
         // class is handed over in send order: once its oldest unsent reply
@@ -305,7 +316,6 @@ impl Outbound {
             let slots = &self.slots;
             self.order.retain(|&(_, index)| slots[index].is_some());
         }
-        self.wake_waiting();
         Ok(())
     }
 
