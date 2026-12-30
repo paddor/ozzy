@@ -123,10 +123,7 @@ pub struct ReplicaDriver {
     // installed voter cannot receive fresh payload until that tail is applied.
     activation_pending: VoterSet,
     exit: exit_view::ViewExit,
-    /// Voters whose liveness the adapter proves by other means in this view.
-    covered: VoterSet,
-    /// A resting primary sends no heartbeat.
-    heartbeat: rest::Heartbeat,
+    quiet: rest::Quiet,
 }
 
 impl ReplicaDriver {
@@ -200,8 +197,7 @@ impl ReplicaDriver {
             commit_pending: false,
             activation_pending: VoterSet::EMPTY,
             exit: exit_view::ViewExit::default(),
-            covered: VoterSet::EMPTY,
-            heartbeat: rest::Heartbeat::Sending,
+            quiet: rest::Quiet::default(),
         })
     }
 
@@ -353,9 +349,10 @@ impl ReplicaDriver {
         // Backups repeat their votes, so a primary that hears none for long is
         // cut off from both. Its heartbeats may still arrive and would keep
         // them in a view in which nothing can commit.
-        let listens = snapshot.ready_for_appends && !snapshot.expanding && self.covered.is_empty();
+        let listens =
+            snapshot.ready_for_appends && !snapshot.expanding && self.quiet.covered.is_empty();
         if !primary
-            && !(self.covered).contains(VoterIndex::primary(snapshot.scope.view))
+            && !(self.quiet.covered).contains(VoterIndex::primary(snapshot.scope.view))
             && self.now >= self.timers.contact_deadline
         {
             Some(Suspicion::PrimarySilent)
@@ -408,7 +405,7 @@ impl ReplicaDriver {
             Role::Fenced(_) => return Err(ViewChangeError::Faulted.into()),
         }
         self.exit.left_view();
-        self.uncover_all();
+        self.quiet = rest::Quiet::default();
         self.timers.election_deadline = self.now.saturating_add(self.timers.election_delay);
         self.timers.retry_at = self.now.saturating_add(self.timing.retransmit);
         self.start_pending = true;

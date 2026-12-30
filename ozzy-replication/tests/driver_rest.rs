@@ -150,6 +150,54 @@ fn a_resting_primary_sends_no_heartbeat_and_a_covered_one_has_no_doubt() {
     assert!(primary.primary_doubt());
 }
 
+/// A process that dies closes its connections at once.
+#[test]
+fn a_backup_waits_less_for_a_primary_whose_link_broke() {
+    let commit = || {
+        let primary = driver(0);
+        Control::Commit(primary.normal().unwrap().announcement().unwrap())
+    };
+    let mut backup = driver(1);
+    backup.receive(node(0), commit(), at(40)).unwrap();
+    backup.link_lost(node(2), at(50)).unwrap();
+    assert_eq!(backup.next_deadline(), Some(at(140)), "only the primary's");
+    backup.link_lost(node(0), at(50)).unwrap();
+    assert_eq!(backup.poll(at(74)).unwrap(), None);
+    assert!(exits(backup.poll(at(75)).unwrap()));
+
+    // It has a new link and speaks.
+    let mut backup = driver(1);
+    backup.link_lost(node(0), at(50)).unwrap();
+    backup.receive(node(0), commit(), at(74)).unwrap();
+    assert_eq!(backup.poll(at(173)).unwrap(), None);
+    assert!(exits(backup.poll(at(174)).unwrap()));
+
+    // It was silent before its link broke.
+    let mut backup = driver(1);
+    backup.link_lost(node(0), at(90)).unwrap();
+    assert!(exits(backup.poll(at(100)).unwrap()));
+
+    // The proof that covered it came over that link.
+    let mut backup = driver(1);
+    backup.cover(node(0)).unwrap();
+    backup.poll(at(500)).unwrap();
+    backup.link_lost(node(0), at(510)).unwrap();
+    assert!(!backup.covered(node(0)));
+    backup.uncover(node(0), at(500)).unwrap();
+    assert_eq!(backup.poll(at(534)).unwrap(), None);
+    assert!(exits(backup.poll(at(535)).unwrap()));
+}
+
+/// Nor does a primary leave its view because a backup is gone.
+#[test]
+fn a_primary_does_not_mind_a_broken_link() {
+    let mut primary = driver(0);
+    let before = primary.next_deadline();
+    primary.link_lost(node(1), at(5)).unwrap();
+    primary.link_lost(node(2), at(5)).unwrap();
+    assert_eq!(primary.next_deadline(), before);
+}
+
 #[test]
 fn a_view_change_ends_every_cover_and_the_rest() {
     let mut primary = driver(0);

@@ -209,6 +209,8 @@ impl ScheduledReplica {
         self.actor.config.sessions[voter] = LinkSessionId::from_bytes([0; 16]);
         self.actor.link.bindings[voter] = None;
         self.discard_link(voter, now);
+        let lost = self.actor.driver.link_lost(peer, now);
+        self.finish(lost.map_err(ActorError::from))?;
         Ok(true)
     }
 

@@ -28,9 +28,11 @@ impl ReplicaDriver {
                 let unpersisted = snapshot.accepted.op > snapshot.journal.durable;
                 self.soonest(&[
                     (primary && !self.resting()).then_some(timers.retry_at),
-                    (primary && self.covered.is_empty()).then(|| timers.doubt_at(self.timing)),
-                    (primary && self.covered.is_empty()).then(|| timers.unheard_at(self.timing)),
-                    (!primary && self.covered.is_empty()).then_some(timers.contact_deadline),
+                    (primary && self.quiet.covered.is_empty())
+                        .then(|| timers.doubt_at(self.timing)),
+                    (primary && self.quiet.covered.is_empty())
+                        .then(|| timers.unheard_at(self.timing)),
+                    (!primary && self.quiet.covered.is_empty()).then_some(timers.contact_deadline),
                     outstanding.then_some(timers.progress_deadline),
                     unpersisted.then_some(timers.persistence_deadline),
                     timers.storage_deadline(self.timing),

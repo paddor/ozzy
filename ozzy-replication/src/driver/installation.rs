@@ -253,7 +253,7 @@ impl ReplicaDriver {
             }
         };
         // A rest is an agreement with a running copy.
-        self.uncover_all();
+        self.quiet = super::rest::Quiet::default();
         self.admit_install(Ok(installing))
     }
 

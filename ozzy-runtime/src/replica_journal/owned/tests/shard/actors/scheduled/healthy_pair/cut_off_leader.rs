@@ -73,6 +73,30 @@ fn two_copies_elect(own: u8, leads: bool) {
     cluster.finish();
 }
 
+/// A process that dies closes its connections, so the others need not wait
+/// until its silence is too long. One that hangs keeps them.
+#[test]
+fn a_leader_that_crashed_is_replaced_sooner_than_a_silent_one() {
+    let timeout = timing().primary_timeout;
+    let replaced_after = |stop| {
+        CLOCK.with(|clock| clock.set(1_000));
+        let context = format!("{stop:?}");
+        let mut cluster = Cluster::new();
+        cluster.submit(0, &context, create);
+        for follower in [1, 2] {
+            cluster.wait_caught_up(follower, &context);
+        }
+        cluster.stop(0, stop);
+        let before = cluster.now;
+        cluster.wait_led_by(1, &context);
+        cluster.now.saturating_sub(before)
+    };
+    let silent = replaced_after(Stop::Silent);
+    assert!(silent > timeout * 9 / 10, "{silent:?}");
+    let crashed = replaced_after(Stop::Disconnected);
+    assert!(crashed < timeout / 2, "{crashed:?}");
+}
+
 impl Cluster {
     fn wait_led_by(&mut self, broker: usize, context: &str) {
         let led = self.run_until(|nodes| leader(nodes) == Some(broker));

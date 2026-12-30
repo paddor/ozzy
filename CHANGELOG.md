@@ -230,6 +230,9 @@
 - A leader change takes as long with full segments as with empty ones. Each
   broker read its current segment again, up to three times, before the partition
   went on: 0.75 s with 200 MiB in it, now 0.06 s.
+- A broker that crashed is replaced sooner. The others notice that its
+  connections closed and wait 0.25 s for it to come back, not 1 s. A host that
+  loses its power or its network still takes 1 s to notice.
 - Clients wait less after a leader change. A broker that led a partition for the
   first time since it started refused its clients for a moment, after it had
   told them that it leads. Readers then lost 100 ms and writers 50 ms.

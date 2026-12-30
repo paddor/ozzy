@@ -133,13 +133,17 @@ sequenceDiagram
 
 A broker suspects the leader when contact, commit progress, or storage progress
 times out. Any current-view COMMIT from the leader is contact, even one past
-the operations this copy holds. Storage stalls when an admitted write stays
-undurable, or when a journal command, such as a sync or maintenance step, is
-pending and the shard's storage lane completes no job for the primary timeout;
-such a command can hold new writes back. A long command whose jobs complete is
-not a stall, nor is one that completes a job after the timeout passed. A
-suspicious leader stops heartbeats. The event counters
-`suspected_silent_leader`, `suspected_silent_followers`,
+the operations this copy holds. A broken link to the leader is no proof that it
+is gone, but a process that dies closes its connections at once. So a follower
+that loses the link waits for contact for a quarter of the primary timeout at
+most. A leader that still runs has a new link by then. A host without power or
+network closes nothing, and its silence takes the whole timeout to notice.
+Storage stalls when an admitted write stays undurable, or when a journal
+command, such as a sync or maintenance step, is pending and the shard's storage
+lane completes no job for the primary timeout; such a command can hold new
+writes back. A long command whose jobs complete is not a stall, nor is one that
+completes a job after the timeout passed. A suspicious leader stops heartbeats.
+The event counters `suspected_silent_leader`, `suspected_silent_followers`,
 `suspected_stalled_storage`, `suspected_not_durable`, and
 `suspected_not_committed` tell why copies suspected their view. In an election,
 a nonvoting recovery request from the view's primary is suspicion too: that
