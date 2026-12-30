@@ -322,7 +322,7 @@ impl PartitionActors {
         let mut changed = false;
         if let Some(readers) = &mut held.readers {
             changed |= readers
-                .poll(&mut held.actor, cx, &mut *try_send)
+                .poll(&mut held.actor, cx, now, &mut *try_send)
                 .map_err(|source| PartitionError::Actor { group, source })?;
         }
         if let Some(service) = &mut held.coordinator {

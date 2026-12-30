@@ -496,7 +496,9 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     let mut wrong = service
         .port_with_publications(&context, 17, outgoing, allowance)
         .unwrap();
-    wrong.try_publish(publication(&route, local), 2048).unwrap();
+    wrong
+        .try_publish(publication(&route, local), 2048, std::time::Duration::ZERO)
+        .unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
@@ -505,7 +507,9 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
         "another shard's partition"
     );
 
-    right.try_publish(publication(&route, local), 2048).unwrap();
+    right
+        .try_publish(publication(&route, local), 2048, std::time::Duration::ZERO)
+        .unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
@@ -518,7 +522,11 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    assert!(right.try_publish(publication(&route, local), 2048).is_err());
+    assert!(
+        right
+            .try_publish(publication(&route, local), 2048, std::time::Duration::ZERO)
+            .is_err()
+    );
     let mut client = remote(1, handshake::PRODUCER);
     let (binding, _) = begin(&mut service, &mut client, NodeId::from_bytes([1; 16]));
     let reply = right
@@ -541,7 +549,9 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    right.try_publish(publication(&route, local), 2048).unwrap();
+    right
+        .try_publish(publication(&route, local), 2048, std::time::Duration::ZERO)
+        .unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
@@ -553,7 +563,9 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
-    right.try_publish(publication(&route, local), 2048).unwrap();
+    right
+        .try_publish(publication(&route, local), 2048, std::time::Duration::ZERO)
+        .unwrap();
     for _ in 0..2 {
         service.poll_command().unwrap();
     }
@@ -662,7 +674,8 @@ async fn only_control_replies_overtake_a_publication_and_only_one_for_readers() 
                 (follower_publication(&service, placement, &route), None)
             }
         };
-        port.try_publish(message, 2048).unwrap();
+        port.try_publish(message, 2048, std::time::Duration::ZERO)
+            .unwrap();
         port.try_reply(Class::Data, reply(binding, Opcode::Records), 2048, 0)
             .unwrap();
         if let Some(opcode) = overtaking {

@@ -10,6 +10,7 @@ use super::bits::Bits;
 use super::woken::{Ready, Visiting, Woken};
 use super::{PartitionActors, PartitionError};
 use crate::replica_actor::deadline::Earliest;
+use crate::replica_actor::shared_readers::SharedReaders;
 use omq_tokio::{Message, TrySendError};
 use ozzy_proto::GroupId;
 use std::{
@@ -437,7 +438,7 @@ impl PartitionActors {
         visited
     }
 
-    /// The partition actor's timers and its group coordinator's.
+    /// The partition actor's timers, its group coordinator's, and its readers'.
     fn slot_deadline(&self, slot: usize, now: Duration) -> Option<Duration> {
         let coordinator = self.slots[slot]
             .coordinator
@@ -446,6 +447,7 @@ impl PartitionActors {
         Earliest::after(now)
             .at(self.slots[slot].actor.next_deadline(now))
             .at(coordinator)
+            .at((self.slots[slot].readers.as_ref()).and_then(SharedReaders::next_deadline))
             .get()
     }
 }

@@ -6,12 +6,14 @@ use ozzy_core::reader::ReadOutcome;
 use ozzy_proto::nack::code;
 use ozzy_proto::reader::{RecordHeader, RecordsEncoder};
 use ozzy_replication::driver::ValidationTicket;
+use std::time::Duration;
 
 impl SharedReaders {
     pub(in crate::replica_actor) fn poll(
         &mut self,
         actor: &mut PartitionActor,
         cx: &mut Context<'_>,
+        now: Duration,
         send: &mut impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, ActorError> {
         self.wake.register(cx.waker());
@@ -24,6 +26,7 @@ impl SharedReaders {
             local: self.local,
             ticket,
             journal,
+            now,
         };
         let mut progress = flush(&mut self.rejection, cx, send)?;
         // At most 16 subscriptions make progress per poll. Idle ones cost no
@@ -144,7 +147,7 @@ fn output(
             .complete(ReadOutcome::CaughtUp)
             .map_err(|_| Failure::new(code::UNCERTAIN));
     }
-    if !slot.outgoing.ready() {
+    if !slot.outgoing.ready(visit.now) {
         return Ok(false);
     }
     let (envelope, header) = records_header(delivery, visit.local);

@@ -795,7 +795,13 @@ fn published(message: &Message, leader: NodeId, source: reader::Source) -> (u64,
         ozzy_proto::decode_packet(&frames.each_ref().map(AsRef::as_ref), limits().envelope)
             .unwrap();
     assert_eq!(packet.envelope.sender, leader);
-    let publication = reader::decode_publication(packet, &frames[1], &frames[2], limits()).unwrap();
+    // Records that wait for a stalled reader share one publication.
+    let combined = DataLimits {
+        max_records: 64,
+        max_parts: 64,
+        ..limits()
+    };
+    let publication = reader::decode_publication(packet, &frames[1], &frames[2], combined).unwrap();
     assert_eq!(publication.header.source, source);
     let ids = publication
         .records

@@ -28,6 +28,7 @@ use ozzy_replication::{JournalGeneration, PipelineLimits, Prefix, Scope};
 use std::{
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 /// Fixed partition-local reader bounds. Physical broker links remain shared.
@@ -47,6 +48,7 @@ struct Visit<'a> {
     local: NodeId,
     ticket: Option<ValidationTicket>,
     journal: &'a mut ReplicaJournal,
+    now: Duration,
 }
 
 /// A consumer and its current link, which bounds and carries replies to it.
@@ -187,6 +189,11 @@ impl SharedReaders {
                 grants::Granted::new(shard, topic)
             }),
         })
+    }
+
+    /// When a live message goes without waiting for the one before it.
+    pub(super) fn next_deadline(&self) -> Option<Duration> {
+        self.publication.next_deadline()
     }
 
     /// Whether a framed publication still waits for the dispatcher.

@@ -11,6 +11,7 @@ use ozzy_proto::{
     Envelope, EnvelopeLimits, GroupId, LinkSessionId, Opcode, PartitionIncarnation, RequestId,
     directory,
 };
+use std::time::Duration;
 
 const HEADER_BYTES: usize = 34;
 
@@ -69,7 +70,8 @@ pub(super) enum Body<'a> {
         /// one destination's replies in this order.
         sequence: u64,
     },
-    Publication(&'a Message),
+    /// With the time it is sent.
+    Publication(&'a Message, Duration),
     /// Route observation already encoded by [`route_message`].
     Route(Message),
     /// Partition already encoded by [`install_message`].
@@ -82,7 +84,7 @@ impl Body<'_> {
     const fn kind(&self) -> u8 {
         match self {
             Self::Reply { .. } => 0,
-            Self::Publication(_) => 1,
+            Self::Publication(..) => 1,
             Self::Route(_) => 2,
             Self::Install(_) => 3,
             Self::Withdraw(_) => 4,
@@ -106,7 +108,7 @@ pub(super) fn command(
         header[26..34].copy_from_slice(&sequence.to_be_bytes());
     }
     let mut body = match command {
-        Body::Reply { message, .. } | Body::Publication(message) => {
+        Body::Reply { message, .. } | Body::Publication(message, _) => {
             retention.message(message.clone())
         }
         Body::Route(message) | Body::Install(message) | Body::Withdraw(message) => message,

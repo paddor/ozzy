@@ -3,7 +3,7 @@
 use super::failure;
 use crate::StartupError;
 use omq_tokio::{Message, TrySendError};
-use ozzy_runtime::frontend::{Port, PortError};
+use ozzy_runtime::frontend::{PUBLICATION_PATIENCE, Port, PortError};
 use std::{collections::VecDeque, time::Duration};
 
 /// How long a publication waits for port capacity before it is dropped. OMQ
@@ -64,7 +64,7 @@ impl Publications {
         let mut refused = false;
         while let Some(message) = queue.pop_front() {
             let bytes = message.max_message_size_len().saturating_add(2048);
-            match port.try_publish(message, bytes) {
+            match port.try_publish(message, bytes, now) {
                 Ok(()) => self.refused = None,
                 Err((PortError::Admission(_), message)) => {
                     refused = true;
@@ -80,10 +80,14 @@ impl Publications {
         Ok(refused)
     }
 
-    /// The end of a refused publication's wait. Nothing else announces it.
-    pub(super) fn wait_ends(&self) -> Option<Duration> {
+    /// When a refused publication is offered again and when its wait ends.
+    /// Nothing else announces that the port no longer counts earlier ones.
+    pub(super) fn wait_ends(&self) -> impl Iterator<Item = Duration> {
         self.refused
             .filter(|_| self.queues.iter().any(|queue| !queue.is_empty()))
-            .map(|refused| refused.saturating_add(WAIT))
+            .into_iter()
+            .flat_map(|refused| {
+                [PUBLICATION_PATIENCE, WAIT].map(|wait| refused.saturating_add(wait))
+            })
     }
 }
