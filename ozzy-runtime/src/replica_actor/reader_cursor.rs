@@ -114,6 +114,11 @@ impl Cursor {
                     && end.owner_epoch() == position.owner_epoch())
     }
 
+    /// Whether a read is on its way, which has the arena.
+    pub(super) const fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
     /// Read the next records of the log `output` carries, within its limits.
     pub(crate) fn poll(
         &mut self,

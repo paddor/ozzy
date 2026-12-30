@@ -298,6 +298,11 @@
 - Confirmations no longer wait until a record is on its way to every reader.
   With 500 readers the median falls from 1.2 to 0.7 ms, and from 4.2 to 1.6 ms
   if records are rare.
+- Many consumers that read old records of the same partitions get them faster and
+  more evenly. A broker looked at every waiting consumer whenever it could send
+  to one. With 100 consumers of 64 partitions it now sends 1.7 times as
+  many records, and with 300 twice as many. The slowest of the 100 had got a few
+  thousand records after 8 s, and now gets over 40,000.
 - A record no longer makes a reader look at each of its partitions. 500 readers
   of 64 partitions take a third less CPU time.
 

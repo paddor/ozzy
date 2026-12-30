@@ -70,9 +70,15 @@ struct Slot {
 }
 
 impl Slot {
-    /// Whether a visit may have something to do beside sending `pending`.
-    fn wants_visit(&self) -> bool {
-        self.reply_due || self.delivery.schedule.is_runnable()
+    /// Whether a visit may have something to do beside sending `pending`. Each
+    /// reader has one message on its way, and all readers of a partition share
+    /// one arena, which is `free` or not. Every return of either wakes the
+    /// partition, so the many readers that wait must cost next to nothing.
+    fn wants_visit(&mut self, now: Duration, free: impl FnOnce() -> bool) -> bool {
+        self.reply_due
+            || (self.delivery.schedule.is_runnable()
+                && self.outgoing.ready(now)
+                && (self.delivery.cursor.is_reading() || free()))
     }
 
     /// The cursor for a SUBSCRIBE that replaces this slot's. A client that gives

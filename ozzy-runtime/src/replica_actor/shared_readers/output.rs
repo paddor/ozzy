@@ -34,6 +34,8 @@ impl SharedReaders {
         // subscription and needs no further wake.
         let mut budget = 16;
         let mut visits = self.slots.len();
+        // Whether the arena is free, once a reader needs to know.
+        let mut free = None;
         while budget > 0 && visits > 0 && !self.slots.is_empty() {
             visits -= 1;
             let index = self.next % self.slots.len();
@@ -43,7 +45,7 @@ impl SharedReaders {
             // Keep subscriptions until there is room for their possible
             // failure reply. A blocked reply must not erase another cursor.
             if slot.pending.is_none()
-                && slot.wants_visit()
+                && slot.wants_visit(now, || *free.get_or_insert_with(|| self.pool.is_free()))
                 && self.rejection.is_none()
                 && let Some(link) = self.links.get(slot.peer)
             {
@@ -51,6 +53,7 @@ impl SharedReaders {
                 let mut buffers = self.buffers.take(self.config.limits.envelope);
                 let answered = output(slot, &mut visit, limits, &mut buffers, cx);
                 drop(buffers);
+                free = None;
                 match answered {
                     Ok(changed) => served |= flush(&mut slot.pending, cx, send)? | changed,
                     Err(error) => {
@@ -146,9 +149,6 @@ fn output(
             .schedule
             .complete(ReadOutcome::CaughtUp)
             .map_err(|_| Failure::new(code::UNCERTAIN));
-    }
-    if !slot.outgoing.ready(visit.now) {
-        return Ok(false);
     }
     let (envelope, header) = records_header(delivery, visit.local);
     let (metadata, payload) = (&mut buffers.metadata, &mut buffers.payload);

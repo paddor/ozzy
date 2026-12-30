@@ -209,17 +209,29 @@ impl<T, N: Notice> Lent<T, N> {
         }
     }
 
+    /// Whether no holder has the value. While one has it, its return tells the
+    /// owner.
+    pub(crate) fn is_home(&mut self) -> bool {
+        if self.home.is_none() {
+            self.home = self.lane.try_take();
+        }
+        if self.home.is_none() {
+            self.lane.notice().want();
+            self.home = self.lane.try_take();
+        }
+        if self.home.is_some() {
+            self.lane.notice().ignore();
+        }
+        self.home.is_some()
+    }
+
     /// Lend the value when no holder has it, with its return place reserved.
     /// While a holder has it, its return tells the owner.
     pub(crate) fn try_lend(&mut self) -> Option<(T, LentSlot<T, N>)> {
-        let value = self.home.take().or_else(|| self.lane.try_take());
-        let value = if let Some(value) = value {
-            value
-        } else {
-            self.lane.notice().want();
-            self.lane.try_take()?
-        };
-        self.lane.notice().ignore();
+        if !self.is_home() {
+            return None;
+        }
+        let value = self.home.take()?;
         let Some(slot) = self.lane.reserve() else {
             self.home = Some(value);
             return None;
@@ -266,5 +278,13 @@ mod tests {
         let (value, slot) = lent.try_lend().unwrap();
         slot.send(value, true);
         assert_eq!(notices(), 1);
+        // Asking whether it is there waits for it in the same way.
+        assert!(lent.is_home());
+        let (value, slot) = lent.try_lend().unwrap();
+        assert!(!lent.is_home());
+        slot.send(value, true);
+        assert_eq!(notices(), 2);
+        assert!(lent.is_home());
+        assert_eq!(lent.try_lend().unwrap().0, 7);
     }
 }
