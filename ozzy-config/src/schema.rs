@@ -544,7 +544,9 @@ pub struct StorageWorkers {
     pub queued_jobs: usize,
     /// Ordinary retained physical-job byte allowance.
     pub queued_bytes: u64,
-    /// Independent retained progress-job reservations.
+    /// Independent retained progress-job reservations. A leader change writes
+    /// each partition's metadata with them, one job at a time per partition, so
+    /// few of them hold up the leader change of many partitions.
     pub progress_jobs: usize,
     /// Independent retained progress-job byte allowance.
     pub progress_bytes: u64,
@@ -565,7 +567,7 @@ impl Default for StorageWorkers {
             max_inflight: 64,
             queued_jobs: 256,
             queued_bytes: 128 * 1024 * 1024,
-            progress_jobs: 8,
+            progress_jobs: 256,
             progress_bytes: 8 * 1024 * 1024,
             open_handles: 4096,
         }

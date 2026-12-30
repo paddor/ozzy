@@ -233,6 +233,11 @@
 - A broker that crashed is replaced sooner. The others notice that its
   connections closed and wait 0.25 s for it to come back, not 1 s. A host that
   loses its power or its network still takes 1 s to notice.
+- Many partitions elect their leaders in about half the time: 4.5 s instead of
+  8.2 s when three brokers start with 1,000 partitions, and 0.5 s instead of 1 s
+  when one of them crashes. `progress_jobs` is 256 unless set, not 8, so that
+  partitions write their metadata side by side. A client's writer looks at the
+  leader of its own partition only, no longer at each change of the topic.
 - Clients wait less after a leader change. A broker that led a partition for the
   first time since it started refused its clients for a moment, after it had
   told them that it leads. Readers then lost 100 ms and writers 50 ms.

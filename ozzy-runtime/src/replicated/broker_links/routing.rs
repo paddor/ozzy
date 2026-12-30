@@ -20,10 +20,20 @@ pub(super) use watch::Watcher;
 #[derive(Debug)]
 pub(super) struct State {
     topic: Arc<TopicMetadata>,
-    /// Per partition number, the view callers route by.
-    views: Vec<arc_swap::ArcSwap<RouteView>>,
-    /// Per partition number, the interest callers raise.
-    interests: Box<[Interest]>,
+    /// By partition number.
+    partitions: Box<[Partition]>,
+    /// The view of any partition changed.
+    changed: StateSignal,
+}
+
+#[derive(Debug, Default)]
+struct Partition {
+    /// The view callers route by.
+    view: arc_swap::ArcSwap<RouteView>,
+    /// The interest callers raise.
+    interest: Interest,
+    /// `view` changed. Every partition's writer waits on its own, so a leader
+    /// change of a thousand partitions wakes each writer for one of them.
     changed: StateSignal,
 }
 
@@ -66,10 +76,13 @@ impl RouteView {
 impl State {
     /// The group's interest revision, 0 without interest.
     fn revision(&self, group: GroupId) -> u64 {
-        self.topic
-            .partition_by_group(group)
-            .and_then(|partition| self.interests.get(partition.number as usize))
-            .map_or(0, Interest::revision)
+        self.partition(group)
+            .map_or(0, |partition| partition.interest.revision())
+    }
+
+    fn partition(&self, group: GroupId) -> Option<&Partition> {
+        let number = self.topic.partition_by_group(group)?.number;
+        self.partitions.get(number as usize)
     }
 
     /// Replace what `broker` reported of the group with `route`.
@@ -112,17 +125,16 @@ impl State {
         });
     }
 
-    /// Replace the group's view with `next`, unless it returns `None`. Only
-    /// watchers on the SDK driver thread publish, so a changed copy loses no
-    /// concurrent update.
+    /// Replace the group's view with `next` and wake who waits for it, unless
+    /// it returns `None`. Only watchers on the SDK driver thread publish, so a
+    /// changed copy loses no concurrent update.
     fn publish(&self, group: GroupId, next: impl FnOnce(&RouteView) -> Option<RouteView>) {
-        if let Some(slot) = self
-            .topic
-            .partition_by_group(group)
-            .and_then(|partition| self.views.get(partition.number as usize))
-            && let Some(view) = next(&slot.load())
+        if let Some(partition) = self.partition(group)
+            && let Some(view) = next(&partition.view.load())
         {
-            slot.store(Arc::new(view));
+            partition.view.store(Arc::new(view));
+            partition.changed.notify_changed();
+            self.changed.notify_changed();
         }
     }
 }
@@ -177,11 +189,8 @@ impl Registry {
         }
         let topic = Arc::new(topic);
         let state = Arc::new(State {
-            views: (0..topic.partition_count())
-                .map(|_| arc_swap::ArcSwap::from_pointee(RouteView::default()))
-                .collect(),
-            interests: (0..topic.partition_count())
-                .map(|_| Interest::default())
+            partitions: (0..topic.partition_count())
+                .map(|_| Partition::default())
                 .collect(),
             topic,
             changed: StateSignal::default(),
@@ -271,7 +280,8 @@ impl TopicRoutes {
     /// Register one first-used partition on every configured broker link.
     /// This never waits for a broker or grants leadership authority.
     pub fn interest(&self, number: u32) -> Result<(), BrokerLinkError> {
-        self.partition_interest(number)?
+        self.partition(number)?
+            .interest
             .register(&self.links.0.shared.interests);
         Ok(())
     }
@@ -279,7 +289,8 @@ impl TopicRoutes {
     /// Request fresh snapshots after timeout or an authority rejection. Record
     /// partition, message IDs, producer epoch, and sequences stay unchanged.
     pub fn refresh(&self, number: u32) -> Result<(), BrokerLinkError> {
-        self.partition_interest(number)?
+        self.partition(number)?
+            .interest
             .refresh(&self.links.0.shared.interests);
         Ok(())
     }
@@ -287,15 +298,7 @@ impl TopicRoutes {
     /// Best current view, possibly without a leader. Hints from an obsolete
     /// physical session are ignored before comparing election views.
     pub fn route(&self, number: u32) -> Result<Option<RouteState>, BrokerLinkError> {
-        if self.links.0.shared.stop.is_closed() {
-            return Err(BrokerLinkError::Closed);
-        }
-        let view = self
-            .state
-            .views
-            .get(number as usize)
-            .ok_or(BrokerLinkError::Configuration)?
-            .load();
+        let view = self.partition(number)?.view.load();
         let current = |broker, session| self.links.session(broker) == Some(session);
         if let Some(route) = view.routes.matching(current)? {
             return Ok(Some(route));
@@ -310,30 +313,44 @@ impl TopicRoutes {
         }
     }
 
-    /// Capture before reading the current route to close the read/wait race.
+    /// Capture before reading the current routes to close the read/wait race.
     #[inline]
     pub fn generation(&self) -> RouteGeneration {
+        self.generation_of(&self.state.changed)
+    }
+
+    /// Coalesced change observation of any partition's route. Canceling a wait
+    /// cannot consume a hint.
+    pub async fn changed_after(&self, generation: RouteGeneration) -> Result<(), BrokerLinkError> {
+        self.signaled(&self.state.changed, generation).await
+    }
+
+    fn generation_of(&self, changed: &StateSignal) -> RouteGeneration {
         RouteGeneration {
-            routes: self.state.changed.generation(),
+            routes: changed.generation(),
             links: self.links.0.shared.changed.generation(),
         }
     }
 
-    /// Coalesced change observation. Canceling a wait cannot consume a hint.
-    pub async fn changed_after(&self, generation: RouteGeneration) -> Result<(), BrokerLinkError> {
+    /// Wait until `changed` or a link moved on from `generation`.
+    async fn signaled(
+        &self,
+        changed: &StateSignal,
+        generation: RouteGeneration,
+    ) -> Result<(), BrokerLinkError> {
         tokio::select! {
-            () = self.state.changed.changed_after(generation.routes) => Ok(()),
+            () = changed.changed_after(generation.routes) => Ok(()),
             () = self.links.0.shared.stop.closed() => Err(BrokerLinkError::Closed),
             () = self.links.0.shared.changed.changed_after(generation.links) => Ok(()),
         }
     }
 
-    fn partition_interest(&self, number: u32) -> Result<&Interest, BrokerLinkError> {
+    fn partition(&self, number: u32) -> Result<&Partition, BrokerLinkError> {
         if self.links.0.shared.stop.is_closed() {
             return Err(BrokerLinkError::Closed);
         }
         self.state
-            .interests
+            .partitions
             .get(number as usize)
             .ok_or(BrokerLinkError::Configuration)
     }
