@@ -333,6 +333,9 @@ part. General descriptors use:
 - Exact sequence-to-offset retry ranges survive checkpoints and leader changes.
   Ranges merge only when both sequences and offsets are adjacent. Expired retry
   results fail explicitly.
+- A partition keeps the ranges of a producer's last 64 APPENDs, as many as it may
+  have unconfirmed. With deduplication one APPEND can add many ranges, and only
+  the limit below holds.
 - At most 1,048,576 ranges are kept across a journal's partitions, and
   checkpoints fit them all. At that limit a new range drops the oldest range
   of the same producer and raises its retry floor; a producer without one is

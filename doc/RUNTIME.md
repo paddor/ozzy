@@ -127,7 +127,7 @@ keyless partition.
 | Field | Effect |
 | --- | --- |
 | `batch_target_bytes` | Uncompressed grouping target |
-| `inflight_appends` | Outstanding APPENDs per partition, including partial replies |
+| `inflight_appends` | Outstanding APPENDs per partition, including partial replies: 1 to 64, since brokers keep the results of that many for retries |
 | `pending_bytes` | Admitted, unconfirmed bytes per producer handle across its partitions. `send` waits beyond it; an empty budget admits any record. `None` (the default) bounds each partition only. |
 | `compress_payloads` | Try the runtime handle's whole-APPEND codec (default LZ4). Turn off when the transport handles compression. |
 
@@ -353,15 +353,24 @@ On the broker:
   socket takes no other frame meanwhile, so the shards behind it hold
   intake. Inside OMQ a slow subscriber still loses frames and repairs over
   PEER.
+- The dispatcher takes up to 16 messages of its clients in turn, then up to 16 of
+  each other broker. OMQ alone gives every connection the same share, and one
+  broker's connection carries the votes of all its partitions. Publications of
+  another broker come up to 16 at a time too.
 - A reply to a full destination waits for that destination's send progress.
   Later replies to it keep their order. Other destinations continue.
+- For each destination the dispatcher queues as many control replies as all
+  shards hand over at once. A shard offers one that finds that queue full again
+  10 ms later, and holds back its later ones to that destination. When its port to
+  the dispatcher is full, it goes on as soon as there is room.
 - Partitions whose message finds no room line up for that destination. Room
   that gets free wakes as many of them as it fits, oldest first. So a client
   that reads hundreds of a shard's partitions slowly costs the shard no more
   visits than its messages.
 - Dequeue frees a queue slot. Bytes return when the last payload alias drops.
-- Control frames up to 4 KiB reach OMQ as copies, so frames queued for a
-  stalled peer hold no shard budget. OMQ's per-peer queue bound limits them.
+- The dispatcher queues copies of control frames up to 4 KiB, so frames that wait
+  there or in OMQ for a stalled peer hold no shard budget. The bounds of both
+  queues limit them.
 - A shard sends up to 64 publications before subscribers release the first, and
   no more bytes than two of the largest messages. The dispatcher answers none.
   One that finds no room for a second drops. PEER repairs it.
@@ -841,7 +850,7 @@ each kind at least, also when `queued_jobs` or `progress_jobs` is lower.
 A broker raises its process's limit of open files to the hard limit. It does
 not start if that is below the `open_handles` of its controllers, one lock for
 each configured partition, four connections for each of `max_clients`, and 256
-more: 4864 and the partitions with the defaults and one controller.
+more: 8448 and the partitions with the defaults and one controller.
 
 [Storage](STORAGE.md#operator-tuning) covers the tradeoffs.
 

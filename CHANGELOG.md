@@ -49,6 +49,8 @@
   holds a `RouteHintError`.
 - The brokers of a deployment must all be of one version. Two of the messages
   between them have a new layout.
+- `inflight_appends` (`inflightAppends` in Java) is at most 64. Brokers keep the
+  results of a producer's last 64 APPENDs to a partition for its retries.
 - `ozzy_runtime::replicated::ClientConfig` and `ClientAccess` are gone. No client
   used them.
 - The profile counters `compact_receipt` and `full_receipt` are one,
@@ -118,6 +120,10 @@
 - Brokers count how long disk reads, writes, and syncs take, and how long
   appends take to confirm. `ozzy-tui` and `ozzy-admin status` show the averages.
   Disk operations that take over 100 ms are a problem.
+- Event counters tell why copies of partitions suspected their leader:
+  `suspected_silent_leader`, `suspected_silent_followers`,
+  `suspected_stalled_storage`, `suspected_not_durable`, and
+  `suspected_not_committed`.
 - `ozzy-admin metrics` prints what every broker says as metrics for Prometheus:
   brokers, links, devices, partitions, consumer groups, event counters, and how
   many problems there are. `--listen ADDRESS` serves them over HTTP.
@@ -227,6 +233,14 @@
 - A broker holds many more partitions. An idle one takes about 100 KB of memory
   instead of 1.7 MB, so one broker serves 10,000 of them with 1 GB. Buffers for
   requests and readers come with their first use.
+- A thousand clients on three brokers no longer cost partitions their leaders. When
+  all of them connected at once, votes waited behind the clients, and a broker
+  could lose all it led. With 1,000 clients that wrote and read 40,000 records per
+  second, 99 of 100 confirmations took up to 15 ms, and up to 260 ms before.
+- A broker takes 1,024 clients unless `limits.max_clients` says otherwise. It was
+  128.
+- A broker needs less CPU for partitions with many producers. It copied all it knew
+  of them for each group of appends.
 - A broker with thousands of busy partitions needs far less for them. With 10,000
   partitions that got one record per second each, it took 23 GB of memory and
   eight cores, and now 3 GB and three cores. Each batch in an active segment adds
