@@ -284,6 +284,14 @@ where
 }
 
 impl PartitionJournal {
+    /// The broker that leads the partition in `view`, of those that hold it.
+    pub(crate) fn leader(&self, view: u64) -> NodeId {
+        match &self.config {
+            JournalConfig::Local(config) => config.identity.replica_node_id,
+            JournalConfig::Replicated(config) => config.configuration.configuration().primary(view),
+        }
+    }
+
     /// Explicit formatting only, below an existing topic directory. A partial
     /// or established store is an error, never removed or replaced here.
     pub async fn format(

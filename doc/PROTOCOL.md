@@ -221,7 +221,7 @@ first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
   answers it as retry after backoff: the client asks that broker again
   within its request deadline.
 - One broker requires policy 1; three brokers require 2. Each partition
-  lists every page broker once, initial leader first.
+  lists every page broker once, in the order in which they lead views.
 - Endpoints use `tcp`, `lz4+tcp`, `zstd+tcp`, `ipc`, or `inproc` and are at
   most 1,024 bytes.
 - Pages shrink to negotiated bounds. Clients advance by the returned count and

@@ -50,8 +50,8 @@ pub struct TopicPartition {
     pub config_epoch: u64,
     /// Fixed partition incarnation.
     pub incarnation: PartitionIncarnation,
-    /// Ordered broker membership. The initial leader is first; subsequent
-    /// leaders follow election state, never this static placement hint.
+    /// The brokers that hold it, in the order in which they lead its views.
+    /// Who leads now follows from election state, never from this list.
     pub members: Vec<NodeId>,
 }
 

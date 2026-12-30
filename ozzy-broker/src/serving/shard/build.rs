@@ -177,6 +177,8 @@ impl<'a> Opening<'a> {
                 group,
                 incarnation: plan.incarnation,
                 reach: Reach::Clients(topology),
+                // `format` leaves view 0, which ends with the first start.
+                first_leader: plan.leader(1),
                 bootstrap,
                 recovery: intent.map(|_| plan.clone()),
                 waiting: Some(waiting),

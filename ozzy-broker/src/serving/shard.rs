@@ -1,5 +1,6 @@
 mod bootstrap;
 mod build;
+mod give_back;
 mod install;
 mod leads;
 mod leave;
@@ -14,6 +15,7 @@ mod upkeep;
 mod waves;
 use bootstrap::Bootstrap;
 use build::build;
+use give_back::GiveBack;
 use leads::Leads;
 use leave::Leave;
 use partitions::Partitions;
@@ -384,7 +386,7 @@ async fn serve(
     let mut clock_changed = Box::pin(clock.changed_after(clock.generation()));
     let beats = state.config.beats.clone();
     let mut beats_changed = Box::pin(beats_changed_after(beats.as_ref()));
-    let mut leave = Leave::new(state);
+    let (mut leave, mut give_back) = (Leave::new(state), GiveBack::default());
     loop {
         let (clients, brokers) = bindings.room();
         tokio::pin!(clients, brokers);
@@ -399,12 +401,14 @@ async fn serve(
             result = poll_fn(|cx| {
                 let now = start.elapsed();
                 leave.poll(cx, now, state);
+                give_back.poll(now, links.as_ref(), state);
                 if let Poll::Ready(result) = state.poll(cx, bindings, now) {
                     return Poll::Ready(result);
                 }
                 // Wake for the next timer, and for port capacity after a refusal.
                 let due = state.next_deadline(now).into_iter();
-                let due = due.chain(leave.next_deadline()).min();
+                let due = due.chain(leave.next_deadline());
+                let due = due.chain(give_back.next_deadline()).min();
                 let room = (clients.as_mut(), brokers.as_mut());
                 if alarm.poll_at(cx, due).is_ready()
                     || state.outbound.poll_room(cx, room).is_ready()
