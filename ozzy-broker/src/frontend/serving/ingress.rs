@@ -2,7 +2,7 @@
 
 mod connections;
 
-use super::{FollowerRoutes, StartupError, error, failure, fatal};
+use super::{DispatcherContext, FollowerRoutes, StartupError, error, failure, fatal};
 use crate::frontend::Arrivals;
 use connections::Connections;
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -33,19 +33,14 @@ pub(super) enum Source<'a> {
     Bulk,
     /// The other brokers: each with one connection for control, whose session
     /// its repair connections share.
-    Brokers {
-        routes: &'a FollowerRoutes,
-        /// Broker peers whose traffic this simulated broker drops.
-        #[cfg(feature = "simulation")]
-        cut: &'a crate::serving::CutPeers,
-    },
+    Brokers(&'a FollowerRoutes),
 }
 
 impl Source<'_> {
     /// Whether `peer` names a repair connection.
     fn repairs(self, peer: NodeId) -> bool {
         match self {
-            Self::Brokers { routes, .. } => routes.incoming.contains_key(&peer),
+            Self::Brokers(routes) => routes.incoming.contains_key(&peer),
             Self::Control | Self::Bulk => false,
         }
     }
@@ -54,7 +49,7 @@ impl Source<'_> {
 pub(super) struct Ingress<'a> {
     pub(super) socket: &'a IdentitySocket,
     source: Source<'a>,
-    shutdown: &'a crate::signal::CloseSignal,
+    context: &'a DispatcherContext,
     /// Receive backing and bounds of all inbound messages.
     pub(super) buffers: &'a ReceiveBuffers,
     /// Connection generation the tracked set reflects; `None` before the
@@ -70,13 +65,13 @@ impl<'a> Ingress<'a> {
     pub(super) fn new(
         socket: &'a IdentitySocket,
         source: Source<'a>,
-        shutdown: &'a crate::signal::CloseSignal,
+        context: &'a DispatcherContext,
         buffers: &'a ReceiveBuffers,
     ) -> Self {
         Self {
             socket,
             source,
-            shutdown,
+            context,
             buffers,
             seen: None,
             connections: Connections::default(),
@@ -243,7 +238,7 @@ impl<'a> Ingress<'a> {
                 self.restore(receipt, body, Room::Replies(peer), generation)
             }
             Err(ReceiveError::Dispatch(Rejection::Data(DataPressure::Closed)))
-                if self.shutdown.is_closed() =>
+                if self.context.shutdown.is_closed() =>
             {
                 Ok(None)
             }
@@ -283,14 +278,11 @@ impl<'a> Ingress<'a> {
         }
     }
 
-    /// Whether the traffic of broker `peer` still arrives. A simulated network
+    /// Whether the traffic of `peer` still arrives. A simulated network
     /// partition drops that of the peers it cut.
     #[cfg(feature = "simulation")]
     pub(super) fn hears(&self, peer: NodeId) -> bool {
-        match self.source {
-            Source::Brokers { cut, .. } => cut.hears(peer),
-            Source::Control | Source::Bulk => true,
-        }
+        self.context.cut.hears(peer)
     }
 
     #[cfg(not(feature = "simulation"))]
@@ -302,11 +294,19 @@ impl<'a> Ingress<'a> {
     /// The message with its logical sender first, if it may come over the
     /// connection it came over.
     fn route(&self, service: &Service, message: Message) -> Result<Option<Message>, StartupError> {
+        let physical = message.part_slice(0).and_then(|part| part.try_into().ok());
+        let physical = physical.map(NodeId::from_bytes);
+        let physical = physical.ok_or_else(|| error("invalid physical identity"))?;
         let bulk = match self.source {
             Source::Control => false,
             Source::Bulk => true,
-            Source::Brokers { routes, .. } => return self.route_broker(service, routes, message),
+            Source::Brokers(routes) => {
+                return Ok(self.route_broker(service, routes, physical, message));
+            }
         };
+        if !self.hears(physical) {
+            return Ok(None);
+        }
         let Some((_, frames)) = message.routed_packet() else {
             return Ok(None);
         };
@@ -321,37 +321,31 @@ impl<'a> Ingress<'a> {
         &self,
         service: &Service,
         routes: &FollowerRoutes,
+        physical: NodeId,
         mut message: Message,
-    ) -> Result<Option<Message>, StartupError> {
-        let physical = message.part_slice(0).and_then(|part| part.try_into().ok());
-        let physical = physical.map(NodeId::from_bytes);
-        let physical = physical.ok_or_else(|| error("invalid physical identity"))?;
-        let Some((_, frames)) = message.routed_packet() else {
-            return Ok(None);
-        };
+    ) -> Option<Message> {
+        let (_, frames) = message.routed_packet()?;
         let limits = service.envelope_limits();
-        let Ok(packet) = ozzy_proto::decode_packet(&frames, limits) else {
-            return Ok(None);
-        };
+        let packet = ozzy_proto::decode_packet(&frames, limits).ok()?;
         let repair = matches!(
             packet.envelope.opcode,
             Opcode::PrepareFlow | Opcode::Ops | Opcode::SnapshotChunk
         );
         let sender = routes.incoming.get(&physical).map(|&(broker, _)| broker);
         if repair != sender.is_some() || !self.hears(sender.unwrap_or(physical)) {
-            return Ok(None);
+            return None;
         }
         let Some(broker) = sender else {
-            return Ok(Some(message));
+            return Some(message);
         };
         let local = ozzy_replication::wire::route(packet, limits)
             .is_ok_and(|scope| routes.local_shard(scope.group_id).is_some());
         if packet.envelope.sender != broker || !local {
-            return Ok(None);
+            return None;
         }
         message.pop_front_payload();
         let broker = bytes::Bytes::copy_from_slice(broker.as_bytes());
-        Ok(Some(Message::with_prefix(broker, message)))
+        Some(Message::with_prefix(broker, message))
     }
 
     pub(super) fn retry(&mut self, lane: Lane, service: &mut Service) -> Result<(), StartupError> {

@@ -116,7 +116,7 @@ pub(super) struct Config {
     pub logs: LogConfig,
     /// Whether the shards hand over what they lead, before the broker stops.
     pub leaving: super::leaving::Leaving,
-    /// Broker peers whose traffic this simulated broker drops.
+    /// Peers whose traffic this simulated broker drops.
     #[cfg(feature = "simulation")]
     pub cut: super::context::CutPeers,
 }

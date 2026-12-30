@@ -187,7 +187,7 @@ impl ServingContext {
     }
 }
 
-/// Broker peers whose traffic a simulated broker no longer hears.
+/// Peers whose traffic a simulated broker no longer hears.
 #[cfg(feature = "simulation")]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CutPeers(Arc<arc_swap::ArcSwap<std::collections::BTreeSet<ozzy_proto::NodeId>>>);

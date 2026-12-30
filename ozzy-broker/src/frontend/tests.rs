@@ -64,7 +64,7 @@ fn endpoints(brokers: bool) -> Endpoints {
     }
 }
 
-fn limits() -> TransportLimits {
+pub(super) fn limits() -> TransportLimits {
     TransportLimits {
         send_messages: 8,
         receive_messages: 8,

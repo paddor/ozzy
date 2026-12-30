@@ -113,6 +113,9 @@ pub(crate) struct DispatcherContext {
     limits: TransportLimits,
     security: Option<BrokerSecurity>,
     ready: Option<ozzy_io::Ready<()>>,
+    /// Peers whose traffic this simulated broker drops.
+    #[cfg(feature = "simulation")]
+    pub cut: crate::serving::CutPeers,
 }
 
 impl DispatcherContext {
@@ -124,6 +127,8 @@ impl DispatcherContext {
             limits: base.limits,
             security: base.security.clone(),
             ready: Some(ready),
+            #[cfg(feature = "simulation")]
+            cut: crate::serving::CutPeers::default(),
         }
     }
 

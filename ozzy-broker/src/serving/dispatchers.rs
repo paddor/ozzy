@@ -275,6 +275,8 @@ impl Services {
             admin.observe_clients(service.links(), self.config.clocks.trust.clone());
             frontend.record_arrivals(admin.arrivals());
         }
+        #[cfg(feature = "simulation")]
+        frontend.context.cut.clone_from(&self.config.cut);
         frontend.serve(service, self.config.buffers).await
     }
 
@@ -294,7 +296,7 @@ impl Services {
             origins.install(&mut service);
         }
         #[cfg(feature = "simulation")]
-        frontend.cut_peers(config.cut.clone());
+        frontend.context.cut.clone_from(&config.cut);
         let links = service.links();
         if let Some(admin) = &config.admin {
             admin.observe_brokers(links.clone());

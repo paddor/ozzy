@@ -40,9 +40,6 @@ pub(crate) struct BrokerFrontend {
     endpoint: Endpoint,
     /// Origin of the service's clock sampling, when it samples.
     clock: Option<crate::serving::Timer>,
-    /// Broker peers whose traffic this simulated broker drops.
-    #[cfg(feature = "simulation")]
-    cut: crate::serving::CutPeers,
 }
 
 impl BrokerFrontend {
@@ -59,20 +56,12 @@ impl BrokerFrontend {
             monitor,
             endpoint,
             clock: None,
-            #[cfg(feature = "simulation")]
-            cut: crate::serving::CutPeers::default(),
         }
     }
 
     /// Run the service's clock sampling on `timer` while serving.
     pub(crate) fn sample_clock(&mut self, timer: crate::serving::Timer) {
         self.clock = Some(timer);
-    }
-
-    /// Drop the traffic from the peers in `cut`.
-    #[cfg(feature = "simulation")]
-    pub(crate) fn cut_peers(&mut self, cut: crate::serving::CutPeers) {
-        self.cut = cut;
     }
 
     /// Serve the other brokers until shutdown. Control uses one connection per
@@ -150,12 +139,8 @@ impl BrokerFrontend {
     ) -> Result<(), StartupError> {
         self.context.ready()?;
         let shutdown = &self.context.shutdown;
-        let source = Source::Brokers {
-            routes: &followers.routes,
-            #[cfg(feature = "simulation")]
-            cut: &self.cut,
-        };
-        let mut input = Ingress::new(&self.peer, source, shutdown, buffers);
+        let source = Source::Brokers(&followers.routes);
+        let mut input = Ingress::new(&self.peer, source, &self.context, buffers);
         let mut publications = followers.publications();
         let mut publisher = Publisher::new(&self.follower_pub, Event::ReplicaPublicationSendWait);
         let mut tick = tokio::time::interval(retry);

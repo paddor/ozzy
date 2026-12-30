@@ -75,9 +75,9 @@ impl ClientFrontend {
         self.context.ready()?;
         let service = &mut service;
         let shutdown = &self.context.shutdown;
-        let mut control = Ingress::new(&self.peer, Source::Control, shutdown, &buffers);
+        let mut control = Ingress::new(&self.peer, Source::Control, &self.context, &buffers);
         control.arrivals = self.arrivals.as_ref();
-        let mut data = Ingress::new(&self.data, Source::Bulk, shutdown, &buffers);
+        let mut data = Ingress::new(&self.data, Source::Bulk, &self.context, &buffers);
         let mut publisher = Publisher::new(&self.reader_pub, Event::ReaderPublicationSendWait);
         let mut subscribers = Subscribers::new(&self.reader_pub, &self.grants, self.monitor);
         let outbound = |message: &Message| {

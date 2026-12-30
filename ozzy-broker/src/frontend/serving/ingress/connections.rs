@@ -21,7 +21,7 @@ impl Connections {
     ) -> Result<(), StartupError> {
         let repair = source.repairs(peer);
         let repairs = match source {
-            Source::Brokers { routes, .. } => routes.incoming.len(),
+            Source::Brokers(routes) => routes.incoming.len(),
             Source::Control | Source::Bulk => 0,
         };
         let changed = if connected {

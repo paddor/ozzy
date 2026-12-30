@@ -1,5 +1,5 @@
 use super::*;
-use crate::frontend::tests::{buffers, local, stopping};
+use crate::frontend::tests::{buffers, limits, local, stopping};
 use bytes::Bytes;
 use omq_tokio::{Context, Options, SocketType};
 use ozzy_proto::Envelope;
@@ -37,7 +37,17 @@ fn only_repair_comes_over_a_repair_connection_and_only_from_its_broker() {
     let runtime = tokio::runtime::Builder::new_current_thread().build();
     let runtime = runtime.unwrap();
     let _entered = runtime.enter();
-    let socket = Context::new().socket(SocketType::Peer, options);
+    let context = DispatcherContext {
+        local: local(),
+        shutdown: crate::signal::CloseSignal::default(),
+        omq: Context::new(),
+        limits: limits(),
+        security: None,
+        ready: None,
+        #[cfg(feature = "simulation")]
+        cut: crate::serving::CutPeers::default(),
+    };
+    let socket = context.omq.socket(SocketType::Peer, options);
     let socket = socket.identity_routing().unwrap();
     let group = stopping::group();
     let routes = FollowerRoutes {
@@ -45,15 +55,8 @@ fn only_repair_comes_over_a_repair_connection_and_only_from_its_broker() {
         local: BTreeMap::from([(group, 0)]),
         ..FollowerRoutes::default()
     };
-    #[cfg(feature = "simulation")]
-    let cut = crate::serving::CutPeers::default();
-    let source = Source::Brokers {
-        routes: &routes,
-        #[cfg(feature = "simulation")]
-        cut: &cut,
-    };
-    let (shutdown, buffers) = (crate::signal::CloseSignal::default(), buffers());
-    let ingress = Ingress::new(&socket, source, &shutdown, &buffers);
+    let buffers = buffers();
+    let ingress = Ingress::new(&socket, Source::Brokers(&routes), &context, &buffers);
     let route = |from, sender, opcode| {
         let action = ingress.route(&service, message(from, sender, opcode));
         let action = action.unwrap()?;
