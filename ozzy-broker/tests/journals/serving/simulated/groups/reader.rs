@@ -10,10 +10,9 @@ fn config(member: u8) -> GroupReaderConfig {
     config
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn processing_continues_after_the_writer_stops_with_bounded_control_memory() {
-    let cluster = Cluster::new(DeploymentMode::Three).await;
-    let links = role_links_with_config(
+/// A client that writes and reads as a member of groups.
+async fn group_links(cluster: &Cluster) -> BrokerLinks {
+    role_links_with_config(
         &cluster.runtime,
         &cluster.configs[0].0,
         handshake::PRODUCER | handshake::CONSUMER,
@@ -24,7 +23,52 @@ async fn processing_continues_after_the_writer_stops_with_bounded_control_memory
                 handshake::OWNER_GROUPS | handshake::OWNER_PROGRESS;
         },
     )
+    .await
+}
+
+/// Follow the group until `reader` reads `count` partitions, which are empty.
+async fn owns(reader: &mut GroupReader, count: usize) {
+    while reader.partitions().len() != count {
+        if let Ok(record) = tokio::time::timeout(Duration::from_millis(1), reader.next()).await {
+            panic!("a record of an empty topic: {record:?}");
+        }
+    }
+}
+
+/// Neither the commit of a join nor the release of a partition by its older
+/// owner waits for a heartbeat of the member that takes it over.
+#[tokio::test(flavor = "current_thread")]
+async fn a_member_that_waits_for_partitions_does_not_wait_for_its_next_heartbeat() {
+    let cluster = Cluster::new(DeploymentMode::Single).await;
+    let links = group_links(&cluster).await;
+    let mut first = GroupReader::open(links.clone(), "orders", "workers", config(1))
+        .await
+        .unwrap();
+    live_many(
+        &cluster.brokers,
+        "assign all partitions to the first member",
+        owns(&mut first, 4),
+    )
     .await;
+    let mut patient = config(2);
+    patient.heartbeat = Duration::from_secs(9);
+    let mut second = GroupReader::open(links.clone(), "orders", "workers", patient)
+        .await
+        .unwrap();
+    live_many(&cluster.brokers, "share the partitions", async {
+        tokio::join!(owns(&mut first, 2), owns(&mut second, 2))
+    })
+    .await;
+    first.close().await.unwrap();
+    second.close().await.unwrap();
+    links.shutdown().await.unwrap();
+    cluster.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn processing_continues_after_the_writer_stops_with_bounded_control_memory() {
+    let cluster = Cluster::new(DeploymentMode::Three).await;
+    let links = group_links(&cluster).await;
     let mut writer = live_many(
         &cluster.brokers,
         "seed idle progress sources",
@@ -105,18 +149,7 @@ async fn stalled_application_releases_revoked_sources_before_the_broker_deadline
 )]
 async fn stalled(mode: DeploymentMode) {
     let cluster = Cluster::new(mode).await;
-    let links = role_links_with_config(
-        &cluster.runtime,
-        &cluster.configs[0].0,
-        handshake::PRODUCER | handshake::CONSUMER,
-        limits(),
-        |config| {
-            config.parameters.capabilities |= handshake::OWNER_GROUPS | handshake::OWNER_PROGRESS;
-            config.parameters.required_capabilities |=
-                handshake::OWNER_GROUPS | handshake::OWNER_PROGRESS;
-        },
-    )
-    .await;
+    let links = group_links(&cluster).await;
     let mut writer = live_many(
         &cluster.brokers,
         "seed stalled member sources",
