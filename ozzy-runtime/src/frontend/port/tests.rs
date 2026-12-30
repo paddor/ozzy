@@ -4,7 +4,7 @@ use super::*;
 use crate::dispatch::{Budget, Budgets, SendFailure};
 use crate::frontend::Service;
 use crate::frontend::service::tests::{begin, remote, reply, setup};
-use crate::frontend::{PublicationSocket, WatchLimits, WatchRegistry};
+use crate::frontend::{Placement, PublicationSocket, WatchLimits, WatchRegistry};
 use bytes::Bytes;
 use ozzy_proto::{NodeId, Opcode, directory, handshake};
 
@@ -482,19 +482,7 @@ async fn reader_publications_fence_sources_and_charge_transport_aliases() {
     let context = omq_tokio::Context::new();
     let (mut service, _lanes, placements) = setup();
     let local = service.local();
-    let mut route = directory::RouteState {
-        group: placements[0].group,
-        config_epoch: 1,
-        partition: placements[0].partition,
-        members: [
-            local,
-            NodeId::from_bytes([8; 16]),
-            NodeId::from_bytes([7; 16]),
-        ]
-        .into(),
-        view: 2,
-        leader: Some(local),
-    };
+    let mut route = led_by(local, placements[0]);
     publication_watch(&mut service, route.clone());
     let outgoing = publication_capacity();
     let allowance = Budget {
@@ -596,12 +584,8 @@ fn publication_watch(service: &mut Service, route: directory::RouteState) {
         .unwrap();
 }
 
-#[test]
-fn follower_and_reader_publications_have_independent_fair_queues() {
-    let (mut service, _lanes, placements) = setup();
-    let local = service.local();
-    let placement = placements[0];
-    let route = directory::RouteState {
+fn led_by(local: NodeId, placement: Placement) -> directory::RouteState {
+    directory::RouteState {
         group: placement.group,
         config_epoch: 1,
         partition: placement.partition,
@@ -613,30 +597,101 @@ fn follower_and_reader_publications_have_independent_fair_queues() {
         .into(),
         view: 2,
         leader: Some(local),
-    };
-    publication_watch(&mut service, route.clone());
+    }
+}
+
+/// A PREPARE of the local leader in the view of `route`.
+fn follower_publication(
+    service: &Service,
+    placement: Placement,
+    route: &directory::RouteState,
+) -> Message {
     let original = crate::frontend::test_support::control(
         placement,
         crate::frontend::test_support::binding(crate::frontend::Kind::Broker),
     );
     let mut metadata = original.part_bytes(2).unwrap().to_vec();
     metadata[24..32].copy_from_slice(&route.view.to_be_bytes());
-    metadata[32..48].copy_from_slice(local.as_bytes());
+    metadata[32..48].copy_from_slice(service.local().as_bytes());
     let header = ozzy_proto::Envelope {
         opcode: Opcode::PreparePub,
         response: false,
         request_id: None,
-        sender: local,
+        sender: service.local(),
         session: None,
     }
     .encode_header(metadata.len(), 0, service.envelope_limits())
     .unwrap();
-    let follower = Message::multipart([
+    Message::multipart([
         Bytes::copy_from_slice(placement.group.as_bytes()),
         Bytes::copy_from_slice(&header),
         Bytes::from(metadata),
         Bytes::new(),
-    ]);
+    ])
+}
+
+/// A publication for readers costs one write per reader, which confirmations
+/// must not wait behind. Replayed records do, since a reader may get them live
+/// too. Writes wait for a publication for followers.
+#[tokio::test]
+async fn only_control_replies_overtake_a_publication_and_only_one_for_readers() {
+    for socket in [PublicationSocket::Reader, PublicationSocket::Follower] {
+        let context = omq_tokio::Context::new();
+        let (mut service, _lanes, placements) = setup();
+        let (local, placement) = (service.local(), placements[0]);
+        let route = led_by(local, placement);
+        publication_watch(&mut service, route.clone());
+        let allowance = Budget {
+            queue_slots: 1,
+            retained_messages: 1,
+            bytes: 4096,
+        };
+        let mut port = service
+            .port_with_publications(&context, 0, publication_capacity(), allowance)
+            .unwrap();
+        let mut client = remote(1, handshake::PRODUCER);
+        let (binding, _) = begin(&mut service, &mut client, NodeId::from_bytes([1; 16]));
+        // The lanes take turns: after this one, the data lane is next.
+        port.try_reply(Class::Control, reply(binding, Opcode::Appended), 2048, 0)
+            .unwrap();
+        service.poll_command().unwrap();
+        while service.flush(|_| Ok(())).unwrap() {}
+        let (message, overtaking) = match socket {
+            PublicationSocket::Reader => (publication(&route, local), Some(Opcode::Appended)),
+            PublicationSocket::Follower => {
+                (follower_publication(&service, placement, &route), None)
+            }
+        };
+        port.try_publish(message, 2048).unwrap();
+        port.try_reply(Class::Data, reply(binding, Opcode::Records), 2048, 0)
+            .unwrap();
+        if let Some(opcode) = overtaking {
+            port.try_reply(Class::Control, reply(binding, opcode), 2048, 1)
+                .unwrap();
+        }
+        let opcodes = std::cell::RefCell::new(Vec::new());
+        let send = |message: Message| {
+            opcodes.borrow_mut().push(message.part_slice(1).unwrap()[5]);
+            Ok(())
+        };
+        let never = |_| -> Pin<Box<dyn Future<Output = ()>>> { Box::pin(std::future::pending()) };
+        service.progress_with(send, never).await.unwrap();
+        let first: Vec<_> = overtaking.iter().map(|&opcode| opcode as u8).collect();
+        assert_eq!(opcodes.take(), first, "{socket:?}");
+        assert_eq!(service.take_publication(|_| true).unwrap().0, socket);
+        service.progress_with(send, never).await.unwrap();
+        assert_eq!(opcodes.take(), [Opcode::Records as u8], "{socket:?}");
+    }
+}
+
+#[test]
+fn follower_and_reader_publications_have_independent_fair_queues() {
+    let (mut service, _lanes, placements) = setup();
+    let local = service.local();
+    let placement = placements[0];
+    let route = led_by(local, placement);
+    publication_watch(&mut service, route.clone());
+    let follower = follower_publication(&service, placement, &route);
     let reader = publication(&route, local);
     assert_eq!(
         service.publish(17, reader.clone()),

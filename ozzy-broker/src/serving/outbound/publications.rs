@@ -23,13 +23,6 @@ pub(super) enum Audience {
     Readers,
 }
 
-/// What one poll did.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Polled {
-    /// The port had no room for one.
-    pub(super) refused: bool,
-}
-
 /// One queue for each audience, so neither takes the other's places. They
 /// never use reply or control slots.
 #[derive(Debug, Default)]
@@ -60,27 +53,31 @@ impl Publications {
     }
 
     /// Hand over what the port has room for, in order. What it refuses stays
-    /// for `WAIT`, then drops.
-    pub(super) fn poll(&mut self, port: &mut Port, now: Duration) -> Result<Polled, StartupError> {
-        let mut polled = Polled::default();
-        for queue in &mut self.queues {
-            while let Some(message) = queue.pop_front() {
-                let bytes = message.max_message_size_len().saturating_add(2048);
-                match port.try_publish(message, bytes) {
-                    Ok(()) => self.refused = None,
-                    Err((PortError::Admission(_), message)) => {
-                        polled.refused = true;
-                        let since = *self.refused.get_or_insert(now);
-                        if now.saturating_sub(since) < WAIT {
-                            queue.push_front(message);
-                            break;
-                        }
+    /// for `WAIT`, then drops. Returns whether it refused one.
+    pub(super) fn poll(
+        &mut self,
+        audience: Audience,
+        port: &mut Port,
+        now: Duration,
+    ) -> Result<bool, StartupError> {
+        let queue = &mut self.queues[audience as usize];
+        let mut refused = false;
+        while let Some(message) = queue.pop_front() {
+            let bytes = message.max_message_size_len().saturating_add(2048);
+            match port.try_publish(message, bytes) {
+                Ok(()) => self.refused = None,
+                Err((PortError::Admission(_), message)) => {
+                    refused = true;
+                    let since = *self.refused.get_or_insert(now);
+                    if now.saturating_sub(since) < WAIT {
+                        queue.push_front(message);
+                        break;
                     }
-                    Err((error, _)) => return Err(failure(error)),
                 }
+                Err((error, _)) => return Err(failure(error)),
             }
         }
-        Ok(polled)
+        Ok(refused)
     }
 
     /// The end of a refused publication's wait. Nothing else announces it.

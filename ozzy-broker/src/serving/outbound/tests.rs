@@ -550,6 +550,30 @@ fn follower_publication_pressure_preserves_reader_publication_capacity() {
     assert!(outbound.usage.is_empty());
 }
 
+/// A reader that gets a record over both paths takes the first one, and the
+/// live one costs the dispatcher less.
+#[test]
+fn publications_go_before_replayed_records() {
+    let budget = ozzy_runtime::dispatch::Budget {
+        queue_slots: 2,
+        retained_messages: 2,
+        bytes: 64 * 1024,
+    };
+    let (mut service, mut port, _shard) = dispatcher_with(1, Some(budget));
+    let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
+    send(&mut outbound, frame(Opcode::Records, 8)).unwrap();
+    send(&mut outbound, records(1)).unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    // The dispatcher takes one message of the lane they share at a time. The
+    // reply has its result once it was the one.
+    for replies in [1, 1, 0] {
+        outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
+        assert_eq!(waiting(&outbound), 0);
+        assert_eq!(outbound.usage.len(), replies);
+        service.poll_command().unwrap();
+    }
+}
+
 #[test]
 fn large_control_frames_cannot_consume_data_capacity() {
     let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());

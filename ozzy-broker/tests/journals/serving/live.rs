@@ -329,8 +329,9 @@ async fn stays_live() {
     )
     .await
     .unwrap();
-    // One record at a time. Once one arrives live, the reader has canceled
-    // its replay subscription; keep going past two revocation checks.
+    // One record at a time. Replay may bring some of the first ones. A run of
+    // eight publications makes the reader cancel its subscription; keep going
+    // past two revocation checks after that.
     let mut live = None;
     for offset in 0.. {
         publish_record(&brokers, &mut writer, offset).await;
@@ -341,7 +342,7 @@ async fn stays_live() {
         assert_eq!(record.message_id, publication_id(offset));
         let stats = reader.stats();
         match live {
-            None if stats.live_records > 0 => {
+            None if stats.live_records >= 8 => {
                 live = Some((std::time::Instant::now(), stats.replayed_records));
             }
             Some((since, _)) if since.elapsed() > Duration::from_millis(2500) => break,

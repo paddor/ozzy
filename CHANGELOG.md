@@ -295,6 +295,9 @@
   partitions and 300 records/s, brokers use a quarter of the CPU time and
   confirm in 12 ms instead of 72 ms. A lost last record shows after 2 s of
   silence, or at once if the reader itself had no room for it.
+- Confirmations no longer wait until a record is on its way to every reader.
+  With 500 readers the median falls from 1.2 to 0.7 ms, and from 4.2 to 1.6 ms
+  if records are rare.
 - A record no longer makes a reader look at each of its partitions. 500 readers
   of 64 partitions take a third less CPU time.
 
