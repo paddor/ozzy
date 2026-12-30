@@ -20,6 +20,7 @@ mod dynamic;
 mod frontend;
 mod group_progress;
 mod pipeline;
+mod rounds;
 mod timing;
 
 fn limits() -> DataLimits {

@@ -97,6 +97,31 @@ enum BatchState {
     Riding { carrier: usize, index: usize },
 }
 
+/// A round over an intake's slots, which may take several polls.
+#[derive(Debug, Default)]
+struct Round {
+    next: usize,
+    remaining: usize,
+    /// How many proposals had finished when it started.
+    finished: u64,
+}
+
+impl Round {
+    /// Start a round over all `slots` when the last one is through, or when a
+    /// proposal finished since: its slot may be one that the round passed.
+    const fn go_on(&mut self, slots: usize, finished: u64) {
+        if self.remaining == 0 || self.finished != finished {
+            self.finished = finished;
+            self.remaining = slots;
+        }
+    }
+
+    const fn pass(&mut self, count: usize, slots: usize) {
+        self.next = (self.next + count) % slots;
+        self.remaining -= count;
+    }
+}
+
 /// One partition's external client adapter. It owns no socket, journal state,
 /// timer, or replication authority. Poll beside the partition actor; no task or
 /// thread is spawned. Each writer has independent data slots and one control slot.
@@ -106,8 +131,7 @@ pub struct NativeIntake {
     submitter: ProposalSubmitter,
     slots: Slots,
     metadata: Vec<u8>,
-    next: usize,
-    remaining: usize,
+    round: Round,
     /// Slots that own a proposal, a reply, or a batched progress update.
     busy: usize,
     /// One bit per slot that owns a proposal or a reply: the slots a poll
@@ -150,8 +174,7 @@ impl NativeIntake {
             submitter,
             slots: Slots::new(count, arenas),
             metadata: Vec::with_capacity(256),
-            next: 0,
-            remaining: 0,
+            round: Round::default(),
             busy: 0,
             active,
             progress_flight: None,
@@ -210,7 +233,7 @@ impl NativeIntake {
         };
         // New input may target an already visited slot. Complete a fresh bounded
         // scan so its completion receiver is polled before the scheduler sleeps.
-        self.remaining = self.slots.len();
+        self.round.remaining = self.slots.len();
         self.slots.ready(&self.config, slot)?;
         let prepared = self.prepare(slot, packet, link, hint);
         match prepared {
@@ -271,7 +294,7 @@ impl NativeIntake {
         }
         self.slots.ready(&self.config, slot)?;
         self.reject(slot, request, refusal, hint)?;
-        self.remaining = self.slots.len();
+        self.round.remaining = self.slots.len();
         Ok(NativeReceive::Accepted)
     }
 
@@ -352,30 +375,27 @@ impl NativeIntake {
         mut try_send: impl FnMut(&mut Context<'_>, Message) -> Result<(), TrySendError>,
     ) -> Result<bool, NativeIntakeError> {
         let mut changed = self.dispatch_progress(hint, &mut current)?;
-        if self.remaining == 0 {
-            self.remaining = self.slots.len();
-        }
+        self.round
+            .go_on(self.slots.len(), self.submitter.finished());
         if self.busy == 0 {
-            self.remaining = 0;
+            self.round.remaining = 0;
         }
         // Only slots with a proposal or reply count against the turn bound.
         // A scan that finds no work ends in this call and asks for no turn.
         let len = self.slots.len();
         let mut turn = self.config.turn_slots;
-        while turn > 0 && self.remaining > 0 {
-            let index = self.next;
+        while turn > 0 && self.round.remaining > 0 {
+            let index = self.round.next;
             let offset = index % 64;
             let idle = ((self.active[index / 64] >> offset).trailing_zeros() as usize)
                 .min(64 - offset)
                 .min(len - index)
-                .min(self.remaining);
+                .min(self.round.remaining);
             if idle != 0 {
-                self.next = (index + idle) % len;
-                self.remaining -= idle;
+                self.round.pass(idle, len);
                 continue;
             }
-            self.next = (index + 1) % len;
-            self.remaining -= 1;
+            self.round.pass(1, len);
             turn -= 1;
             changed |= match self.poll_slot(index, cx, &mut current)? {
                 Visit::Done(changed) => changed,
@@ -383,7 +403,7 @@ impl NativeIntake {
             };
             self.track(index);
         }
-        if changed || self.remaining > 0 {
+        if changed || self.round.remaining > 0 {
             cx.waker().wake_by_ref();
         }
         Ok(changed)
