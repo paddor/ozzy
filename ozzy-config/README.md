@@ -65,7 +65,7 @@ labels. Field names and enum values are fixed.
 | Table | Keys (default) |
 | --- | --- |
 | `[cluster]` | `mode`: `"single"` or `"three"`; `max_clock_offset_millis` (1000); `expanded_from` (unset) |
-| `[limits]` | `max_topics` (1024), `max_partitions` (65536), `max_clients` (128, at most 4096) |
+| `[limits]` | `max_topics` (1024), `max_partitions` (65536), `max_clients` (1024, at most 4096) |
 | `[brokers.NAME]` | `public_key` (unset): on every broker or on none; see [keys](../GETTING_STARTED.md#authenticate-with-keys) |
 | `[admins.NAME]` | `keys`: needs brokers with a `public_key` |
 | `[brokers.NAME.endpoints]` | `peer` (control), `data_peer` (APPEND, replay), `reader_pub` (live records); optional `follower_pub`, `admin`, `kafka`, `kafka_advertised` |
