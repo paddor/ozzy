@@ -42,7 +42,7 @@ impl ReplicaDriver {
         let snapshot = normal.snapshot();
         snapshot.ready_for_appends
             && self.leads(snapshot.scope.view)
-            && self.covered.is_empty()
+            && self.quiet.covered.is_empty()
             && self.now >= self.timers.doubt_at(self.timing)
     }
 

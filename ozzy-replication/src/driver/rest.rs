@@ -4,18 +4,22 @@
 //! alive. An adapter with another proof, such as one beat per broker pair,
 //! covers a voter here: a backup then waits for no primary contact, and a
 //! primary doubts nothing. A resting primary also sends no heartbeat. The
-//! adapter owns that proof and uncovers the voter when it fails.
+//! adapter owns that proof and uncovers the voter when it fails. It also knows
+//! when a link broke, which is no proof that the voter is gone but a good
+//! reason to expect it.
 
 use super::{DriverError, ReplicaDriver, Role, VoterIndex, VoterSet};
 use crate::Status;
 use ozzy_proto::NodeId;
 use std::time::Duration;
 
-/// Whether a primary repeats its heartbeat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Heartbeat {
-    Sending,
-    Resting,
+/// What one view needs to send and hear no longer. The next view starts anew.
+#[derive(Debug, Default)]
+pub(super) struct Quiet {
+    /// Voters whose liveness the adapter proves by other means.
+    pub(super) covered: VoterSet,
+    /// This primary sends no heartbeat.
+    resting: bool,
 }
 
 impl ReplicaDriver {
@@ -51,7 +55,7 @@ impl ReplicaDriver {
         if voter == self.local || (!self.leads(view) && voter != VoterIndex::primary(view)) {
             return Err(crate::ReplicationError::WrongRole.into());
         }
-        self.covered.insert(voter);
+        self.quiet.covered.insert(voter);
         Ok(())
     }
 
@@ -61,10 +65,10 @@ impl ReplicaDriver {
     /// voter itself sent later.
     pub fn uncover(&mut self, voter: NodeId, heard: Duration) -> Result<(), DriverError> {
         let voter = self.configuration.voter_index(voter)?;
-        if !self.covered.contains(voter) {
+        if !self.quiet.covered.contains(voter) {
             return Ok(());
         }
-        self.covered.remove(voter);
+        self.quiet.covered.remove(voter);
         let heard = heard.min(self.now);
         let Some(normal) = self.normal() else {
             return Ok(());
@@ -78,11 +82,34 @@ impl ReplicaDriver {
         Ok(())
     }
 
+    /// The link to `voter` broke. A primary that still runs has a new one and
+    /// speaks within moments, so a backup that lost its primary's waits for a
+    /// quarter of the primary timeout from now, not for what is left of a whole
+    /// one. No cover outlasts the link.
+    pub fn link_lost(&mut self, voter: NodeId, now: Duration) -> Result<(), DriverError> {
+        self.observe_time(now)?;
+        let voter = self.configuration.voter_index(voter)?;
+        let Some(normal) = self.normal() else {
+            return Ok(());
+        };
+        if voter == self.local || voter != VoterIndex::primary(normal.snapshot().scope.view) {
+            return Ok(());
+        }
+        let deadline = now.saturating_add(self.timing.primary_timeout / 4);
+        if self.quiet.covered.contains(voter) {
+            self.quiet.covered.remove(voter);
+            self.timers.contact_deadline = deadline;
+        } else {
+            self.timers.contact_deadline = self.timers.contact_deadline.min(deadline);
+        }
+        Ok(())
+    }
+
     /// Whether the adapter covers `voter` in this view.
     pub fn covered(&self, voter: NodeId) -> bool {
         self.configuration
             .voter_index(voter)
-            .is_ok_and(|voter| self.covered.contains(voter))
+            .is_ok_and(|voter| self.quiet.covered.contains(voter))
     }
 
     /// Stop or resume this primary's heartbeat. A resting primary still
@@ -92,20 +119,11 @@ impl ReplicaDriver {
             // The next poll sends the heartbeat the rest held back.
             self.timers.retry_at = self.now;
         }
-        self.heartbeat = if resting {
-            Heartbeat::Resting
-        } else {
-            Heartbeat::Sending
-        };
+        self.quiet.resting = resting;
     }
 
     /// Whether this primary's heartbeat is stopped.
     pub fn resting(&self) -> bool {
-        self.heartbeat == Heartbeat::Resting
-    }
-
-    pub(super) fn uncover_all(&mut self) {
-        self.covered = VoterSet::EMPTY;
-        self.heartbeat = Heartbeat::Sending;
+        self.quiet.resting
     }
 }
