@@ -116,7 +116,7 @@ pub(super) async fn open_writer(harness: &mut Harness, links: &BrokerLinks) -> S
 
 /// Bring the last publication as often as it takes to end replay. The link
 /// queues one frame per subscription, so they come one at a time.
-async fn repeat_publication(
+pub(super) async fn repeat_publication(
     links: &BrokerLinks,
     reader: &mut TopicReader,
     broker: NodeId,

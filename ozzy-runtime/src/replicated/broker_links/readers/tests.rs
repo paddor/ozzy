@@ -467,6 +467,9 @@ fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
         "full inbox drops newer PUB frames"
     );
     assert!(slow.publication().is_none());
+    assert!(slow.lost_publication(), "the reader learns of the loss");
+    assert!(!slow.lost_publication(), "once");
+    assert!(!healthy.lost_publication(), "only the reader without room");
     let last = last.unwrap();
     let alias = last.part_bytes(3).unwrap();
     drop((last, healthy));

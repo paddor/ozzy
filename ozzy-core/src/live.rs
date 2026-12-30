@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 mod cursor;
-pub use cursor::{CursorError, LIVE_RUN, LiveCursor, Publication, Replay, Replayed};
+pub use cursor::{CursorError, LIVE_QUIETS, LIVE_RUN, LiveCursor, Publication, Replay, Replayed};
 
 /// Distinguish an observed gap from a live stream merely behind the publisher.
 ///

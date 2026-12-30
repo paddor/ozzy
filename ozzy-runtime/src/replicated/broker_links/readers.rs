@@ -208,7 +208,9 @@ impl Registry {
         if let Some(lanes) = live.get_mut(prefix.as_slice()) {
             for lane in lanes.values_mut() {
                 // Without room the frame drops; its reader repairs.
-                lane.push(message);
+                if !lane.push(message) {
+                    lane.lose();
+                }
             }
         }
     }

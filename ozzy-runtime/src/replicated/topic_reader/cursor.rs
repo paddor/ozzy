@@ -397,12 +397,13 @@ impl Cursor {
             cx.waker().wake_by_ref();
             return Ok(());
         }
-        if self.accepted.is_some()
-            && !self.live.is_paused()
-            && let Some(message) = self.received.input.publication()
-        {
-            self.publication(links, &message, now)?;
-            cx.waker().wake_by_ref();
+        if self.accepted.is_some() && !self.live.is_paused() {
+            if let Some(message) = self.received.input.publication() {
+                self.publication(links, &message, now)?;
+                cx.waker().wake_by_ref();
+            } else if self.received.input.lost_publication() && self.live.lost() {
+                self.due = now;
+            }
         }
         if self.staged.pending.is_none()
             && self.live.replay().is_some()

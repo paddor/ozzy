@@ -267,18 +267,21 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 - PUB and PEER replay merge by offset. The reader drops duplicates.
 - A reader's SUB joins a partition's live topic once the broker replies
   SUBSCRIBED, which admits it. The reader goes live after eight publications
-  in a row, each within `refresh` of the one before. A partition with rarer
-  records keeps its replay and gets every record on both paths. To cancel the
-  replay for each record, and to open another after the silence, took more
-  messages.
+  in a row, each within 20 times `refresh` of the one before: 2 s by default.
+  A partition with rarer records keeps its replay and gets every record on
+  both paths. To cancel the replay for each record, and to open another after
+  the silence, took more messages.
+- A publication that finds the reader's own inbox full returns it to replay
+  at once. Any other lost publication shows as a gap when the next one comes,
+  or as the silence after it.
 - Going live cancels only the replay stream, so the grant and the SUBSCRIBE
   stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,
   which the broker may have refused or revoked meanwhile; a replay that
   repairs a gap keeps it. The SUB cancels the topic once the subscription
   ends, before the broker closes a connection that keeps it.
-- `TopicReaderConfig::refresh` sets how long a quiet partition waits before
-  it checks for a lost final record, and how often one without a leader asks
-  for its route. Brokers report a new leader on their own, and refuse requests
+- `TopicReaderConfig::refresh` sets how often a partition without a leader
+  asks for its route. A live partition checks for a lost final record after
+  20 of these intervals without one. Brokers report a new leader on their own, and refuse requests
   for partitions they do not lead. So a partition that a broker serves asks
   only after 64 of these intervals without a record.
 - SUBSCRIBED reports the confirmed end. A replay that stays quiet short of

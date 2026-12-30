@@ -1,6 +1,7 @@
 use super::*;
 
 const QUIET: Duration = Duration::from_secs(1);
+const SILENCE: Duration = Duration::from_secs(LIVE_QUIETS as u64);
 const T0: Duration = Duration::ZERO;
 
 const fn replay(from: u64, limit: Option<u64>) -> Replay {
@@ -73,7 +74,7 @@ fn rare_publications_leave_replay_open_and_deliver_each_record_once() {
     cursor.accepted(0, T0);
     let mut at = T0;
     for offset in 0..u64::from(4 * LIVE_RUN) {
-        at += QUIET;
+        at += SILENCE;
         // Either path may be first. The other brings a duplicate.
         if offset % 2 == 0 {
             assert_eq!(
@@ -90,21 +91,21 @@ fn rare_publications_leave_replay_open_and_deliver_each_record_once() {
         }
         assert_eq!(cursor.next(), offset + 1);
         assert_eq!(cursor.replay(), Some(replay(offset + 1, None)));
-        assert!(!cursor.tick(at + QUIET), "replay covers the silence");
+        assert!(!cursor.tick(at + SILENCE), "replay covers the silence");
     }
     // Silence ends a run: only as many without any end replay.
     for run in 1..=LIVE_RUN {
         assert!(cursor.replay().is_some());
         let next = cursor.next();
-        let from = if run == 1 { at + QUIET } else { at };
-        at = from + QUIET / 2;
+        let from = if run == 1 { at + SILENCE } else { at };
+        at = from + SILENCE / 2;
         assert_eq!(
             cursor.publication(next, 1, at),
             Ok(Publication::Deliver { skip: 0 })
         );
     }
     assert_eq!(cursor.replay(), None);
-    assert_eq!(cursor.deadline(), Some(at + QUIET));
+    assert_eq!(cursor.deadline(), Some(at + SILENCE));
 }
 
 #[test]
@@ -206,44 +207,61 @@ fn live_delivery_is_contiguous_and_every_loss_returns_to_bounded_replay() {
 #[test]
 fn silence_probes_for_a_lost_final_publication_and_duplicates_cannot_delay_it() {
     let mut cursor = live(0, 10);
-    assert_eq!(cursor.deadline(), Some(QUIET));
-    assert!(!cursor.tick(QUIET.checked_sub(Duration::from_nanos(1)).unwrap()));
+    assert_eq!(cursor.deadline(), Some(SILENCE));
+    assert!(!cursor.tick(SILENCE.checked_sub(Duration::from_nanos(1)).unwrap()));
     assert_eq!(cursor.replay(), None);
 
-    let later = Duration::from_millis(900);
+    let later = SILENCE * 9 / 10;
     assert_eq!(cursor.publication(10, 1, later), Ok(Publication::Drop));
-    assert_eq!(cursor.deadline(), Some(QUIET));
+    assert_eq!(cursor.deadline(), Some(SILENCE));
     assert_eq!(
         cursor.publication(11, 1, later),
         Ok(Publication::Deliver { skip: 0 })
     );
-    assert_eq!(cursor.deadline(), Some(later + QUIET));
-    assert!(!cursor.tick(QUIET));
+    assert_eq!(cursor.deadline(), Some(later + SILENCE));
+    assert!(!cursor.tick(SILENCE));
 
-    assert!(cursor.tick(later + QUIET));
+    assert!(cursor.tick(later + SILENCE));
     assert_eq!(cursor.replay(), Some(replay(12, None)));
     assert_eq!(cursor.deadline(), None);
-    assert!(!cursor.tick(later + 2 * QUIET), "already replaying");
+    assert!(!cursor.tick(later + 2 * SILENCE), "already replaying");
 
     // The lost final record arrives by replay. The cursor stays parked in
     // replay until the live stream proves itself again.
     assert_eq!(
-        cursor.replayed(12, 1, later + QUIET),
+        cursor.replayed(12, 1, later + SILENCE),
         Ok(Replayed::Deliver { skip: 0 })
     );
     assert_eq!(cursor.replay(), Some(replay(13, None)));
     assert_eq!(
-        cursor.publication(13, 1, later + 2 * QUIET),
+        cursor.publication(13, 1, later + 2 * SILENCE),
         Ok(Publication::Deliver { skip: 0 })
     );
     for _ in 1..LIVE_RUN {
         assert_eq!(
-            cursor.publication(13, 1, later + 2 * QUIET),
+            cursor.publication(13, 1, later + 2 * SILENCE),
             Ok(Publication::Drop)
         );
     }
     assert_eq!(cursor.replay(), None);
-    assert_eq!(cursor.deadline(), Some(later + 3 * QUIET));
+    assert_eq!(cursor.deadline(), Some(later + 3 * SILENCE));
+}
+
+#[test]
+fn a_publication_without_room_ends_live_delivery_at_once() {
+    let mut cursor = live(0, 10);
+    assert!(cursor.lost());
+    assert_eq!(cursor.replay(), Some(replay(11, None)));
+    assert!(!cursor.lost(), "the open replay brings the records");
+    assert_eq!(
+        cursor.replayed(11, 2, T0),
+        Ok(Replayed::Deliver { skip: 0 })
+    );
+
+    // A held publication already names the gap.
+    assert_eq!(cursor.publication(20, 1, T0), Ok(Publication::Hold));
+    assert!(!cursor.lost());
+    assert_eq!(cursor.replay(), Some(replay(13, Some(7))));
 }
 
 #[test]
@@ -311,7 +329,7 @@ fn a_held_publication_extends_the_records_an_accepted_replay_owes() {
         );
         assert_eq!(cursor.next(), 6);
         assert_eq!(cursor.replay(), None);
-        assert_eq!(cursor.deadline(), Some(T0 + QUIET), "live silence only");
+        assert_eq!(cursor.deadline(), Some(T0 + SILENCE), "live silence only");
     }
 }
 
@@ -323,7 +341,7 @@ fn a_caught_up_live_or_moved_replay_owes_nothing() {
 
     let mut cursor = live(0, 4);
     cursor.accepted(9, T0);
-    assert_eq!(cursor.deadline(), Some(T0 + QUIET), "live silence only");
+    assert_eq!(cursor.deadline(), Some(T0 + SILENCE), "live silence only");
 
     let mut moved = LiveCursor::new(0, QUIET);
     moved.accepted(9, T0);

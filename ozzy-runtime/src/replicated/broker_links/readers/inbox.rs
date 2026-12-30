@@ -11,7 +11,10 @@ use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use omq_tokio::Message;
 use ozzy_proto::{EnvelopeLimits, LinkSessionId, NodeId, RequestId, SubscriptionId, reader};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{
+    Arc, OnceLock, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use yring::{Consumer, Producer};
 
@@ -90,6 +93,8 @@ pub(in crate::replicated) struct Inbox {
     rejection: ArcSwapOption<Rejection>,
     /// The driver installed the inbox, so records of a SUBSCRIBE find it.
     installed: OnceLock<()>,
+    /// A publication found no room since the cursor last asked.
+    lost: AtomicBool,
     lease: Arc<Lease>,
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
@@ -153,6 +158,14 @@ impl Lane {
         inbox.input.notify_changed();
         true
     }
+
+    /// A publication had no room: tell the cursor, which repairs.
+    pub(super) fn lose(&self) {
+        if let Some(inbox) = self.inbox() {
+            inbox.lost.store(true, Ordering::Release);
+            inbox.input.notify_changed();
+        }
+    }
 }
 
 /// The driver's ends of a new inbox.
@@ -176,6 +189,7 @@ impl Input {
             selected: ArcSwapOption::empty(),
             rejection: ArcSwapOption::empty(),
             installed: OnceLock::new(),
+            lost: AtomicBool::new(false),
             lease: Arc::new(Lease { _permit: permit }),
             frames: Arc::new(Semaphore::new(frame_slots(admission.queue))),
             limits: admission.limits,
@@ -207,6 +221,13 @@ impl Input {
         // a replacement. Late old frames must not keep it from opening.
         self.inbox.installed.get().is_some()
             && (self.inbox.frames.available_permits() > 0 || !self.replay.is_empty())
+    }
+
+    /// Whether a publication found no room since the last call. The cursor
+    /// asks once it has received all that did.
+    pub(in crate::replicated) fn lost_publication(&self) -> bool {
+        let lost = &self.inbox.lost;
+        lost.load(Ordering::Relaxed) && lost.swap(false, Ordering::AcqRel)
     }
 
     /// The next publication received.
