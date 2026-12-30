@@ -4,12 +4,12 @@ mod routes;
 pub(super) use directory::Directory;
 pub(super) use logs::LogConfig;
 
-use super::{Binding, Registration, failure};
+use super::{Binding, Registration, failure, outbound};
 use crate::{CheckedConfig, StartupError, TransportLimits};
 use ozzy_proto::{NodeId, data::DataLimits, directory::EndpointScheme, handshake};
 use ozzy_runtime::{
     SecretKey,
-    dispatch::{Budget, Budgets},
+    dispatch::{Budget, Budgets, Class},
     frontend::{
         self, Access, DataLaneLimits, DataSender, Kind, ReceiveBuffers, ReceiveStorage, Service,
     },
@@ -348,15 +348,19 @@ impl Config {
         Ok((dispatcher, handoffs))
     }
 
-    /// Queue bounds of shard replies to the dispatcher, by class.
+    /// Queue bounds of replies in the dispatcher, by destination and class.
+    /// Control has room for what every shard hands over at once, and for some
+    /// of the dispatcher's own: a refused vote or commit waits before its
+    /// shard offers it again and holds up those of other partitions.
     fn reply_limits(&self) -> frontend::ReplyLimits {
+        let handed_over = outbound::most(Class::Control).saturating_mul(self.budgets.len());
         let control = QueueLimits {
-            messages: 8,
+            messages: handed_over.saturating_add(8),
             bytes: 1024 * 1024,
             message_bytes: 128 * 1024,
         };
         let data = QueueLimits {
-            messages: 4,
+            messages: outbound::most(Class::Data),
             bytes: self.transport.message_bytes * 4,
             message_bytes: self.transport.message_bytes,
         };
