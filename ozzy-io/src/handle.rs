@@ -7,7 +7,8 @@ use std::task::Waker;
 use std::{fmt, io};
 
 /// A reference to backend-owned state, never a file descriptor. Dropping the
-/// last reference only wakes its backend. It performs no file close or wait.
+/// last reference only wakes its backend, unless that closed the handle before.
+/// It performs no file close or wait.
 #[derive(Clone, Debug)]
 pub struct Handle(Arc<Lease>);
 
@@ -30,7 +31,10 @@ impl Handle {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.wake.wake_by_ref();
+        // The backend dropped a closed handle's resource already.
+        if *self.live.get_mut() {
+            self.wake.wake_by_ref();
+        }
     }
 }
 

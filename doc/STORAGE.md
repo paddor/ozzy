@@ -938,7 +938,7 @@ Defaults live in [`ozzy-config`](../ozzy-config/README.md).
 | `devices.<d>.workers.backend` | `aio`: Linux AIO with `O_DIRECT` data writes; `pool`: blocking workers |
 | `workers.aio_depth` | Kernel-outstanding direct writes, shared by every partition on the controller. More helps only a disk that works on several at once, with several busy partitions; on others each write just takes longer |
 | `workers.max_inflight`, `queued_jobs`, `queued_bytes` | Ordinary device jobs: throughput versus RAM |
-| `workers.progress_jobs`, `progress_bytes` | Capacity reserved for progress jobs |
+| `workers.progress_jobs`, `progress_bytes` | Capacity reserved for progress jobs. A leader change writes metadata with them, one job at a time per partition: with few of them, a broker that led hundreds of partitions takes longer to replace |
 | Shard `budget` | Backlog of accepted work: burst and stall tolerance versus RAM |
 
 - A segment rolls at its physical or decoded limit, whichever comes first,

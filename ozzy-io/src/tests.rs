@@ -304,6 +304,12 @@ fn handles_are_backend_scoped_and_last_drop_only_signals_reclamation() {
     drop(copy);
     assert!(!token.is_alive());
     assert_eq!(wake.0.load(Ordering::Relaxed), 1);
+    // The backend closed this one, so its last drop leaves nothing to reclaim.
+    let (closed, token) = owner.create(8, Waker::from(wake.clone()));
+    owner.invalidate(&closed).unwrap();
+    drop(closed);
+    assert!(!token.is_alive());
+    assert_eq!(wake.0.load(Ordering::Relaxed), 1);
 }
 
 #[test]
