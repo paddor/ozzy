@@ -11,7 +11,7 @@ use tokio::sync::{Semaphore, oneshot};
 mod admission;
 mod dispatch;
 mod network;
-mod sessions;
+pub(super) mod sessions;
 
 fn plan() -> BrokerPlan {
     let mut deployment = Deployment::parse(include_str!(

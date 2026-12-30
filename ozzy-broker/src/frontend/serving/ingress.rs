@@ -1,11 +1,13 @@
 //! One PEER receive owner: lifecycle fences, admission, and bounded retry turns.
 
 mod connections;
+mod links;
 
 use super::{FollowerRoutes, Serving, StartupError, error, failure, fatal};
 use crate::frontend::Arrivals;
 use connections::Connections;
 use futures::{StreamExt, stream::FuturesUnordered};
+use links::BrokerLinks;
 use omq_tokio::{IdentitySocket, Message, ReceiveLane, ReceiveReceipt};
 use ozzy_proto::{NodeId, Opcode};
 use ozzy_runtime::frontend::{
@@ -21,8 +23,8 @@ use std::{
 /// What a paused source waits for.
 type Lane = Room;
 type LaneWake = Pin<Box<dyn Future<Output = Lane>>>;
-const TURN_MESSAGES: usize = 16;
-const TURN_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const TURN_MESSAGES: usize = 16;
+pub(super) const TURN_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) struct Ingress<'a> {
     pub(super) socket: &'a IdentitySocket,
@@ -32,6 +34,7 @@ pub(super) struct Ingress<'a> {
     /// first snapshot.
     pub(super) seen: Option<u64>,
     connections: Connections,
+    links: BrokerLinks,
     /// Where to record this socket's connections.
     pub(super) arrivals: Option<&'a Arrivals>,
     pub(super) paused: PausedSources,
@@ -51,6 +54,7 @@ impl<'a> Ingress<'a> {
             serving,
             seen: None,
             connections: Connections::new(!bulk),
+            links: BrokerLinks::default(),
             arrivals: None,
             paused: PausedSources::default(),
             bulk,
@@ -111,7 +115,8 @@ impl<'a> Ingress<'a> {
     }
 
     /// Take in a received message, and what waits behind it up to one turn.
-    /// Changed connections or rights end the turn: they come before input.
+    /// Then the other brokers get turns of their own. Changed connections or
+    /// rights end a turn: they come before input.
     pub(super) async fn receive(
         &mut self,
         service: &mut Service,
@@ -123,11 +128,7 @@ impl<'a> Ingress<'a> {
             messages += 1;
             bytes = bytes.saturating_add(body.max_message_size_len());
             self.take_in(service, receipt, body).await?;
-            if messages < TURN_MESSAGES
-                && bytes < TURN_BYTES
-                && self.seen == Some(self.socket.connections_generation())
-                && !service.admission().policy_changed()
-            {
+            if messages < TURN_MESSAGES && bytes < TURN_BYTES && self.current(service) {
                 next = match self.socket.try_recv_with_receipt(None) {
                     Ok(received) => Some(received),
                     // The next wait for input reports a closed socket.
@@ -135,6 +136,44 @@ impl<'a> Ingress<'a> {
                     Err(error) => return Err(failure(error)),
                 };
             }
+        }
+        self.receive_links(service).await
+    }
+
+    /// Whether the tracked connections and their rights are the latest.
+    fn current(&self, service: &Service) -> bool {
+        self.seen == Some(self.socket.connections_generation())
+            && !service.admission().policy_changed()
+    }
+
+    /// Give each other broker's connection a turn. OMQ takes one message of
+    /// every connection in turn, so the votes and repairs that all partitions
+    /// of a broker send over one connection would wait behind every client.
+    async fn receive_links(&mut self, service: &mut Service) -> Result<(), StartupError> {
+        let mut bytes = 0usize;
+        let mut next = self.links.first();
+        while let Some(link) = next {
+            for _ in 0..TURN_MESSAGES {
+                if bytes >= TURN_BYTES || !self.current(service) {
+                    return Ok(());
+                }
+                // A paused or closed connection is no longer here.
+                let Some(lane) = self.links.get(link) else {
+                    break;
+                };
+                let (receipt, body) = match self.socket.try_recv_with_receipt(Some(lane)) {
+                    Ok(received) => received,
+                    Err(omq_tokio::Error::WouldBlock) => break,
+                    Err(omq_tokio::Error::Closed) => {
+                        self.links.remove(link);
+                        break;
+                    }
+                    Err(error) => return Err(failure(error)),
+                };
+                bytes = bytes.saturating_add(body.max_message_size_len());
+                self.take_in(service, receipt, body).await?;
+            }
+            next = self.links.after(link);
         }
         Ok(())
     }
@@ -190,6 +229,11 @@ impl<'a> Ingress<'a> {
             }
             return Ok(None);
         }
+        let link = self.follower_routes().incoming.contains_key(&peer)
+            || (service.admission().access(peer)).is_some_and(|known| known.kind == Kind::Broker);
+        if link && let Some(lane) = receipt.lane() {
+            self.links.insert(peer, lane);
+        }
         let (message, retained) = match self.serving.buffers.prepare_borrowed(&message) {
             Ok(input) => input,
             Err(BufferError::Frames) => return Ok(None),
@@ -230,7 +274,7 @@ impl<'a> Ingress<'a> {
     /// Return a refused body to its source, which stays paused until `lane`
     /// moves past `generation`.
     fn restore(
-        &self,
+        &mut self,
         receipt: ReceiveReceipt,
         body: Message,
         lane: Lane,
@@ -240,6 +284,9 @@ impl<'a> Ingress<'a> {
             .lane()
             .cloned()
             .ok_or_else(|| error("PEER receive lacks a source"))?;
+        if let Some((peer, _)) = self::source(&receipt) {
+            self.links.remove(peer);
+        }
         ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::DispatcherInputPaused);
         match self.socket.unshift(receipt, body) {
             Ok(()) => Ok(Some(Pressure {
@@ -412,3 +459,6 @@ impl PausedSources {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
