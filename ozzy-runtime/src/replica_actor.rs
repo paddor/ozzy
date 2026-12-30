@@ -309,14 +309,18 @@ impl ReplicaActor {
                     }
                 }
             }
-            Action::Send { to, message } => self.control(to, message)?,
+            Action::Send { to, message } => {
+                self.control(to, message)?;
+            }
         }
         Ok(())
     }
 
-    fn control(&mut self, to: NodeId, control: Control) -> Result<(), ActorError> {
+    /// Queue one control message. Without a link to `to` it says `false`: the
+    /// driver retains and retries its protocol evidence.
+    fn control(&mut self, to: NodeId, control: Control) -> Result<bool, ActorError> {
         let Some(session) = self.session(to) else {
-            return Ok(()); // The driver retains/retries its protocol evidence.
+            return Ok(false);
         };
         let source = match control {
             Control::DoViewChange(report) => Some(LogSource {
@@ -334,10 +338,18 @@ impl ReplicaActor {
         if let Some(source) = source.filter(|_| !self.application_ready())
             && !self.pin.allows(control.scope(), source)
         {
-            return Ok(());
+            return Ok(false);
         }
+        let class = match control {
+            Control::PrepareOk { .. }
+            | Control::RestOk { .. }
+            | Control::Commit(_)
+            | Control::Rest { .. } => SendClass::Progress,
+            _ => SendClass::Control,
+        };
         let encoded = wire::encode_control(self.local, session, control, &mut self.link.metadata)?;
-        self.link.offer_control(to, SendClass::Control, encoded)
+        self.link.offer_control(to, class, encoded)?;
+        Ok(true)
     }
 
     /// The voter slot of `node`, if it votes in this group.

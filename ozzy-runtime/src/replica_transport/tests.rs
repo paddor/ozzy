@@ -49,13 +49,14 @@ fn recurring_controls_cannot_starve_history_or_flow_with_one_send_slot() {
     };
     let classes = [
         SendClass::Control,
+        SendClass::Progress,
         SendClass::Exchange,
         SendClass::Receipt,
         SendClass::Data,
     ];
     let mut outbox = ReplicaOutbox::from_voters(&voters, voters[0], limits, limits).unwrap();
-    let mut sent = [[0; 4]; 2];
-    for round in 0..16 {
+    let mut sent = [[0; 5]; 2];
+    for round in 0..20 {
         for peer in &voters[1..] {
             for (tag, class) in classes.iter().enumerate() {
                 if outbox.queued(*peer, *class).unwrap().0 == 0 {
@@ -80,8 +81,8 @@ fn recurring_controls_cannot_starve_history_or_flow_with_one_send_slot() {
                 .unwrap();
             assert!(!progress.advanced());
         }
-        // A stalled peer is independent: peer 1 gets no capacity for eight rounds.
-        let mut available = [round >= 8, true];
+        // A stalled peer is independent: peer 1 gets no capacity for ten rounds.
+        let mut available = [round >= 10, true];
         outbox
             .flush_with(|message| {
                 let route = message.part_bytes(0).unwrap();
@@ -94,5 +95,5 @@ fn recurring_controls_cannot_starve_history_or_flow_with_one_send_slot() {
             })
             .unwrap();
     }
-    assert_eq!(sent, [[2; 4], [4; 4]]);
+    assert_eq!(sent, [[2; 5], [4; 5]]);
 }

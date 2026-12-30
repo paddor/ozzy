@@ -435,15 +435,20 @@ fn a_checkpoint_longer_than_its_offer_ends_only_the_attempt() {
     }));
     cluster.transport.sent = Some(Vec::new());
     cluster.come_back(0);
-    let sent = |cluster: &Cluster, message| {
+    // It takes parts of the checkpoint, and is then sent another offer.
+    let offered_again = |cluster: &Cluster| {
         let sent = cluster.transport.sent.as_ref().unwrap();
-        sent.iter().filter(|sent| **sent == message).count()
+        let mut parts = sent.iter().enumerate();
+        let second = parts
+            .by_ref()
+            .filter(|(_, sent)| **sent == (0, Opcode::SnapshotChunk))
+            .nth(1);
+        second.is_some_and(|(second, _)| sent[second..].contains(&(0, Opcode::RecoveryState)))
     };
-    while sent(&cluster, (0, Opcode::RecoveryState)) < 2 {
+    while !offered_again(&cluster) {
         assert!(cluster.now < Duration::from_secs(10));
         cluster.pass_until(|_| true);
     }
-    assert!(sent(&cluster, (0, Opcode::SnapshotChunk)) > 1);
 
     cluster.transport.forge = None;
     cluster.catch_up(0, "the next offer");

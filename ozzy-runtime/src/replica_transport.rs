@@ -22,8 +22,11 @@ mod tests;
 /// Independently reserved outbound work classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendClass {
-    /// ACK, commit, election, and session controls. Never share data capacity.
+    /// Election, history, and session controls. Never share data capacity.
     Control,
+    /// The latest vote or commit. Each says all that an earlier one said, so
+    /// one slot per peer holds the newest unsent one.
+    Progress,
     /// Bounded prepare/history chunks. Bulk transfers must be chunked upstream.
     Data,
     /// Latest unsolicited receipt/credit report. One coalesced slot per peer.
@@ -39,6 +42,7 @@ impl SendClass {
             Self::Data => 1,
             Self::Receipt => 2,
             Self::Exchange => 3,
+            Self::Progress => 4,
         }
     }
 }
@@ -46,7 +50,7 @@ impl SendClass {
 /// Hard per-peer, per-class bounds, independent of OMQ's own outbound buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueLimits {
-    /// Maximum queued messages. Slots are reserved at construction.
+    /// Maximum queued messages.
     pub messages: usize,
     /// Maximum summed frame bytes, including the 16-byte routing identity.
     pub bytes: usize,
@@ -84,6 +88,8 @@ pub struct PeerFlush {
     pub peer: NodeId,
     /// Control attempt, sharing bounded send turns with the other classes.
     pub control: SendAttempt,
+    /// Latest vote or commit, never waiting behind other controls.
+    pub progress: SendAttempt,
     /// Latest correlated flow exchange, attempted independently of receipt updates.
     pub exchange: SendAttempt,
     /// Latest volatile receipt/credit report, never sharing durable-control capacity.
@@ -100,9 +106,15 @@ impl FlushProgress {
     /// Whether a transmission left the outbox, successfully or as unroutable.
     pub fn advanced(self) -> bool {
         self.0.iter().any(|peer| {
-            [peer.control, peer.exchange, peer.receipt, peer.data]
-                .iter()
-                .any(|attempt| matches!(attempt, SendAttempt::Submitted | SendAttempt::Unroutable))
+            [
+                peer.control,
+                peer.progress,
+                peer.exchange,
+                peer.receipt,
+                peer.data,
+            ]
+            .iter()
+            .any(|attempt| matches!(attempt, SendAttempt::Submitted | SendAttempt::Unroutable))
         })
     }
 }
@@ -131,10 +143,8 @@ impl Queue {
 
     pub(crate) fn new(limits: QueueLimits) -> Result<Self, OutboxError> {
         limits.validate()?;
-        let mut messages = VecDeque::new();
-        messages.try_reserve_exact(limits.messages)?;
         Ok(Self {
-            messages,
+            messages: VecDeque::new(),
             bytes: 0,
             limits,
         })
@@ -166,11 +176,12 @@ impl Queue {
 struct Peer {
     node: NodeId,
     route: Bytes,
-    queues: [Queue; 4],
+    queues: [Queue; 5],
     next_class: usize,
 }
 
-/// Single-owner outbox with independent preallocated control/data lanes per voter.
+/// Single-owner outbox with independent control/data lanes per voter. An idle
+/// one holds no slots, as a broker has one for every replicated partition.
 ///
 /// Bounds count logical bytes; borrowed `Bytes` slices can pin larger backing
 /// allocations. The payload owner must bound that retained memory separately.
@@ -183,8 +194,8 @@ pub struct ReplicaOutbox {
 }
 
 impl ReplicaOutbox {
-    /// Reserve two peers' queues plus two coalesced flow slots per peer.
-    /// Each flow slot uses the configured control message-byte limit independently.
+    /// Two peers' queues plus three coalesced slots per peer.
+    /// Each such slot uses the configured control message-byte limit independently.
     pub fn new(
         configuration: Configuration,
         local: NodeId,
@@ -206,13 +217,18 @@ impl ReplicaOutbox {
         else {
             return Err(OutboxError::LocalVoter);
         };
-        // At most 2 * (3 * control.message_bytes + data.message_bytes) per round.
+        // At most 2 * (4 * control.message_bytes + data.message_bytes) per round.
         control
             .message_bytes
-            .checked_mul(3)
+            .checked_mul(4)
             .and_then(|bytes| bytes.checked_add(data.message_bytes))
             .and_then(|bytes| bytes.checked_mul(2))
             .ok_or(OutboxError::Limits)?;
+        let latest = QueueLimits {
+            messages: 1,
+            bytes: control.message_bytes,
+            message_bytes: control.message_bytes,
+        };
         let peer = |node: NodeId| -> Result<Peer, OutboxError> {
             Ok(Peer {
                 node,
@@ -221,16 +237,9 @@ impl ReplicaOutbox {
                 queues: [
                     Queue::new(control)?,
                     Queue::new(data)?,
-                    Queue::new(QueueLimits {
-                        messages: 1,
-                        bytes: control.message_bytes,
-                        message_bytes: control.message_bytes,
-                    })?,
-                    Queue::new(QueueLimits {
-                        messages: 1,
-                        bytes: control.message_bytes,
-                        message_bytes: control.message_bytes,
-                    })?,
+                    Queue::new(latest)?,
+                    Queue::new(latest)?,
+                    Queue::new(latest)?,
                 ],
             })
         };
@@ -241,13 +250,13 @@ impl ReplicaOutbox {
 
     /// Enqueue exactly three encoded Ozzy frames, without a routing frame.
     ///
-    /// Returns the untouched message on rejection. No wait, implicit retry, or
-    /// allocation of additional queue slots occurs. Caller supplies wire-validated
-    /// bytes and chooses the appropriate reserved class; no protocol parsing here.
-    /// Receipt/Exchange replace their previous unsent value after validating the
-    /// replacement. Control keeps one queued copy of an exact retry; distinct
-    /// controls and Data retain bounded FIFO admission. Submitted controls can
-    /// be queued again because socket admission does not prove delivery.
+    /// Returns the untouched message on rejection. No wait or implicit retry
+    /// occurs. Caller supplies wire-validated bytes and chooses the appropriate
+    /// reserved class; no protocol parsing here. Progress/Receipt/Exchange
+    /// replace their previous unsent value after validating the replacement.
+    /// Control keeps one queued copy of an exact retry; distinct controls and
+    /// Data retain bounded FIFO admission. Submitted controls can be queued
+    /// again because socket admission does not prove delivery.
     pub fn try_enqueue(
         &mut self,
         to: NodeId,
@@ -270,7 +279,10 @@ impl ReplicaOutbox {
         if matches!(class, SendClass::Control) && queue.contains(&message, 1) {
             return Ok(());
         }
-        if matches!(class, SendClass::Receipt | SendClass::Exchange) {
+        if matches!(
+            class,
+            SendClass::Progress | SendClass::Receipt | SendClass::Exchange
+        ) {
             queue.messages.clear();
             queue.bytes = 0;
         }
@@ -330,12 +342,14 @@ impl ReplicaOutbox {
         let mut progress = self.peers.each_ref().map(|peer| PeerFlush {
             peer: peer.node,
             control: SendAttempt::Idle,
+            progress: SendAttempt::Idle,
             exchange: SendAttempt::Idle,
             receipt: SendAttempt::Idle,
             data: SendAttempt::Idle,
         });
         let classes = [
             SendClass::Control,
+            SendClass::Progress,
             SendClass::Exchange,
             SendClass::Receipt,
             SendClass::Data,
@@ -348,6 +362,7 @@ impl ReplicaOutbox {
                 let attempt = peer.queues[class.index()].flush(&mut try_send)?;
                 match class {
                     SendClass::Control => result.control = attempt,
+                    SendClass::Progress => result.progress = attempt,
                     SendClass::Exchange => result.exchange = attempt,
                     SendClass::Receipt => result.receipt = attempt,
                     SendClass::Data => result.data = attempt,
@@ -383,7 +398,4 @@ pub enum OutboxError {
     /// Empty, contradictory, or overflowing queue/scheduling bounds.
     #[error("invalid replica outbox limits")]
     Limits,
-    /// Startup could not reserve the configured bounded queue slots.
-    #[error(transparent)]
-    Allocation(#[from] std::collections::TryReserveError),
 }

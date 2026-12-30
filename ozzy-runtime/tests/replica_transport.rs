@@ -94,13 +94,13 @@ fn admission_reserves_counts_and_bytes_independently_without_consuming_rejection
 }
 
 #[test]
-fn flow_slots_coalesce_without_consuming_durable_control_or_data_capacity() {
+fn latest_slots_coalesce_without_consuming_control_or_data_capacity() {
     let mut outbox = outbox();
     for class in [SendClass::Control, SendClass::Data] {
         enqueue(&mut outbox, 1, class, 1);
         enqueue(&mut outbox, 1, class, 2);
     }
-    for class in [SendClass::Receipt, SendClass::Exchange] {
+    for class in [SendClass::Progress, SendClass::Receipt, SendClass::Exchange] {
         for value in 0..100 {
             enqueue(&mut outbox, 1, class, value);
             assert_eq!(outbox.queued(node(1), class), Some((1, 17)));

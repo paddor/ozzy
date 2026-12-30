@@ -113,6 +113,7 @@ impl Link {
     pub(super) fn discard(&mut self, peer: NodeId) {
         for class in [
             SendClass::Control,
+            SendClass::Progress,
             SendClass::Data,
             SendClass::Receipt,
             SendClass::Exchange,
