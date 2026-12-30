@@ -13,7 +13,7 @@ use omq_tokio::Message;
 use ozzy_proto::{EnvelopeLimits, LinkSessionId, NodeId, RequestId, SubscriptionId, reader};
 use std::sync::{
     Arc, OnceLock, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use yring::{Consumer, Producer};
@@ -98,8 +98,11 @@ pub(in crate::replicated) struct Inbox {
     lease: Arc<Lease>,
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
-    /// The reader's own signal: input, a rejection, or readiness of any of
-    /// its inboxes. Other readers do not wake for it.
+    /// Grows with every input, rejection, loss, and the installation, so the
+    /// reader skips the cursors of its other partitions.
+    generation: AtomicU64,
+    /// The reader's own signal: any of its inboxes changed. Other readers do
+    /// not wake for it.
     input: Arc<StateSignal>,
     freed: Arc<Freed>,
     interests: Arc<StateSignal>,
@@ -155,7 +158,7 @@ impl Lane {
         if self.queue.push_and_flush(message).is_err() {
             return false;
         }
-        inbox.input.notify_changed();
+        inbox.changed();
         true
     }
 
@@ -163,7 +166,7 @@ impl Lane {
     pub(super) fn lose(&self) {
         if let Some(inbox) = self.inbox() {
             inbox.lost.store(true, Ordering::Release);
-            inbox.input.notify_changed();
+            inbox.changed();
         }
     }
 }
@@ -193,6 +196,7 @@ impl Input {
             lease: Arc::new(Lease { _permit: permit }),
             frames: Arc::new(Semaphore::new(frame_slots(admission.queue))),
             limits: admission.limits,
+            generation: AtomicU64::new(0),
             input,
             freed: admission.freed.clone(),
             interests: admission.interests.clone(),
@@ -288,10 +292,21 @@ impl Drop for Input {
 }
 
 impl Inbox {
+    /// Driver: the cursor has something new to look at. The reader reads the
+    /// generation before it looks, so it cannot miss what came with it.
+    fn changed(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        self.input.notify_changed();
+    }
+
+    pub(in crate::replicated) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     /// Driver: its registry has the inbox's lanes.
     pub(super) fn install(&self) {
         self.installed.get_or_init(|| ());
-        self.input.notify_changed();
+        self.changed();
     }
 
     /// Driver: a SUBSCRIBE was sent. Queued input of earlier generations
@@ -363,7 +378,7 @@ impl Inbox {
             subscription: selected.subscribed.subscription,
             message: Message::multipart(message.slices().map(Bytes::copy_from_slice)),
         })));
-        self.input.notify_changed();
+        self.changed();
     }
 
     fn compact(&self, message: &Message) -> Option<Message> {

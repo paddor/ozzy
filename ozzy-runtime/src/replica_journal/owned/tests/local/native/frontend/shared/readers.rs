@@ -18,7 +18,7 @@ mod wake;
 async fn reader_close_cancels_an_unanswered_open_after_its_observer_is_dropped() {
     let scenario = async {
         let (mut harness, links, clock, authority) =
-            setup_shared_profile(&[], 1, Some((4, 8192, 4))).await;
+            setup_shared_profile(&[], 1, Some((1, 4))).await;
         harness.readers.drop_subscribed = true;
         let mut reader = harness
             .drive(
@@ -62,18 +62,18 @@ async fn reader_close_cancels_an_unanswered_open_after_its_observer_is_dropped()
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn shared_reader_repairs_compressed_batches_larger_than_its_actual_window() {
+async fn shared_reader_repairs_compressed_batches_with_short_and_longer_queues() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        for window in [(4, 8192, 2), (32, 8192, 8)] {
-            compressed(window).await;
+        for readers in [(1, 2), (4, 8)] {
+            compressed(readers).await;
         }
     })
     .await
     .unwrap();
 }
 
-async fn compressed(window: (u64, u64, usize)) {
-    let (mut harness, links, _, _) = setup_shared_profile(&[], 1, Some(window)).await;
+async fn compressed(readers: (usize, usize)) {
+    let (mut harness, links, _, _) = setup_shared_profile(&[], 1, Some(readers)).await;
     harness.publish = false;
     let mut writer = harness
         .drive(
@@ -137,7 +137,7 @@ async fn compressed(window: (u64, u64, usize)) {
 #[tokio::test(flavor = "current_thread")]
 async fn try_next_drains_buffered_records_without_waiting() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (mut harness, links, _, _) = setup_shared_profile(&[], 1, Some((32, 8192, 8))).await;
+        let (mut harness, links, _, _) = setup_shared_profile(&[], 1, Some((1, 8))).await;
         harness.publish = false;
         let mut writer = wake::open_writer(&mut harness, &links).await;
         let mut pending = Vec::new();
@@ -200,7 +200,7 @@ async fn shared_topic_reader_fences_sources_repairs_overlaps_and_keeps_checkpoin
     reason = "one explicit delivery schedule checks source fences, overlap, and individual cancellation"
 )]
 async fn overlap() {
-    let (mut harness, links, _, authority) = setup_shared_profile(&[], 2, Some((8, 8192, 2))).await;
+    let (mut harness, links, _, authority) = setup_shared_profile(&[], 2, Some((1, 2))).await;
     harness.publish = false;
     let mut writer = harness
         .drive(

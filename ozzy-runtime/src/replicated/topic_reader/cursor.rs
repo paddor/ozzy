@@ -13,7 +13,7 @@ mod delivery;
 mod subscription;
 use batch::{Batch, FrameRecords};
 
-/// Reader and route generations a reader poll captured before visiting any
+/// Capacity and route generations a reader poll captured before visiting any
 /// cursor, and the owner clock time of this visit.
 #[derive(Clone, Copy)]
 pub(super) struct Observed<'a> {
@@ -56,10 +56,11 @@ type Selected = (NodeId, LinkSessionId, reader::Subscribed);
 /// partitions would keep their broker busy with lookups.
 const SETTLED_REFRESHES: u32 = 64;
 
-/// What a cursor last saw of its input and route, by reader generation.
+/// What a cursor last saw of its input and route, by generation.
 #[derive(Default)]
 struct Seen {
-    /// Reader and route generations of the last full visit.
+    /// Inbox and route generations of the last full visit. `None` while the
+    /// inbox may hold more than that visit took.
     input: Option<(u64, RouteGeneration)>,
     /// Route generation under which buffered records passed the source check.
     verified: Option<RouteGeneration>,
@@ -248,6 +249,15 @@ impl Cursor {
             && self.deadline().is_none_or(|deadline| now.get() < deadline)
     }
 
+    /// What this visit may see: the cursor's own input and the shared frame
+    /// capacity, and the routes. Read before the visit looks at any of it.
+    fn generations(&self, observed: Observed<'_>) -> (u64, RouteGeneration) {
+        let (capacity, route) = observed.input;
+        // Both only grow, so their sum changes with either.
+        let input = self.received.input.inbox.generation();
+        (input.wrapping_add(capacity), route)
+    }
+
     pub(super) fn poll(
         &mut self,
         routes: &TopicRoutes,
@@ -255,7 +265,7 @@ impl Cursor {
         observed: Observed<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<TopicRecord, TopicReaderError>> {
-        let (links, input) = (routes.links(), observed.input);
+        let (links, input) = (routes.links(), self.generations(observed));
         // Buffered records already passed the source check. Route and physical
         // session changes invalidate this generation before the next delivery.
         // This per-record path reads no clock.
@@ -399,6 +409,7 @@ impl Cursor {
         }
         if self.accepted.is_some() && !self.live.is_paused() {
             if let Some(message) = self.received.input.publication() {
+                self.seen.input = None;
                 self.publication(links, &message, now)?;
                 cx.waker().wake_by_ref();
             } else if self.received.input.lost_publication() && self.live.lost() {
@@ -410,6 +421,7 @@ impl Cursor {
             && self.selected.is_some()
             && let Some(message) = self.received.replay(self.current())
         {
+            self.seen.input = None;
             self.replay(links, &message, now, cx)?;
             cx.waker().wake_by_ref();
         }

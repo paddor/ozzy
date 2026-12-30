@@ -295,6 +295,8 @@
   partitions and 300 records/s, brokers use a quarter of the CPU time and
   confirm in 12 ms instead of 72 ms. A lost last record shows after 2 s of
   silence, or at once if the reader itself had no room for it.
+- A record no longer makes a reader look at each of its partitions. 500 readers
+  of 64 partitions take a third less CPU time.
 
 ### Fixed
 
@@ -578,6 +580,8 @@
   It used to stop the shard with all of its partitions.
 - A checkpoint that finds no room on a full disk leaves no files behind. They
   could stay until the broker's next start.
+- A reader delivers a record it already received behind a duplicate. The record
+  waited until the next one came, or for up to several seconds.
 
 ## [0.16.2] - 2026-12-13
 

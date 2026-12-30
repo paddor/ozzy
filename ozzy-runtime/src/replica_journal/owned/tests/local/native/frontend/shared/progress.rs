@@ -100,7 +100,7 @@ async fn reader_at(
     reason = "keep the controlled fault schedule and its assertions together"
 )]
 async fn sdk_processing_handoff_fences_old_tokens_and_retries_the_captured_start() {
-    let (mut harness, links, _, hint) = setup_progress(1, Some((2, 4096, 2))).await;
+    let (mut harness, links, _, hint) = setup_progress(1, Some((1, 2))).await;
     harness.publish = false;
     let sockets = links.socket_count();
     let topic = harness.drive(links.topic("orders"), true).await.unwrap();
@@ -237,7 +237,7 @@ async fn sdk_processing_handoff_fences_old_tokens_and_retries_the_captured_start
 
 #[tokio::test(flavor = "current_thread")]
 async fn sdk_processing_reads_acknowledges_and_resumes_from_persisted_broker_progress() {
-    let (mut harness, links, _, hint) = setup_progress(1, Some((2, 4096, 2))).await;
+    let (mut harness, links, _, hint) = setup_progress(1, Some((1, 2))).await;
     harness.publish = false;
     let sockets = links.socket_count();
     let topic = harness.drive(links.topic("orders"), true).await.unwrap();

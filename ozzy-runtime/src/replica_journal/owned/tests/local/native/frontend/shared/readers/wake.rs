@@ -10,8 +10,7 @@ async fn publication_gap_starts_replay_without_waiting_for_refresh() {
 }
 
 async fn publication_gap() {
-    let (mut harness, links, clock, authority) =
-        setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     harness.readers.hold_records = true;
     let mut writer = open_writer(&mut harness, &links).await;
@@ -98,6 +97,50 @@ async fn quiet_partition_replay_wakes_after_canceled_read_without_clock_advance(
         .unwrap();
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_queued_behind_a_duplicate_needs_no_further_input() {
+    let scenario = async {
+        let (mut harness, links, clock, authority) =
+            setup_shared_profile(&[], 1, Some((2, 4))).await;
+        harness.publish = false;
+        harness.readers.hold_records = true;
+        let mut writer = open_writer(&mut harness, &links).await;
+        let open = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
+        let mut reader = harness.drive(open, true).await.unwrap();
+        for n in 0..2 {
+            pressure::append(&mut harness, &mut writer, n).await;
+        }
+        let broker = authority.primary;
+        let source = reader::Source {
+            authority: Authority {
+                group_id: harness.groups[0],
+                ..authority.authority
+            },
+            partition: multiple::incarnation(0),
+            owner_epoch: 1,
+        };
+        wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
+        let first = publication(broker, source, 0, &[(50, 0)], harness.wire);
+        links.inject_reader_publication(broker, &first).await;
+        drop(harness.drive(reader.next(), true).await.unwrap());
+
+        let second = publication(broker, source, 1, &[(51, 1)], harness.wire);
+        for message in [&first, &second] {
+            links.inject_reader_publication(broker, message).await;
+        }
+        let record = reader.try_next().unwrap().expect("both are received");
+        assert_eq!(record.offset, Offset::new(1));
+        assert_eq!(clock.now(), Duration::ZERO);
+        drop(record);
+        harness.drive(reader.close(), true).await.unwrap();
+        harness.drive(writer.close(), true).await.unwrap();
+        harness.drive(links.shutdown(), true).await.unwrap();
+        harness.shutdown().await;
+    };
+    let scenario = Box::pin(scenario);
+    (tokio::time::timeout(Duration::from_secs(10), scenario).await).unwrap();
+}
+
 pub(super) async fn open_writer(harness: &mut Harness, links: &BrokerLinks) -> SharedTopicWriter {
     harness
         .drive(
@@ -154,7 +197,7 @@ fn subscribes(harness: &Harness) -> usize {
 }
 
 async fn scenario() {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((1, 4))).await;
     harness.publish = false;
     let mut reader = harness
         .drive(
@@ -233,7 +276,7 @@ async fn scenario() {
 #[tokio::test(flavor = "current_thread")]
 async fn received_records_are_delivered_while_another_partition_is_quiet() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (mut harness, links, _, _) = setup_shared_profile(&[], 2, Some((8, 8192, 4))).await;
+        let (mut harness, links, _, _) = setup_shared_profile(&[], 2, Some((1, 4))).await;
         harness.publish = false;
         let mut writer = harness
             .drive(
@@ -307,7 +350,7 @@ async fn unroutable_first_replay_frame_reopens_at_the_exact_offset() {
 }
 
 async fn replay_gap() {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     let mut writer = open_writer(&mut harness, &links).await;
     for n in 0..8 {
@@ -362,7 +405,7 @@ async fn unroutable_final_replay_frame_reopens_after_refresh() {
 /// The broker owes the replay through the confirmed end in SUBSCRIBED. Its
 /// only frame is lost, so no later frame shows the gap: silence must.
 async fn lost_final_frame() {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     let mut writer = open_writer(&mut harness, &links).await;
     for n in 0..2 {
@@ -437,7 +480,7 @@ async fn try_next_takes_each_received_frame_without_waiting() {
 }
 
 async fn received_frames() {
-    let (mut harness, links, _, authority) = setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    let (mut harness, links, _, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     harness.readers.hold_records = true;
     let mut writer = open_writer(&mut harness, &links).await;
@@ -515,7 +558,7 @@ async fn quiet_partitions_rarely_ask_for_the_routes_they_use() {
 }
 
 async fn quiet_routes() {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((1, 4))).await;
     let opening = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
     let mut reader = harness.drive(opening, true).await.unwrap();
     harness.drive(reader.subscribed(), true).await.unwrap();

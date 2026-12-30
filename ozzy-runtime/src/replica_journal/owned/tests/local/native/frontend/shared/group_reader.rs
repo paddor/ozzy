@@ -13,7 +13,7 @@ fn config(member: u8) -> GroupReaderConfig {
 
 #[tokio::test(flavor = "current_thread")]
 async fn sdk_group_activation_retries_before_the_next_heartbeat() {
-    let (mut harness, links, clock, _) = setup_progress(1, Some((2, 4096, 2))).await;
+    let (mut harness, links, clock, _) = setup_progress(1, Some((1, 2))).await;
     harness.publish = false;
     harness.refuse_assign = 1;
     let mut config = config(1);
@@ -74,7 +74,7 @@ async fn sdk_group_activation_retries_before_the_next_heartbeat() {
 /// another reader holds the only one.
 #[tokio::test(flavor = "current_thread")]
 async fn a_group_reader_waits_for_a_reader_slot_instead_of_failing() {
-    let (mut harness, links, clock, _) = setup_progress(1, Some((2, 4096, 1))).await;
+    let (mut harness, links, clock, _) = setup_progress(1, Some((1, 1))).await;
     harness.publish = false;
     let opening = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
     let mut holder = harness.drive(opening, true).await.unwrap();
@@ -112,7 +112,7 @@ async fn a_group_reader_waits_for_a_reader_slot_instead_of_failing() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn sdk_group_reader_rejoins_fenced_membership_and_discards_unconfirmed_tokens() {
-    let (mut harness, links, clock, hint) = setup_progress(1, Some((2, 4096, 2))).await;
+    let (mut harness, links, clock, hint) = setup_progress(1, Some((1, 2))).await;
     harness.publish = false;
     let mut reader = harness
         .drive(
@@ -199,7 +199,7 @@ async fn sdk_group_reader_rejoins_fenced_membership_and_discards_unconfirmed_tok
 
 #[tokio::test(flavor = "current_thread")]
 async fn sdk_group_reader_delivers_confirms_and_hands_off_at_the_confirmed_cursor() {
-    let (mut harness, links, clock, _) = setup_progress(1, Some((2, 4096, 2))).await;
+    let (mut harness, links, clock, _) = setup_progress(1, Some((1, 2))).await;
     harness.publish = false;
     let mut first = harness
         .drive(

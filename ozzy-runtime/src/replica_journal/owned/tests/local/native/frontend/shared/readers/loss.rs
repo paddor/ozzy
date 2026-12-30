@@ -11,8 +11,7 @@ async fn the_last_publication_lost_to_a_full_inbox_is_replayed_without_waiting()
 }
 
 async fn full_inbox() {
-    let (mut harness, links, clock, authority) =
-        setup_shared_profile(&[], 1, Some((8, 8192, 4))).await;
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     harness.readers.hold_records = true;
     let mut writer = open_writer(&mut harness, &links).await;

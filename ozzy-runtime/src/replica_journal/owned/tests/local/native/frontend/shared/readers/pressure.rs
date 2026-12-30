@@ -5,7 +5,7 @@ use crate::replicated::TopicCheckpoint;
 
 #[tokio::test(flavor = "current_thread")]
 async fn paused_reader_control_replies_do_not_block_producer_attachment() {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((4, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 2, Some((1, 4))).await;
     harness.publish = false;
     harness.readers.hold_records = true;
     let mut readers = Vec::new();
@@ -124,7 +124,7 @@ async fn retained_payloads_pause_shared_data_without_blocking_control() {
 }
 
 async fn pressure() {
-    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((4, 8192, 4))).await;
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     let mut writer = harness
         .drive(
