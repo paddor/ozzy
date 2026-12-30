@@ -1,8 +1,8 @@
 //! Shared deployment placement for short integration and sustained simulation.
 use ozzy_broker::CheckedConfig;
 use ozzy_config::{
-    Affinity, Broker, BrokerIdentity, Deployment, DeploymentMode, HostResources, IoBackend,
-    QueueBudget, Shard,
+    Affinity, Broker, BrokerIdentity, Deployment, DeploymentMode, Endpoints, HostResources,
+    IoBackend, QueueBudget, Shard,
 };
 use std::path::Path;
 use uuid::Uuid;
@@ -86,8 +86,9 @@ fn inproc_broker(template: &Broker, root: &Path, mode: DeploymentMode, index: u3
     broker.endpoints.peer = format!("inproc://{namespace}-peer");
     broker.endpoints.data_peer = format!("inproc://{namespace}-data");
     broker.endpoints.reader_pub = format!("inproc://{namespace}-readers");
-    broker.endpoints.follower_pub =
-        (mode == DeploymentMode::Three).then(|| format!("inproc://{namespace}-followers"));
+    if mode == DeploymentMode::Three {
+        connect_brokers(&mut broker.endpoints);
+    }
     let device = broker.devices.get_mut("ssd").unwrap();
     device.root = root.join(format!("broker-{index}"));
     device.workers.backend = IoBackend::Pool;
@@ -101,6 +102,13 @@ fn inproc_broker(template: &Broker, root: &Path, mode: DeploymentMode, index: u3
         })
         .collect();
     broker
+}
+
+/// Give `endpoints` those that the other brokers connect to.
+fn connect_brokers(endpoints: &mut Endpoints) {
+    let namespace = Uuid::now_v7();
+    endpoints.broker_peer = Some(format!("inproc://{namespace}-brokers"));
+    endpoints.follower_pub = Some(format!("inproc://{namespace}-followers"));
 }
 
 /// The three-broker deployment that expands the single broker of `single`:
@@ -121,13 +129,7 @@ pub fn expansion(
     config.cluster.expanded_from = Some(source.clone());
     let template = config.brokers[&source].clone();
     let root = template.devices["ssd"].root.parent().unwrap().to_path_buf();
-    let followers = format!("inproc://{}-followers", Uuid::now_v7());
-    config
-        .brokers
-        .get_mut(&source)
-        .unwrap()
-        .endpoints
-        .follower_pub = Some(followers);
+    connect_brokers(&mut config.brokers.get_mut(&source).unwrap().endpoints);
     for (index, name) in [(1, "a-newcomer"), (2, "z-newcomer")] {
         let broker = inproc_broker(&template, &root, DeploymentMode::Three, index);
         config.brokers.insert(name.to_owned(), broker);

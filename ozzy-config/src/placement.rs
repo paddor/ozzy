@@ -46,6 +46,8 @@ pub struct BrokerPlan {
     pub omq_egress: Option<crate::ByteRateLimit>,
     /// Validated transport-owner affinity.
     pub dispatcher: Affinity,
+    /// Validated affinity of the owner of the traffic with other brokers.
+    pub broker_dispatcher: Affinity,
     /// Application owners and their local budgets.
     pub shards: Vec<ShardPlan>,
     /// Shared physical backend owners.
@@ -134,7 +136,10 @@ impl ValidatedDeployment {
             .ok_or_else(|| invalid("broker", "unknown selected broker"))?;
         require(!host.cpus.is_empty(), name, "process has no usable CPUs")?;
         let mut pinned = BTreeSet::new();
-        check_affinity(&broker.topology.dispatcher, host, &mut pinned, name)?;
+        let topology = &broker.topology;
+        for affinity in [&topology.dispatcher, &topology.broker_dispatcher] {
+            check_affinity(affinity, host, &mut pinned, name)?;
+        }
         for pool in &broker.topology.memory_pools {
             require(
                 host.memory_nodes.contains(&pool.numa_node),
@@ -155,6 +160,7 @@ impl ValidatedDeployment {
             omq_ingress: broker.topology.omq.ingress,
             omq_egress: broker.topology.omq.egress,
             dispatcher: broker.topology.dispatcher.clone(),
+            broker_dispatcher: broker.topology.broker_dispatcher.clone(),
             controllers: self.controller_plans(name)?,
             memory_pools: broker.topology.memory_pools.clone(),
             shards: shards

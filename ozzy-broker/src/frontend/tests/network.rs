@@ -24,7 +24,7 @@ async fn owned_frontend_installs_each_network_direction_before_binding() {
         };
         let endpoints = endpoints(true);
         let frontend = start(frontend_plan(&plan, &endpoints), move |context| {
-            assert_eq!(context.context.network_rate_limits(), expected);
+            assert_eq!(context.context.omq.network_rate_limits(), expected);
             serve(context)
         })
         .await

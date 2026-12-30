@@ -1,5 +1,7 @@
 use super::*;
+use omq_tokio::Socket;
 use ozzy_config::{Affinity, Deployment, HostResources, IoBackend, QueueBudget, Shard};
+use ozzy_runtime::frontend::{ReceiveBuffers, ReceiveStorage};
 use std::{
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
@@ -11,8 +13,8 @@ use tokio::sync::{Semaphore, oneshot};
 mod admission;
 mod dispatch;
 mod network;
-pub(super) mod sessions;
-mod stopping;
+mod sessions;
+pub(super) mod stopping;
 
 fn plan() -> BrokerPlan {
     let mut deployment = Deployment::parse(include_str!(
@@ -46,13 +48,15 @@ fn plan() -> BrokerPlan {
         .unwrap()
 }
 
-fn endpoints(follower: bool) -> Endpoints {
+/// Those of a broker, with others beside it or on its own.
+fn endpoints(brokers: bool) -> Endpoints {
     let name = ozzy_proto::RequestId::new();
     Endpoints {
         peer: format!("inproc://{name}-peer"),
         data_peer: format!("inproc://{name}-data"),
         reader_pub: format!("inproc://{name}-reader"),
-        follower_pub: follower.then(|| format!("inproc://{name}-follower")),
+        broker_peer: brokers.then(|| format!("inproc://{name}-brokers")),
+        follower_pub: brokers.then(|| format!("inproc://{name}-follower")),
         admin: None,
         local: None,
         kafka: None,
@@ -71,7 +75,7 @@ fn limits() -> TransportLimits {
     }
 }
 
-fn local() -> NodeId {
+pub(super) fn local() -> NodeId {
     NodeId::from_bytes([9; 16])
 }
 
@@ -85,6 +89,7 @@ fn frontend_plan<'a>(plan: &'a BrokerPlan, endpoints: &'a Endpoints) -> Frontend
         local: local(),
         endpoints,
         limits: limits(),
+        broker_limits: limits(),
         admission: &NO_SUBSCRIBERS,
         security: None,
     }
@@ -93,7 +98,7 @@ fn frontend_plan<'a>(plan: &'a BrokerPlan, endpoints: &'a Endpoints) -> Frontend
 /// Start a frontend on a context of its own.
 async fn start<F, Fut>(plan: FrontendPlan<'_>, factory: F) -> Result<Frontend, StartupError>
 where
-    F: FnOnce(FrontendContext) -> Fut + Send + 'static,
+    F: FnOnce(ClientFrontend) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), StartupError>> + 'static,
 {
     let config = omq_tokio::ContextConfig {
@@ -102,44 +107,86 @@ where
     start_on(plan, Context::with_config(config), factory).await
 }
 
-/// Start a frontend on `context`.
+/// Start a frontend on `context`. The dispatcher for the other brokers, if the
+/// plan has their endpoints, only waits for the end.
 async fn start_on<F, Fut>(
     plan: FrontendPlan<'_>,
     context: Context,
     factory: F,
 ) -> Result<Frontend, StartupError>
 where
-    F: FnOnce(FrontendContext) -> Fut + Send + 'static,
+    F: FnOnce(ClientFrontend) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), StartupError>> + 'static,
 {
-    let startup = Registration::new(Arc::new(State::new(1)));
-    Frontend::start(plan, context, factory, startup).await
+    let brokers = |frontend: BrokerFrontend| wait(frontend.context);
+    start_both(plan, context, factory, brokers).await
 }
 
-async fn serve(mut context: FrontendContext) -> Result<(), StartupError> {
+/// Start a frontend on `context`, with a dispatcher for the other brokers if
+/// the plan has their endpoints.
+async fn start_both<F, Fut, G, Gut>(
+    plan: FrontendPlan<'_>,
+    context: Context,
+    clients: F,
+    brokers: G,
+) -> Result<Frontend, StartupError>
+where
+    F: FnOnce(ClientFrontend) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), StartupError>> + 'static,
+    G: FnOnce(BrokerFrontend) -> Gut + Send + 'static,
+    Gut: Future<Output = Result<(), StartupError>> + 'static,
+{
+    let others = plan.endpoints.broker_peer.is_some();
+    let startup = Registration::new(Arc::new(State::new(if others { 2 } else { 1 })));
+    let mut starting = Frontend::prepare(plan, context, startup)?;
+    starting.clients(clients)?;
+    if others {
+        starting.brokers(brokers)?;
+    }
+    starting.started().await
+}
+
+async fn wait(mut context: DispatcherContext) -> Result<(), StartupError> {
     context.ready()?;
     context.shutdown.closed().await;
     Ok(())
 }
 
+async fn serve(frontend: ClientFrontend) -> Result<(), StartupError> {
+    wait(frontend.context).await
+}
+
+/// Receive bounds of a dispatcher that gets little.
+pub(super) fn buffers() -> ReceiveBuffers {
+    let envelope = ozzy_proto::data::DataLimits::default().envelope;
+    let storage = ReceiveStorage::Inproc {
+        payload_backing_bytes: 4096,
+    };
+    ReceiveBuffers::new(envelope, storage).unwrap()
+}
+
 async fn rebound(context: &Context, endpoints: &Endpoints) {
-    let bindings = Bindings::parse(frontend_plan(&plan(), endpoints)).unwrap();
-    let (sockets, _) = Sockets::bind(context, bindings)
-        .await
-        .expect("frontend left a bound endpoint behind");
+    let (clients, brokers) = sockets::parse(frontend_plan(&plan(), endpoints)).unwrap();
+    let left = "frontend left a bound endpoint behind";
+    let (sockets, _) = clients.bind(context).await.expect(left);
+    if let Some(brokers) = brokers {
+        let (sockets, _) = brokers.bind(context).await.expect(left);
+        sockets.close().await.unwrap();
+    }
     sockets.close().await.unwrap();
 }
 
 #[tokio::test]
-async fn owned_dispatcher_runs_non_send_state_and_closes_all_shared_sockets() {
+async fn owned_dispatchers_run_non_send_state_and_close_all_shared_sockets() {
     let main = std::thread::current().id();
     let context = Context::new();
     let endpoints = endpoints(true);
     let (tx, rx) = oneshot::channel();
-    let frontend = start_on(
+    let (between, brokers) = oneshot::channel();
+    let frontend = start_both(
         frontend_plan(&plan(), &endpoints),
         context.clone(),
-        move |mut context| {
+        move |mut frontend| {
             assert_ne!(std::thread::current().id(), main);
             assert_eq!(std::thread::current().name(), Some("ozzy/dispatch"));
             assert_eq!(
@@ -148,12 +195,8 @@ async fn owned_dispatcher_runs_non_send_state_and_closes_all_shared_sockets() {
             );
             let state = Rc::new(std::cell::Cell::new(0));
             async move {
-                tx.send((
-                    context.peer.clone(),
-                    context.reader_pub.clone(),
-                    context.follower_pub.clone().unwrap(),
-                ))
-                .unwrap();
+                let sockets = [&frontend.peer, &frontend.data].map(|socket| (*socket).clone());
+                tx.send((sockets, frontend.reader_pub.clone())).unwrap();
                 let task = tokio::task::spawn_local({
                     let state = state.clone();
                     async move {
@@ -161,20 +204,29 @@ async fn owned_dispatcher_runs_non_send_state_and_closes_all_shared_sockets() {
                     }
                 });
                 task.await.unwrap();
-                context.ready()?;
-                context.shutdown.closed().await;
+                frontend.context.ready()?;
+                frontend.context.shutdown.closed().await;
                 assert_eq!(state.get(), 1);
                 Ok(())
             }
         },
+        |frontend| {
+            assert_eq!(std::thread::current().name(), Some("ozzy/brokers"));
+            let sockets = (frontend.peer.clone(), frontend.follower_pub.clone());
+            between.send(sockets).unwrap();
+            wait(frontend.context)
+        },
     )
     .await
     .unwrap();
-    assert_eq!(frontend.dispatcher_threads(), 1);
+    assert_eq!(frontend.dispatcher_threads(), 2);
     assert_eq!(frontend.io_threads(), 1);
-    let (peer, reader, follower) = rx.await.unwrap();
+    let ([peer, data], reader) = rx.await.unwrap();
+    let (broker, follower) = brokers.await.unwrap();
     frontend.shutdown().await.unwrap();
-    assert!(peer.recv().await.is_err());
+    for peer in [peer, data, broker] {
+        assert!(peer.recv().await.is_err());
+    }
     for socket in [reader, follower] {
         assert!(matches!(
             socket.bind("inproc://closed-clone").await,
@@ -185,12 +237,12 @@ async fn owned_dispatcher_runs_non_send_state_and_closes_all_shared_sockets() {
 }
 
 #[tokio::test]
-async fn failed_bind_closes_previously_bound_endpoints_before_returning() {
-    for occupied in [false, true] {
+async fn failed_bind_of_one_dispatcher_closes_the_endpoints_of_both_before_returning() {
+    for between_brokers in [false, true] {
         let context = Context::new();
         let endpoints = endpoints(true);
         let blocker = context.socket(SocketType::Pub, omq_tokio::Options::default());
-        let endpoint = if occupied {
+        let endpoint = if between_brokers {
             endpoints.follower_pub.as_ref().unwrap()
         } else {
             &endpoints.reader_pub
@@ -199,8 +251,9 @@ async fn failed_bind_closes_previously_bound_endpoints_before_returning() {
         let result = start_on(
             frontend_plan(&plan(), &endpoints),
             context.clone(),
-            |_| async {
-                panic!("factory must not run after a failed bind");
+            move |frontend| {
+                assert!(between_brokers, "factory must not run after a failed bind");
+                serve(frontend)
             },
         )
         .await;
@@ -243,9 +296,9 @@ async fn canceled_shutdown_observation_preserves_drain_and_error() {
     let finish = Arc::new(Semaphore::new(0));
     let frontend = start(frontend_plan(&plan(), &endpoints(false)), {
         let finish = finish.clone();
-        move |mut context| async move {
-            context.ready()?;
-            context.shutdown.closed().await;
+        move |mut frontend| async move {
+            frontend.context.ready()?;
+            frontend.context.shutdown.closed().await;
             finish.acquire().await.unwrap().forget();
             Err(error("injected drain failure"))
         }
@@ -281,12 +334,12 @@ async fn canceled_startup_and_drop_request_shutdown_without_waiting() {
             {
                 let finish = finish.clone();
                 let completed = completed.clone();
-                move |mut context| async move {
+                move |mut frontend| async move {
                     entered.send(()).unwrap();
                     if ready {
-                        context.ready()?;
+                        frontend.context.ready()?;
                     }
-                    context.shutdown.closed().await;
+                    frontend.context.shutdown.closed().await;
                     finish.acquire().await.unwrap().forget();
                     completed.store(true, Ordering::Release);
                     Ok(())

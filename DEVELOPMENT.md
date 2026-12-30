@@ -450,9 +450,9 @@ from the others while leaders resume their views. They skip `heavy` and
 retained history. It takes a checkpoint from its leader, or hands its view
 over if it leads, also while another copy recovers. Every run must converge.
 
-Each broker's dispatcher runs the production clock guard, sampling its
+Each broker runs the production clock guard, sampling its
 host's wall clock against its peers over the modeled control links at the
-dispatcher's own deadlines, and its journals decide clock-driven work only
+guard's own deadlines, and its journals decide clock-driven work only
 while the guard trusts that clock. The guard resuming, or seeing a forward
 step, wakes every partition, as the broker shard does. A step stays unseen
 until the guard's next look, so a safety sweep that finds work within 1 s

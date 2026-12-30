@@ -172,7 +172,7 @@ impl Cluster {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("deployment.toml");
         // Reserve all endpoints together, then persist explicit ports for every restart.
-        let sockets: [TcpListener; 12] =
+        let sockets: [TcpListener; 15] =
             std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
         let roots = std::array::from_fn(|index| directory.path().join(format!("broker-{index}")));
         let admin = admin_prefix(&directory);
@@ -182,10 +182,8 @@ impl Cluster {
              segment_bytes = 1048576\nmax_append_bytes = 65536\n",
         );
         for index in 0..3 {
-            let peer = sockets[index * 4].local_addr().unwrap().port();
-            let data = sockets[index * 4 + 3].local_addr().unwrap().port();
-            let readers = sockets[index * 4 + 1].local_addr().unwrap().port();
-            let followers = sockets[index * 4 + 2].local_addr().unwrap().port();
+            let port = |slot: usize| sockets[index * 5 + slot].local_addr().unwrap().port();
+            let [peer, readers, followers, data, brokers] = [0, 1, 2, 3, 4].map(port);
             let root = roots[index].display();
             write!(
                 source,
@@ -193,6 +191,7 @@ impl Cluster {
                  peer = \"{scheme}://127.0.0.1:{peer}\"\n\
                  data_peer = \"{scheme}://127.0.0.1:{data}\"\n\
                  reader_pub = \"{scheme}://127.0.0.1:{readers}\"\n\
+                 broker_peer = \"{scheme}://127.0.0.1:{brokers}\"\n\
                  follower_pub = \"{scheme}://127.0.0.1:{followers}\"\n\
                  admin = \"{admin}-{index}\"\n\
                  [brokers.broker-{index}.devices.ssd]\nroot = \"{root}\"\n\

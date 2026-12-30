@@ -1,29 +1,22 @@
-//! The dispatcher's sockets: which endpoints they bind, with which options,
-//! and whom they admit.
+//! The sockets of the dispatchers: which endpoints they bind, with which
+//! options, and whom they admit.
 
-use super::{FrontendPlan, PublicationAdmission, TransportLimits, error, serving};
+use super::{FrontendPlan, TransportLimits, error};
 use crate::StartupError;
-use omq_tokio::{Context, Endpoint, IdentitySocket, Socket, SocketType};
+use omq_tokio::{Context, Endpoint, IdentitySocket, MonitorStream, Socket, SocketType};
 use ozzy_proto::NodeId;
-use ozzy_runtime::security::BrokerSecurity;
+use ozzy_runtime::{frontend::ReaderGrants, security::BrokerSecurity};
+use std::collections::BTreeSet;
 
-/// Parsed endpoints with the identity and limits of the sockets bound to them.
-pub(super) struct Bindings {
+/// What every socket that one dispatcher binds starts from.
+#[derive(Clone)]
+pub(super) struct Base {
     pub(super) local: NodeId,
     pub(super) limits: TransportLimits,
-    pub(super) admission: PublicationAdmission,
     pub(super) security: Option<BrokerSecurity>,
-    peer: Endpoint,
-    data: Endpoint,
-    reader: Endpoint,
-    follower: Option<Endpoint>,
-    /// A second endpoint of the peer, data, and reader sockets, for clients
-    /// on this host.
-    beside: Option<[Endpoint; 3]>,
 }
 
-impl Bindings {
-    /// What every bound socket starts from.
+impl Base {
     fn options(&self) -> omq_tokio::Options {
         let identity = ozzy_runtime::transport::peer_identity(self.local);
         let options = self.limits.peer().identity(identity);
@@ -33,132 +26,194 @@ impl Bindings {
         }
     }
 
-    /// Every endpoint the control socket binds.
-    pub(super) fn control(&self) -> Vec<Endpoint> {
-        let beside = self.beside.iter().map(|[peer, ..]| peer);
-        std::iter::once(&self.peer).chain(beside).cloned().collect()
-    }
-
-    /// Parse the distinct endpoints a validated plan binds.
-    pub(super) fn parse(plan: FrontendPlan<'_>) -> Result<Self, StartupError> {
-        let endpoints = plan.endpoints;
-        if endpoints.data_peer == endpoints.peer
-            || endpoints.data_peer == endpoints.reader_pub
-            || endpoints.follower_pub.as_ref() == Some(&endpoints.data_peer)
-            || endpoints.peer == endpoints.reader_pub
-            || endpoints.follower_pub.as_ref().is_some_and(|endpoint| {
-                endpoint == &endpoints.peer || endpoint == &endpoints.reader_pub
-            })
-        {
-            return Err(error("frontend endpoints must be distinct"));
-        }
-        let parse = |endpoint: &str| {
-            endpoint
-                .parse()
-                .map_err(|failure: omq_tokio::Error| error(failure.to_string()))
-        };
-        Ok(Self {
-            local: plan.local,
-            limits: plan.limits,
-            admission: plan.admission.clone(),
-            security: plan.security.cloned(),
-            peer: parse(&endpoints.peer)?,
-            data: parse(&endpoints.data_peer)?,
-            reader: parse(&endpoints.reader_pub)?,
-            follower: endpoints.follower_pub.as_deref().map(parse).transpose()?,
-            beside: match &endpoints.local {
-                Some(local) => Some([
-                    parse(&local.peer)?,
-                    parse(&local.data_peer)?,
-                    parse(&local.reader_pub)?,
-                ]),
-                None => None,
-            },
-        })
+    fn peer(&self, context: &Context) -> Result<IdentitySocket, StartupError> {
+        let socket = context.socket(SocketType::Peer, self.options());
+        let socket = socket.identity_routing();
+        socket.map_err(|reason| error(reason.to_string()))
     }
 }
 
-/// The bound sockets of one broker.
-pub(super) struct Sockets {
+/// Endpoints of the sockets that clients connect to.
+pub(super) struct ClientBindings {
+    pub(super) base: Base,
+    /// Which live topics each client may subscribe to.
+    pub(super) grants: ReaderGrants,
+    /// The control, data, and reader socket.
+    main: [Endpoint; 3],
+    /// A second endpoint of each, for clients on this host.
+    beside: Option<[Endpoint; 3]>,
+}
+
+/// Endpoints of the sockets that the other brokers connect to.
+pub(super) struct BrokerBindings {
+    pub(super) base: Base,
+    /// Brokers that may follow this one's canonical stream.
+    followers: BTreeSet<NodeId>,
+    pub(super) peer: Endpoint,
+    follower: Endpoint,
+}
+
+/// Parse the endpoints a validated plan binds, which must be distinct. The
+/// other brokers have none in a deployment of one.
+pub(super) fn parse(
+    plan: FrontendPlan<'_>,
+) -> Result<(ClientBindings, Option<BrokerBindings>), StartupError> {
+    let endpoints = plan.endpoints;
+    let clients = [&endpoints.peer, &endpoints.data_peer, &endpoints.reader_pub];
+    let brokers = (endpoints.broker_peer.as_ref()).zip(endpoints.follower_pub.as_ref());
+    let all = clients
+        .into_iter()
+        .chain(brokers.into_iter().flat_map(<[_; 2]>::from));
+    let mut used = BTreeSet::new();
+    if !all.into_iter().all(|endpoint| used.insert(endpoint)) {
+        return Err(error("frontend endpoints must be distinct"));
+    }
+    let base = |limits| Base {
+        local: plan.local,
+        limits,
+        security: plan.security.cloned(),
+    };
+    let clients = ClientBindings {
+        base: base(plan.limits),
+        grants: plan.admission.readers.clone(),
+        main: parsed(clients)?,
+        beside: match &endpoints.local {
+            Some(local) => Some(parsed([&local.peer, &local.data_peer, &local.reader_pub])?),
+            None => None,
+        },
+    };
+    let Some((peer, follower)) = brokers else {
+        return Ok((clients, None));
+    };
+    let [peer, follower] = parsed([peer, follower])?;
+    let brokers = BrokerBindings {
+        base: base(plan.broker_limits),
+        followers: plan.admission.followers.clone(),
+        peer,
+        follower,
+    };
+    Ok((clients, Some(brokers)))
+}
+
+fn parsed<const N: usize>(endpoints: [&String; N]) -> Result<[Endpoint; N], StartupError> {
+    let mut parsed = Vec::with_capacity(N);
+    for endpoint in endpoints {
+        let endpoint = endpoint.parse();
+        parsed.push(endpoint.map_err(|reason: omq_tokio::Error| error(reason.to_string()))?);
+    }
+    parsed.try_into().map_err(|_| error("missing endpoint"))
+}
+
+/// The bound sockets that serve clients.
+pub(super) struct ClientSockets {
     pub(super) peer: IdentitySocket,
     pub(super) data: IdentitySocket,
     pub(super) reader: Socket,
-    pub(super) follower: Option<Socket>,
 }
 
-impl Sockets {
+impl ClientBindings {
+    /// Every endpoint the control socket binds.
+    pub(super) fn control(&self) -> Vec<Endpoint> {
+        let beside = self.beside.iter().map(|[peer, ..]| peer);
+        std::iter::once(&self.main[0])
+            .chain(beside)
+            .cloned()
+            .collect()
+    }
+
+    /// Bind all of them, with a monitor of the reader socket that sees every
+    /// connection.
     pub(super) async fn bind(
+        self,
         context: &Context,
-        bindings: Bindings,
-    ) -> Result<(Self, serving::Monitors), StartupError> {
-        let limits = bindings.limits;
-        let options = bindings.options();
-        let publications = limits.publications(&options);
-        let peer = context
-            .socket(SocketType::Peer, options.clone())
-            .identity_routing()
-            .map_err(|reason| error(reason.to_string()))?;
-        let data = context
-            .socket(SocketType::Peer, options.clone())
-            .identity_routing()
-            .map_err(|reason| error(reason.to_string()))?;
-        let sockets = Self {
-            data,
-            peer,
+    ) -> Result<(ClientSockets, MonitorStream), StartupError> {
+        let limits = self.base.limits;
+        let publications = limits.publications(&self.base.options());
+        let sockets = ClientSockets {
+            peer: self.base.peer(context)?,
+            data: self.base.peer(context)?,
             reader: context.socket(
                 SocketType::Pub,
-                (publications.clone())
-                    .monitor_capacity(serving::monitor_capacity(limits.peers))
-                    .subscription_admission(bindings.admission.readers.admission()),
+                publications
+                    .monitor_capacity(super::serving::monitor_capacity(limits.peers))
+                    .subscription_admission(self.grants.admission()),
             ),
-            follower: bindings.follower.as_ref().map(|_| {
-                let followers = bindings.admission.followers.clone();
-                // A follower subscribes to every group it may host.
-                let admission = move |request: &omq_tokio::SubscriptionRequest<'_>| {
-                    (request.peer.identity.as_deref())
-                        .and_then(ozzy_runtime::transport::decode_peer_identity)
-                        .is_some_and(|node| followers.contains(&node))
-                };
-                context.socket(
-                    SocketType::Pub,
-                    publications.subscription_admission(admission),
-                )
-            }),
         };
-        let monitors = serving::Monitors::new(&sockets.reader, sockets.follower.as_ref());
-        let result = async {
-            sockets.peer.bind(bindings.peer).await?;
-            sockets.data.bind(bindings.data).await?;
-            sockets.reader.bind(bindings.reader).await?;
-            if let Some([peer, data, reader]) = bindings.beside {
-                sockets.peer.bind(peer).await?;
-                sockets.data.bind(data).await?;
-                sockets.reader.bind(reader).await?;
-            }
-            if let (Some(socket), Some(endpoint)) = (&sockets.follower, bindings.follower) {
-                socket.bind(endpoint).await?;
-            }
-            Ok::<(), omq_tokio::Error>(())
+        let monitor = sockets.reader.monitor();
+        let bind = async |[peer, data, reader]: [Endpoint; 3]| {
+            sockets.peer.bind(peer).await?;
+            sockets.data.bind(data).await?;
+            sockets.reader.bind(reader).await.map(drop)
+        };
+        let mut bound = bind(self.main).await;
+        if let (Ok(()), Some(beside)) = (&bound, self.beside) {
+            bound = bind(beside).await;
         }
-        .await;
-        if let Err(failure) = result {
+        if let Err(failure) = bound {
             let _ = sockets.close().await;
             return Err(error(failure.to_string()));
         }
-        Ok((sockets, monitors))
+        Ok((sockets, monitor))
     }
+}
 
+impl ClientSockets {
     pub(super) async fn close(self) -> Result<(), StartupError> {
-        let peer = self.peer.into_inner().close().await;
-        let data = self.data.into_inner().close().await;
-        let reader = self.reader.close().await;
-        let follower = match self.follower {
-            Some(socket) => socket.close().await,
-            None => Ok(()),
-        };
-        peer.and(data)
-            .and(reader)
-            .and(follower)
-            .map_err(|failure| error(failure.to_string()))
+        close([self.peer.into_inner(), self.data.into_inner(), self.reader]).await
     }
+}
+
+/// The bound sockets that serve the other brokers.
+pub(super) struct BrokerSockets {
+    pub(super) peer: IdentitySocket,
+    pub(super) follower: Socket,
+}
+
+impl BrokerBindings {
+    /// Bind both, with a monitor of the follower socket that sees every
+    /// connection.
+    pub(super) async fn bind(
+        self,
+        context: &Context,
+    ) -> Result<(BrokerSockets, MonitorStream), StartupError> {
+        let publications = self.base.limits.publications(&self.base.options());
+        let followers = self.followers;
+        // A follower subscribes to every group it may host.
+        let admission = move |request: &omq_tokio::SubscriptionRequest<'_>| {
+            (request.peer.identity.as_deref())
+                .and_then(ozzy_runtime::transport::decode_peer_identity)
+                .is_some_and(|node| followers.contains(&node))
+        };
+        let publications = publications.subscription_admission(admission);
+        let sockets = BrokerSockets {
+            peer: self.base.peer(context)?,
+            follower: context.socket(SocketType::Pub, publications),
+        };
+        let monitor = sockets.follower.monitor();
+        let bound = async {
+            sockets.peer.bind(self.peer).await?;
+            sockets.follower.bind(self.follower).await
+        };
+        if let Err(failure) = bound.await {
+            let _ = sockets.close().await;
+            return Err(error(failure.to_string()));
+        }
+        Ok((sockets, monitor))
+    }
+}
+
+impl BrokerSockets {
+    pub(super) async fn close(self) -> Result<(), StartupError> {
+        close([self.peer.into_inner(), self.follower]).await
+    }
+}
+
+/// Close all of `sockets`, and tell of the first failure.
+async fn close<const N: usize>(sockets: [Socket; N]) -> Result<(), StartupError> {
+    let mut result = Ok(());
+    for socket in sockets {
+        let closed = socket.close().await;
+        result = result.and(closed);
+    }
+    result.map_err(|failure| error(failure.to_string()))
 }

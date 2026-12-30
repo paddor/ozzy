@@ -175,6 +175,9 @@ impl Settings {
                 return Err(error("duplicate native benchmark broker name"));
             }
             let mut endpoints = json!({"peer": broker.endpoints.peer, "data_peer": broker.endpoints.data_peer, "reader_pub": broker.endpoints.reader_pub});
+            if let Some(brokers) = &broker.endpoints.broker_peer {
+                endpoints["broker_peer"] = json!(brokers);
+            }
             if let Some(follower) = &broker.endpoints.follower_pub {
                 endpoints["follower_pub"] = json!(follower);
             }
@@ -279,6 +282,7 @@ fn preflight_brokers(count: usize) -> Vec<Broker> {
                 peer: format!("tcp://127.0.0.1:{}", 20000 + index * 3),
                 reader_pub: format!("tcp://127.0.0.1:{}", 20001 + index * 3),
                 data_peer: format!("tcp://127.0.0.1:{}", 20002 + index * 3),
+                broker_peer: None,
                 follower_pub: None,
                 admin: None,
                 local: None,

@@ -3,9 +3,9 @@ use super::parts::{
     log_channel, log_lane, prepare_serving, profile, recovering_actor, serving_actor,
 };
 use super::{
-    Arc, BTreeMap, Bootstrap, COORDINATOR_PLANS, Config, DataReceiver, GroupCoordinator,
-    GroupCoordinatorConfig, GroupId, Handles, JournalConfig, JournalPlan, Lanes, NativeArenas,
-    NativeIntake, NativeIntakeConfig, Outbound, PartitionActors, Policy, ShardContext, ShardMemory,
+    Arc, BTreeMap, Bootstrap, COORDINATOR_PLANS, Config, GroupCoordinator, GroupCoordinatorConfig,
+    GroupId, Handles, JournalConfig, JournalPlan, Lanes, NativeArenas, NativeIntake,
+    NativeIntakeConfig, Outbounds, PartitionActors, Policy, ShardContext, ShardMemory,
     StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS, failure, frontend, reserve,
 };
 use ozzy_runtime::replica_actor::PartitionActor;
@@ -18,7 +18,7 @@ pub(super) async fn build(
     shard: &ShardContext,
     journals: &JournalPlan,
     config: Arc<Config>,
-    incoming: [DataReceiver; 4],
+    lanes: Lanes,
 ) -> Result<(State, Handles), StartupError> {
     let topologies = topologies(&config)?;
     let (root, segment_bytes) = journals.device(&shard.plan.device)?;
@@ -50,10 +50,7 @@ pub(super) async fn build(
     let state = State {
         actors,
         partitions: Partitions::new(partitions),
-        lanes: Lanes {
-            incoming,
-            pending: std::array::from_fn(|_| None),
-        },
+        lanes,
         memory: ShardMemory {
             data: shard.memory.data.clone(),
             replica: shard.memory.replica.clone(),
@@ -62,7 +59,7 @@ pub(super) async fn build(
         synced: Synced::default(),
         routes,
         leads: None,
-        outbound: outbound(&config),
+        outbound: Outbounds::new(&config),
         admin: admin_lane(&config, shard.plan.id)?,
         grants: config.reader_grants.shard(shard.plan.id),
         shard: shard.plan.id,
@@ -301,14 +298,6 @@ fn scheduled(
         Some(beats) => actors.with_beats(beats.clone(), shard.plan.id),
         None => actors,
     })
-}
-
-fn outbound(config: &Config) -> Outbound {
-    Outbound::new(
-        config.peers,
-        config.transport.message_bytes,
-        config.envelope,
-    )
 }
 
 fn routing(

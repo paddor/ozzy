@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use omq_tokio::Message;
-use ozzy_proto::{NodeId, data::DataLimits, handshake, nack};
+use ozzy_proto::{NodeId, handshake, nack};
 
 use super::directory::{Directory, REPLY_RESERVE};
 use super::{
@@ -65,36 +65,17 @@ impl Service {
         access: &[Access],
         ids: LinkIds,
     ) -> Result<Self, ServiceError> {
-        Self::new_with_broker_limits(dispatcher, parameters, parameters.receive, access, ids)
-    }
-
-    /// Advertise canonical transfer bounds to independently configured brokers.
-    /// Clients retain the default native record profile. Record bounds carry
-    /// neither broker authorization nor partition authority.
-    pub fn new_with_broker_limits(
-        dispatcher: Dispatcher,
-        parameters: handshake::Parameters,
-        broker_receive: DataLimits,
-        access: &[Access],
-        ids: LinkIds,
-    ) -> Result<Self, ServiceError> {
         if !dispatcher.peers.is_empty() || access.len() > dispatcher.limits.peers {
             return Err(ServiceError::Access);
         }
         let admission = Admission::new(dispatcher.local, access)?;
-        let profiles = access
-            .iter()
-            .filter(|access| access.kind == Kind::Broker && broker_receive != parameters.receive)
-            .map(|access| (access.peer, broker_receive))
-            .collect::<Vec<_>>();
         let sessions = LinkSessions::with_ids(
             dispatcher.local,
             parameters,
             0,
             dispatcher.limits.peers,
             ids,
-        )?
-        .with_receive_profiles(&profiles)?;
+        )?;
         Ok(Self {
             dispatcher,
             sessions,
@@ -127,7 +108,8 @@ impl Service {
         &self.admission
     }
 
-    /// Allow additional client identities. They get only client access; broker
+    /// Allow additional client identities, except those of `others`: the
+    /// brokers that another service serves. They get only client access; broker
     /// access still comes from the configured authorization table. Without a
     /// `policy` the transport is trusted, any node ID may connect, and every
     /// client may do everything. With one, a node ID names the holder of a key,
@@ -141,12 +123,14 @@ impl Service {
         mut self,
         maximum: usize,
         policy: Option<&SharedPolicy>,
+        others: impl IntoIterator<Item = NodeId>,
     ) -> Result<Self, ServiceError> {
         if !self.dispatcher.peers.is_empty() || !self.handshakes.is_idle() {
             return Err(ServiceError::Access);
         }
         let limit = self.dispatcher.limits.peers;
         self.admission.introduce_clients(maximum, limit, policy)?;
+        self.admission.reserve(others);
         Ok(self)
     }
 

@@ -96,7 +96,7 @@ pub(super) fn service(
             LinkIds::deterministic(NonZeroU64::new(99).unwrap()),
         )
         .unwrap()
-        .with_clients(2, None)
+        .with_clients(2, None, [])
         .unwrap(),
         TestInput([data_rx, control_rx]),
     )

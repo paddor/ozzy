@@ -2,7 +2,7 @@
 
 use super::super::{Config, command, command_with_timeout, launch, measurement::BrokerMeter};
 use crate::bench::{Result, error};
-use ozzy_bench::native::{BrokerWorker, PreparedBroker};
+use ozzy_bench::native::{self, BrokerWorker, PreparedBroker};
 use ozzy_io::simulation::Image;
 use ozzy_sim::broker::Memory;
 use serde_json::{Value, json};
@@ -192,7 +192,7 @@ async fn observe_drained_threads() -> Result<Value> {
             .any(|thread| {
                 thread["name"].as_str().is_some_and(|name| {
                     name.starts_with("ozzy/shard/")
-                        || name == "ozzy/dispatch"
+                        || native::is_dispatcher(name)
                         || name.starts_with("ozzy/disk/")
                 })
             });
@@ -276,7 +276,7 @@ async fn prepare(
         "broker": format!("broker-{index}"), "directory": resources.directory(),
         "root": resources.root(), "endpoints": {
             "peer": resources.endpoints().peer, "data_peer": resources.endpoints().data_peer, "reader_pub": resources.endpoints().reader_pub,
-            "follower_pub": resources.endpoints().follower_pub,
+            "broker_peer": resources.endpoints().broker_peer, "follower_pub": resources.endpoints().follower_pub,
         },
         "storage": ozzy_bench::placement::storage(&config.args.storage_dir)?,
         "execution": execution(config)?,
@@ -389,7 +389,7 @@ fn topology(
             "omq_io_threads": broker.io_threads(),
             "observed_threads": {
                 "application": count(|name| name.starts_with("ozzy/shard/")),
-                "dispatcher": count(|name| name == "ozzy/dispatch"),
+                "dispatcher": count(native::is_dispatcher),
                 // Published OMQ 0.25 shortens the prefix for multiple IO threads.
                 "omq_io": count(|name| name.starts_with("ozzy/omq/IO/")
                     || name.starts_with("ozzy/om/IO/")),

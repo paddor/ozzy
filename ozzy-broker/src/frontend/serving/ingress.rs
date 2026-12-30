@@ -1,17 +1,15 @@
 //! One PEER receive owner: lifecycle fences, admission, and bounded retry turns.
 
 mod connections;
-mod links;
 
-use super::{FollowerRoutes, Serving, StartupError, error, failure, fatal};
+use super::{FollowerRoutes, StartupError, error, failure, fatal};
 use crate::frontend::Arrivals;
 use connections::Connections;
 use futures::{StreamExt, stream::FuturesUnordered};
-use links::BrokerLinks;
 use omq_tokio::{IdentitySocket, Message, ReceiveLane, ReceiveReceipt};
 use ozzy_proto::{NodeId, Opcode};
 use ozzy_runtime::frontend::{
-    BufferError, DataPressure, Kind, ReceiveError, Rejection, Room, Service,
+    BufferError, DataPressure, ReceiveBuffers, ReceiveError, Rejection, Room, Service,
 };
 use ozzy_runtime::transport::Frames;
 use std::{
@@ -26,43 +24,74 @@ type LaneWake = Pin<Box<dyn Future<Output = Lane>>>;
 pub(super) const TURN_MESSAGES: usize = 16;
 pub(super) const TURN_BYTES: usize = 2 * 1024 * 1024;
 
+/// Who connects to a PEER socket, and what may come over it.
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    /// Clients, with everything but APPENDs.
+    Control,
+    /// Clients, with APPENDs.
+    Bulk,
+    /// The other brokers: each with one connection for control, whose session
+    /// its repair connections share.
+    Brokers {
+        routes: &'a FollowerRoutes,
+        /// Broker peers whose traffic this simulated broker drops.
+        #[cfg(feature = "simulation")]
+        cut: &'a crate::serving::CutPeers,
+    },
+}
+
+impl Source<'_> {
+    /// Whether `peer` names a repair connection.
+    fn repairs(self, peer: NodeId) -> bool {
+        match self {
+            Self::Brokers { routes, .. } => routes.incoming.contains_key(&peer),
+            Self::Control | Self::Bulk => false,
+        }
+    }
+}
+
 pub(super) struct Ingress<'a> {
     pub(super) socket: &'a IdentitySocket,
+    source: Source<'a>,
     shutdown: &'a crate::signal::CloseSignal,
-    serving: Serving<'a>,
+    /// Receive backing and bounds of all inbound messages.
+    pub(super) buffers: &'a ReceiveBuffers,
     /// Connection generation the tracked set reflects; `None` before the
     /// first snapshot.
-    pub(super) seen: Option<u64>,
+    seen: Option<u64>,
     connections: Connections,
-    links: BrokerLinks,
     /// Where to record this socket's connections.
     pub(super) arrivals: Option<&'a Arrivals>,
     pub(super) paused: PausedSources,
-    bulk: bool,
 }
 
 impl<'a> Ingress<'a> {
     pub(super) fn new(
         socket: &'a IdentitySocket,
-        bulk: bool,
+        source: Source<'a>,
         shutdown: &'a crate::signal::CloseSignal,
-        serving: Serving<'a>,
+        buffers: &'a ReceiveBuffers,
     ) -> Self {
         Self {
             socket,
+            source,
             shutdown,
-            serving,
+            buffers,
             seen: None,
-            connections: Connections::new(!bulk),
-            links: BrokerLinks::default(),
+            connections: Connections::default(),
             arrivals: None,
             paused: PausedSources::default(),
-            bulk,
         }
     }
 
-    fn follower_routes(&self) -> &'a FollowerRoutes {
-        &self.serving.followers.routes
+    /// Completes once [`Self::prepare`] has connections to track or retire.
+    pub(super) fn changed(&self) -> impl Future<Output = Result<(), StartupError>> + use<'a> {
+        let (socket, seen) = (self.socket, self.seen.unwrap_or_default());
+        async move {
+            let changed = socket.connections_changed(seen).await;
+            changed.map(drop).map_err(failure)
+        }
     }
 
     /// Bring the tracked connections up to the socket's ready set when it
@@ -82,17 +111,16 @@ impl<'a> Ingress<'a> {
             arrivals.update(&connections);
         }
         let live = ozzy_runtime::transport::live_peers(connections);
-        let routes = self.follower_routes();
         let gone: Vec<_> = (self.connections.map.iter())
             .filter(|&(peer, connection)| live.get(peer) != Some(connection))
             .map(|(&peer, &connection)| (peer, connection))
             .collect();
         for link in gone {
-            self.connections.apply(link, false, service, routes)?;
+            self.connections.apply(link, false, service, self.source)?;
         }
         for link in live {
             if self.connections.map.get(&link.0) != Some(&link.1) {
-                self.connections.apply(link, true, service, routes)?;
+                self.connections.apply(link, true, service, self.source)?;
             }
         }
         Ok(())
@@ -115,8 +143,7 @@ impl<'a> Ingress<'a> {
     }
 
     /// Take in a received message, and what waits behind it up to one turn.
-    /// Then the other brokers get turns of their own. Changed connections or
-    /// rights end a turn: they come before input.
+    /// Changed connections or rights end a turn: they come before input.
     pub(super) async fn receive(
         &mut self,
         service: &mut Service,
@@ -137,45 +164,13 @@ impl<'a> Ingress<'a> {
                 };
             }
         }
-        self.receive_links(service).await
+        Ok(())
     }
 
     /// Whether the tracked connections and their rights are the latest.
     fn current(&self, service: &Service) -> bool {
         self.seen == Some(self.socket.connections_generation())
             && !service.admission().policy_changed()
-    }
-
-    /// Give each other broker's connection a turn. OMQ takes one message of
-    /// every connection in turn, so the votes and repairs that all partitions
-    /// of a broker send over one connection would wait behind every client.
-    async fn receive_links(&mut self, service: &mut Service) -> Result<(), StartupError> {
-        let mut bytes = 0usize;
-        let mut next = self.links.first();
-        while let Some(link) = next {
-            for _ in 0..TURN_MESSAGES {
-                if bytes >= TURN_BYTES || !self.current(service) {
-                    return Ok(());
-                }
-                // A paused or closed connection is no longer here.
-                let Some(lane) = self.links.get(link) else {
-                    break;
-                };
-                let (receipt, body) = match self.socket.try_recv_with_receipt(Some(lane)) {
-                    Ok(received) => received,
-                    Err(omq_tokio::Error::WouldBlock) => break,
-                    Err(omq_tokio::Error::Closed) => {
-                        self.links.remove(link);
-                        break;
-                    }
-                    Err(error) => return Err(failure(error)),
-                };
-                bytes = bytes.saturating_add(body.max_message_size_len());
-                self.take_in(service, receipt, body).await?;
-            }
-            next = self.links.after(link);
-        }
-        Ok(())
     }
 
     async fn take_in(
@@ -224,17 +219,12 @@ impl<'a> Ingress<'a> {
             return Ok(None);
         };
         if !self.connections.tracks(peer, connection) {
-            if !self.bulk {
+            if matches!(self.source, Source::Control) {
                 service.admission().observe_refused(peer);
             }
             return Ok(None);
         }
-        let link = self.follower_routes().incoming.contains_key(&peer)
-            || (service.admission().access(peer)).is_some_and(|known| known.kind == Kind::Broker);
-        if link && let Some(lane) = receipt.lane() {
-            self.links.insert(peer, lane);
-        }
-        let (message, retained) = match self.serving.buffers.prepare_borrowed(&message) {
+        let (message, retained) = match self.buffers.prepare_borrowed(&message) {
             Ok(input) => input,
             Err(BufferError::Frames) => return Ok(None),
             Err(error) => return Err(failure(error)),
@@ -242,9 +232,6 @@ impl<'a> Ingress<'a> {
         let Some(message) = self.route(service, message)? else {
             return Ok(None);
         };
-        if !self.heard(&message) {
-            return Ok(None);
-        }
         match service.receive(message, retained) {
             Err(ReceiveError::Dispatch(Rejection::Data(DataPressure::Full {
                 shard,
@@ -284,9 +271,6 @@ impl<'a> Ingress<'a> {
             .lane()
             .cloned()
             .ok_or_else(|| error("PEER receive lacks a source"))?;
-        if let Some((peer, _)) = self::source(&receipt) {
-            self.links.remove(peer);
-        }
         ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::DispatcherInputPaused);
         match self.socket.unshift(receipt, body) {
             Ok(()) => Ok(Some(Pressure {
@@ -299,72 +283,75 @@ impl<'a> Ingress<'a> {
         }
     }
 
-    /// Whether a routed message still arrives. A simulated network partition
-    /// drops traffic from the peers it cut; routing put the logical sender
-    /// first, also for repair connections.
+    /// Whether the traffic of broker `peer` still arrives. A simulated network
+    /// partition drops that of the peers it cut.
     #[cfg(feature = "simulation")]
-    fn heard(&self, message: &Message) -> bool {
-        message
-            .part_slice(0)
-            .and_then(|peer| <[u8; 16]>::try_from(peer).ok())
-            .is_none_or(|peer| self.serving.cut.hears(NodeId::from_bytes(peer)))
+    pub(super) fn hears(&self, peer: NodeId) -> bool {
+        match self.source {
+            Source::Brokers { cut, .. } => cut.hears(peer),
+            Source::Control | Source::Bulk => true,
+        }
     }
 
     #[cfg(not(feature = "simulation"))]
     #[expect(clippy::unused_self, reason = "the simulated build checks partitions")]
-    const fn heard(&self, _message: &Message) -> bool {
+    pub(super) const fn hears(&self, _peer: NodeId) -> bool {
         true
     }
 
-    fn route(
+    /// The message with its logical sender first, if it may come over the
+    /// connection it came over.
+    fn route(&self, service: &Service, message: Message) -> Result<Option<Message>, StartupError> {
+        let bulk = match self.source {
+            Source::Control => false,
+            Source::Bulk => true,
+            Source::Brokers { routes, .. } => return self.route_broker(service, routes, message),
+        };
+        let Some((_, frames)) = message.routed_packet() else {
+            return Ok(None);
+        };
+        let packet = ozzy_proto::decode_packet(&frames, service.envelope_limits());
+        let allowed = packet.is_ok_and(|packet| (packet.envelope.opcode == Opcode::Append) == bulk);
+        Ok(allowed.then_some(message))
+    }
+
+    /// Repair comes over a repair connection of its sender, for a partition
+    /// here, and everything else over the connection that has the session.
+    fn route_broker(
         &self,
         service: &Service,
+        routes: &FollowerRoutes,
         mut message: Message,
     ) -> Result<Option<Message>, StartupError> {
-        let followers = self.follower_routes();
+        let physical = message.part_slice(0).and_then(|part| part.try_into().ok());
+        let physical = physical.map(NodeId::from_bytes);
+        let physical = physical.ok_or_else(|| error("invalid physical identity"))?;
         let Some((_, frames)) = message.routed_packet() else {
-            // Compact broker progress belongs to control; Service validates it.
-            return Ok((!self.bulk).then_some(message));
+            return Ok(None);
         };
-        let Ok(packet) = ozzy_proto::decode_packet(&frames, service.envelope_limits()) else {
+        let limits = service.envelope_limits();
+        let Ok(packet) = ozzy_proto::decode_packet(&frames, limits) else {
             return Ok(None);
         };
         let repair = matches!(
             packet.envelope.opcode,
             Opcode::PrepareFlow | Opcode::Ops | Opcode::SnapshotChunk
         );
-        if self.bulk != (repair || packet.envelope.opcode == Opcode::Append) {
+        let sender = routes.incoming.get(&physical).map(|&(broker, _)| broker);
+        if repair != sender.is_some() || !self.hears(sender.unwrap_or(physical)) {
             return Ok(None);
         }
-        let physical = NodeId::from_bytes(
-            message
-                .part_slice(0)
-                .and_then(|part| part.try_into().ok())
-                .ok_or_else(|| error("invalid physical identity"))?,
-        );
-        if let Some(&(broker, _)) = followers.incoming.get(&physical) {
-            if !repair || packet.envelope.sender != broker {
-                return Ok(None);
-            }
-            let Ok(scope) = ozzy_replication::wire::route(packet, service.envelope_limits()) else {
-                return Ok(None);
-            };
-            if followers.local_shard(scope.group_id).is_none() {
-                return Ok(None);
-            }
-            message.pop_front_payload();
-            message =
-                Message::with_prefix(bytes::Bytes::copy_from_slice(broker.as_bytes()), message);
-        } else if repair
-            && !followers.incoming.is_empty()
-            && service
-                .admission()
-                .access(physical)
-                .is_some_and(|access| access.kind == Kind::Broker)
-        {
+        let Some(broker) = sender else {
+            return Ok(Some(message));
+        };
+        let local = ozzy_replication::wire::route(packet, limits)
+            .is_ok_and(|scope| routes.local_shard(scope.group_id).is_some());
+        if packet.envelope.sender != broker || !local {
             return Ok(None);
         }
-        Ok(Some(message))
+        message.pop_front_payload();
+        let broker = bytes::Bytes::copy_from_slice(broker.as_bytes());
+        Ok(Some(Message::with_prefix(broker, message)))
     }
 
     pub(super) fn retry(&mut self, lane: Lane, service: &mut Service) -> Result<(), StartupError> {

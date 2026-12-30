@@ -255,11 +255,14 @@ fn broker_text(
     broker: &str,
     root: &str,
     three: bool,
-    [peer, data_peer, reader, follower, kafka]: [u16; 5],
+    [peer, data_peer, reader, broker_peer, follower, kafka]: [u16; 6],
 ) -> String {
-    let (follower, own) = if three {
-        let endpoint = format!("follower_pub = \"tcp://127.0.0.1:{follower}\"\n");
-        (endpoint, format!("/{broker}"))
+    let (between, own) = if three {
+        let endpoints = format!(
+            "broker_peer = \"tcp://127.0.0.1:{broker_peer}\"\n\
+             follower_pub = \"tcp://127.0.0.1:{follower}\"\n"
+        );
+        (endpoints, format!("/{broker}"))
     } else {
         Default::default()
     };
@@ -269,7 +272,7 @@ fn broker_text(
 peer = "tcp://127.0.0.1:{peer}"
 data_peer = "tcp://127.0.0.1:{data_peer}"
 reader_pub = "tcp://127.0.0.1:{reader}"
-{follower}admin = "ipc://@ozzy-quickstart-{peer}-admin"
+{between}admin = "ipc://@ozzy-quickstart-{peer}-admin"
 kafka = "tcp://127.0.0.1:{kafka}"
 
 [brokers.{broker}.devices.{DEVICE}]
@@ -283,7 +286,7 @@ write_threads = 1
 }
 
 /// The loopback ports of up to three brokers.
-type Ports = [[u16; 5]; 3];
+type Ports = [[u16; 6]; 3];
 
 /// Ports that are free now. The config keeps them for restarts.
 fn free_ports() -> Result<Ports, StartupError> {
@@ -316,9 +319,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     const PORTS: Ports = [
-        [7200, 7201, 7202, 7203, 7204],
-        [7210, 7211, 7212, 7213, 7214],
-        [7220, 7221, 7222, 7223, 7224],
+        [7200, 7201, 7202, 7203, 7204, 7205],
+        [7210, 7211, 7212, 7213, 7214, 7215],
+        [7220, 7221, 7222, 7223, 7224, 7225],
     ];
 
     #[test]
@@ -334,7 +337,7 @@ mod tests {
         // What a Kafka gateway needs to serve groups.
         let broker = &deployment.deployment().brokers["local"];
         let kafka = broker.endpoints.kafka.as_deref();
-        assert_eq!(kafka, Some("tcp://127.0.0.1:7204"));
+        assert_eq!(kafka, Some("tcp://127.0.0.1:7205"));
         assert!(deployment.deployment().topics.contains_key(GROUPS));
         assert_eq!(
             deployment.deployment().topics[DELAYED]
@@ -370,6 +373,6 @@ mod tests {
     fn free_ports_differ() {
         let ports = free_ports().unwrap();
         let distinct: BTreeSet<_> = ports.as_flattened().iter().collect();
-        assert_eq!(distinct.len(), 15);
+        assert_eq!(distinct.len(), 18);
     }
 }

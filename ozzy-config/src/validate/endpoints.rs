@@ -47,6 +47,7 @@ impl Used {
             Some(&broker.endpoints.peer),
             Some(&broker.endpoints.data_peer),
             Some(&broker.endpoints.reader_pub),
+            broker.endpoints.broker_peer.as_ref(),
             broker.endpoints.follower_pub.as_ref(),
             broker.endpoints.admin.as_ref(),
         ]

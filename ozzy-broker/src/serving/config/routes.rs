@@ -6,7 +6,7 @@ use omq_tokio::Endpoint;
 use ozzy_proto::{NodeId, access::PublicKey};
 use std::collections::BTreeMap;
 
-/// Control endpoint of every other configured broker.
+/// Where every other configured broker takes the traffic of its peers.
 pub(super) fn peer_endpoints(
     checked: &CheckedConfig,
     local: NodeId,
@@ -18,15 +18,10 @@ pub(super) fn peer_endpoints(
         .iter()
         .filter(|(_, id)| NodeId::from_bytes(*id.as_bytes()) != local)
         .map(|(name, id)| {
-            Ok((
-                NodeId::from_bytes(*id.as_bytes()),
-                deployment
-                    .broker(name)?
-                    .endpoints
-                    .peer
-                    .parse()
-                    .map_err(failure)?,
-            ))
+            let endpoint = deployment.broker(name)?.endpoints.broker_peer.as_ref();
+            let endpoint = endpoint.ok_or_else(|| failure(BROKER_ENDPOINTS))?;
+            let node = NodeId::from_bytes(*id.as_bytes());
+            Ok((node, endpoint.parse().map_err(failure)?))
         })
         .collect()
 }
@@ -45,17 +40,6 @@ pub(super) fn follower_routes(
     followers.local = local_placements(checked)?;
     for (name, id) in &checked.identity.brokers {
         let broker = NodeId::from_bytes(*id.as_bytes());
-        if broker != local {
-            followers.repairs.insert(
-                broker,
-                deployment
-                    .broker(name)?
-                    .endpoints
-                    .data_peer
-                    .parse()
-                    .map_err(failure)?,
-            );
-        }
         if broker == local {
             continue;
         }
@@ -129,19 +113,17 @@ fn local_placements(
     Ok(local)
 }
 
-/// Replicated brokers each need an explicit follower PUB endpoint.
-pub(super) fn require_follower_pub_endpoints(checked: &CheckedConfig) -> Result<(), StartupError> {
-    if checked.identity.brokers.len() == 3
-        && checked
-            .deployment
-            .deployment()
-            .brokers
-            .values()
-            .any(|broker| broker.endpoints.follower_pub.is_none())
-    {
-        return Err(failure(
-            "replicated brokers require explicit follower PUB endpoints",
-        ));
+const BROKER_ENDPOINTS: &str =
+    "replicated brokers each need a broker_peer and a follower_pub endpoint";
+
+/// Replicated brokers each need the endpoints that the others connect to.
+pub(super) fn require_broker_endpoints(checked: &CheckedConfig) -> Result<(), StartupError> {
+    let brokers = &checked.deployment.deployment().brokers;
+    let complete = brokers.values().all(|broker| {
+        broker.endpoints.broker_peer.is_some() && broker.endpoints.follower_pub.is_some()
+    });
+    if checked.identity.brokers.len() == 3 && !complete {
+        return Err(failure(BROKER_ENDPOINTS));
     }
     Ok(())
 }

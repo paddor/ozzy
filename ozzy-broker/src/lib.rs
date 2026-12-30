@@ -52,8 +52,8 @@ pub use devices::{DevicePools, ShardIo};
 pub use expand::{expand, expand_topics};
 pub use format::format_partition_journals;
 use frontend::{
-    FollowerRoutes, Frontend, FrontendContext, FrontendPlan, PublicationAdmission, RemoteBrokers,
-    TransportLimits,
+    BrokerFrontend, ClientFrontend, FollowerRoutes, Frontend, FrontendPlan, PublicationAdmission,
+    RemoteBrokers, TransportLimits,
 };
 pub use host::host_resources;
 use journals::StorageCheckPace;

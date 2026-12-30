@@ -19,7 +19,7 @@ fn endpoints(options: &Options, index: usize, replicated: bool) -> Endpoints {
     let name = |slot: u16, kind: &str| match options.transport {
         Transport::Inproc => format!("inproc://log-bench-{index}-{kind}"),
         Transport::Tcp => {
-            let port = options.port + index as u16 * 4 + slot;
+            let port = options.port + index as u16 * 5 + slot;
             format!("tcp://127.0.0.1:{port}")
         }
     };
@@ -27,7 +27,8 @@ fn endpoints(options: &Options, index: usize, replicated: bool) -> Endpoints {
         peer: name(0, "peer"),
         data_peer: name(1, "data"),
         reader_pub: name(2, "readers"),
-        follower_pub: replicated.then(|| name(3, "followers")),
+        broker_peer: replicated.then(|| name(3, "brokers")),
+        follower_pub: replicated.then(|| name(4, "followers")),
         admin: None,
         local: None,
         kafka: None,

@@ -8,6 +8,7 @@ partitions = 6
 peer = "tcp://127.0.0.1:7200"
 data_peer = "tcp://127.0.0.1:7203"
 reader_pub = "tcp://127.0.0.1:7201"
+broker_peer = "tcp://127.0.0.1:7204"
 follower_pub = "tcp://127.0.0.1:7202"
 admin = "ipc://@ozzy-three-broker-0-admin"
 
@@ -30,6 +31,7 @@ device = "ssd"
 peer = "tcp://127.0.0.1:7210"
 data_peer = "tcp://127.0.0.1:7213"
 reader_pub = "tcp://127.0.0.1:7211"
+broker_peer = "tcp://127.0.0.1:7214"
 follower_pub = "tcp://127.0.0.1:7212"
 admin = "ipc://@ozzy-three-broker-1-admin"
 
@@ -52,6 +54,7 @@ device = "ssd"
 peer = "tcp://127.0.0.1:7220"
 data_peer = "tcp://127.0.0.1:7223"
 reader_pub = "tcp://127.0.0.1:7221"
+broker_peer = "tcp://127.0.0.1:7224"
 follower_pub = "tcp://127.0.0.1:7222"
 admin = "ipc://@ozzy-three-broker-2-admin"
 

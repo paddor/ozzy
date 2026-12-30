@@ -1,13 +1,15 @@
-//! One owned dispatcher runtime and one shared set of broker sockets.
+//! The broker's dispatchers. One thread owns the sockets that serve clients.
+//! In a replicated deployment a second one owns those between the brokers, so
+//! that neither traffic waits for the other.
 
 use std::{future::Future, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 #[cfg(test)]
 use bytes::Bytes;
 use futures::FutureExt;
+use omq_tokio::Context;
 #[cfg(test)]
 use omq_tokio::SocketType;
-use omq_tokio::{Context, Endpoint, IdentitySocket, Socket};
 use ozzy_config::{BrokerPlan, Endpoints};
 use ozzy_proto::NodeId;
 use ozzy_runtime::security::BrokerSecurity;
@@ -23,8 +25,8 @@ mod sockets;
 pub(crate) use arrivals::Arrivals;
 pub(crate) use followers::FollowerRoutes;
 pub(crate) use followers::REPAIR_LANES;
-pub(crate) use serving::RemoteBrokers;
-use sockets::{Bindings, Sockets};
+pub(crate) use serving::{BrokerFrontend, ClientFrontend, RemoteBrokers};
+use sockets::{Base, BrokerBindings, ClientBindings};
 
 /// Directional OMQ queue/frame bounds. These transport limits do not replace
 /// owner-local accounting for retained backing allocations.
@@ -92,77 +94,37 @@ pub(crate) fn configure_network(context: &Context, plan: &BrokerPlan) -> Result<
     Ok(())
 }
 
-/// Owned dispatcher thread. OMQ owns its separate transport workers. Drop only
-/// requests shutdown; thread and socket destruction happen on the worker.
+/// The dispatcher threads. OMQ owns its separate transport workers. Drop only
+/// requests shutdown; thread and socket destruction happen on the workers.
 #[derive(Debug)]
 pub(crate) struct Frontend {
     state: Arc<State>,
     io_threads: usize,
 }
 
-impl Options {
-    /// An alarm on the clock sampling's timer.
-    fn alarm(&self) -> Option<crate::serving::Alarm> {
-        self.clock.as_ref().map(crate::serving::Timer::alarm)
-    }
-}
-
-/// Constructed on the dispatcher after affinity and all binds succeed. The
-/// factory owns bounded session/routing work here, never partition actors.
+/// What each dispatcher has, whomever its sockets serve.
 #[derive(Debug)]
-pub(crate) struct FrontendContext {
+pub(crate) struct DispatcherContext {
     /// Persistent local broker routing identity.
     pub local: NodeId,
-    /// Shared addressed control socket for SDKs and broker peers.
-    pub peer: IdentitySocket,
-    /// Shared addressed bulk socket for APPENDs and replay.
-    pub data: IdentitySocket,
-    /// PUB socket for confirmed live consumer records.
-    pub reader_pub: Socket,
-    /// Optional PUB socket for live canonical follower replication.
-    pub follower_pub: Option<Socket>,
     /// Shared shutdown request and observation handle.
     pub shutdown: CloseSignal,
-    context: Context,
-    /// Publication socket monitors, taken before bind.
-    monitors: serving::Monitors,
-    /// What the reader PUB admits; held topics are checked against it.
-    grants: ozzy_runtime::frontend::ReaderGrants,
-    /// Every endpoint the control socket binds.
-    endpoints: Vec<Endpoint>,
+    omq: Context,
     limits: TransportLimits,
     security: Option<BrokerSecurity>,
     ready: Option<ozzy_io::Ready<()>>,
-    options: Options,
 }
 
-/// What a broker adds to its dispatcher before it serves.
-#[derive(Debug, Default)]
-struct Options {
-    /// Origin of the service's clock sampling, when it samples.
-    clock: Option<crate::serving::Timer>,
-    /// Where to record the control socket's connections, for the admin owner.
-    arrivals: Option<Arrivals>,
-    /// Broker peers whose traffic this simulated broker drops.
-    #[cfg(feature = "simulation")]
-    cut: crate::serving::CutPeers,
-}
-
-impl FrontendContext {
-    /// Run the service's clock sampling on `timer` while serving.
-    pub(crate) fn sample_clock(&mut self, timer: Option<crate::serving::Timer>) {
-        self.options.clock = timer;
-    }
-
-    /// Record the control socket's connections in `arrivals` while serving.
-    pub(crate) fn record_arrivals(&mut self, arrivals: Arrivals) {
-        self.options.arrivals = Some(arrivals);
-    }
-
-    /// Drop broker traffic from the peers in `cut`.
-    #[cfg(feature = "simulation")]
-    pub(crate) fn cut_peers(&mut self, cut: crate::serving::CutPeers) {
-        self.options.cut = cut;
+impl DispatcherContext {
+    fn new(base: &Base, omq: &Context, ready: ozzy_io::Ready<()>, worker: &State) -> Self {
+        Self {
+            local: base.local,
+            shutdown: worker.stop.clone(),
+            omq: omq.clone(),
+            limits: base.limits,
+            security: base.security.clone(),
+            ready: Some(ready),
+        }
     }
 
     /// Publish readiness after route/session queues are installed. The factory
@@ -178,7 +140,7 @@ impl FrontendContext {
     }
 }
 
-/// What one frontend binds and how it bounds its transport.
+/// What the dispatchers bind and how they bound their transport.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrontendPlan<'a> {
     /// Dispatcher placement and OMQ worker count.
@@ -187,8 +149,10 @@ pub(crate) struct FrontendPlan<'a> {
     pub local: NodeId,
     /// Endpoints to bind, each exactly once.
     pub endpoints: &'a Endpoints,
-    /// Directional OMQ queue and frame bounds.
+    /// Directional OMQ queue and frame bounds of the clients' sockets.
     pub limits: TransportLimits,
+    /// Those of the sockets between the brokers.
+    pub broker_limits: TransportLimits,
     /// Who may subscribe to each publication socket.
     pub admission: &'a PublicationAdmission,
     /// How peers prove who they are, in a deployment with keys.
@@ -205,27 +169,161 @@ pub(crate) struct PublicationAdmission {
     pub followers: std::collections::BTreeSet<NodeId>,
 }
 
+/// A frontend whose dispatchers are yet to start: the one for clients, and
+/// the one for the other brokers, if there are any.
+pub(crate) struct Starting {
+    frontend: Frontend,
+    context: Context,
+    clients: (Option<u32>, Option<ClientBindings>),
+    brokers: (Option<u32>, Option<BrokerBindings>),
+    readiness: Vec<ozzy_io::Readiness<()>>,
+    /// Keeps the frontend from being finished before its last thread starts.
+    startup: Registration,
+}
+
+impl Starting {
+    /// Start the dispatcher that serves clients, and bind each of their
+    /// endpoints exactly once. `factory` builds its local routing state after
+    /// CPU placement and all binds. It owns bounded session and routing work,
+    /// never partition actors.
+    pub(crate) fn clients<F, Fut>(&mut self, factory: F) -> Result<(), StartupError>
+    where
+        F: FnOnce(ClientFrontend) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), StartupError>> + 'static,
+    {
+        let bindings = self.clients.1.take();
+        let bindings = bindings.ok_or_else(|| error("clients are served already"))?;
+        let serve = async move |omq, ready, worker: Arc<State>| {
+            let context = DispatcherContext::new(&bindings.base, &omq, ready, &worker);
+            let (endpoints, grants) = (bindings.control(), bindings.grants.clone());
+            let (sockets, monitor) = bindings.bind(&omq).await?;
+            let frontend = ClientFrontend::new(context, &sockets, monitor, grants, endpoints);
+            observed(&worker, async { factory(frontend).await }).await;
+            let closed = sockets.close().await;
+            worker.result().and(closed)
+        };
+        self.spawn("ozzy/dispatch", self.clients.0, serve)
+    }
+
+    /// Start the dispatcher that serves the other brokers, as [`Self::clients`]
+    /// does for clients.
+    pub(crate) fn brokers<F, Fut>(&mut self, factory: F) -> Result<(), StartupError>
+    where
+        F: FnOnce(BrokerFrontend) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), StartupError>> + 'static,
+    {
+        let bindings = self.brokers.1.take();
+        let bindings = bindings.ok_or_else(|| error("no endpoints for the other brokers"))?;
+        let serve = async move |omq, ready, worker: Arc<State>| {
+            let context = DispatcherContext::new(&bindings.base, &omq, ready, &worker);
+            let endpoint = bindings.peer.clone();
+            let (sockets, monitor) = bindings.bind(&omq).await?;
+            let frontend = BrokerFrontend::new(context, &sockets, monitor, endpoint);
+            observed(&worker, async { factory(frontend).await }).await;
+            let closed = sockets.close().await;
+            worker.result().and(closed)
+        };
+        self.spawn("ozzy/brokers", self.brokers.0, serve)
+    }
+
+    /// Spawn a dispatcher thread: pin it, run `serve` on a current-thread
+    /// runtime, and publish its exit cause before its OMQ context joins
+    /// workers.
+    fn spawn<F, Fut>(&mut self, name: &str, cpu: Option<u32>, serve: F) -> Result<(), StartupError>
+    where
+        F: FnOnce(Context, ozzy_io::Ready<()>, Arc<State>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), StartupError>> + 'static,
+    {
+        let context = self.context.clone();
+        let worker = self.frontend.state.clone();
+        let registration = Registration::new(worker.clone());
+        let (thread, readiness) = ozzy_io::spawn_ready(name.into(), move |ready| {
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                crate::placement::pin(cpu).map_err(|failure| error(failure.to_string()))?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|failure| error(failure.to_string()))?;
+                let serving = serve(context.clone(), ready, worker.clone());
+                tokio::task::LocalSet::new().block_on(&runtime, serving)
+            }))
+            .unwrap_or_else(|_| Err(error("dispatcher runtime panicked")));
+            if let Err(failure) = result {
+                worker.fail(failure);
+            } else if !worker.stop.is_closed() {
+                worker.fail(error("dispatcher exited before shutdown"));
+            }
+            // Dropping the owned OMQ context can join its workers. Do that here,
+            // after sockets close, before publishing terminal completion.
+            drop(context);
+            drop(registration);
+        })
+        .map_err(|failure| error(failure.to_string()))?;
+        self.frontend.state.own(thread)?;
+        self.readiness.push(readiness);
+        Ok(())
+    }
+
+    /// Wait for the readiness of every dispatcher. A stop request or the exit
+    /// of one first waits for all of them to finish and reports startup
+    /// failure.
+    pub(crate) async fn started(self) -> Result<Frontend, StartupError> {
+        let Self {
+            frontend,
+            readiness,
+            startup,
+            ..
+        } = self;
+        drop(startup);
+        tokio::select! {
+            biased;
+            () = frontend.state.stop.closed() => {
+                frontend.closed().await?;
+                return Err(error("frontend startup stopped"));
+            }
+            results = futures::future::join_all(readiness) => {
+                if results.iter().any(Option::is_none) {
+                    // The ready sender drops before its worker publishes the
+                    // failure. Do not replace that cause with a stop request.
+                    frontend.state.stop.closed().await;
+                    frontend.closed().await?;
+                    return Err(error("dispatcher exited before readiness"));
+                }
+            }
+        }
+        frontend.state.result()?;
+        Ok(frontend)
+    }
+}
+
+/// Wait until `serving` ends. Publish the cause and stop the other owners
+/// before the caller drops its serving queues or closes transport sockets.
+async fn observed(worker: &State, serving: impl Future<Output = Result<(), StartupError>>) {
+    let result = AssertUnwindSafe(serving).catch_unwind().await;
+    match result.unwrap_or_else(|_| Err(error("dispatcher task panicked"))) {
+        Err(failure) => worker.fail(failure),
+        Ok(()) if !worker.stop.is_closed() => {
+            worker.fail(error("dispatcher exited before shutdown"));
+        }
+        Ok(()) => {}
+    }
+}
+
 impl Frontend {
-    /// Start the sole dispatcher and bind each configured endpoint exactly once.
-    /// `factory` builds its local routing state after dispatcher CPU placement.
+    /// Check `plan`. The dispatchers bind its endpoints once they start.
     ///
     /// Brokers that share `context` share OMQ workers and its inproc namespace,
-    /// never dispatcher or partition state. It must exist before the dispatcher
+    /// never dispatcher or partition state. It must exist before a dispatcher
     /// takes its affinity. One that borrows an application runtime is rejected.
     /// Network limits share its allowance and must already match the broker plan
     /// if any socket was created on it.
-    pub(crate) async fn start<F, Fut>(
+    pub(crate) fn prepare(
         plan: FrontendPlan<'_>,
         context: Context,
-        factory: F,
         startup: Registration,
-    ) -> Result<Self, StartupError>
-    where
-        F: FnOnce(FrontendContext) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), StartupError>> + 'static,
-    {
+    ) -> Result<Starting, StartupError> {
         validate(plan)?;
-        let bindings = Bindings::parse(plan)?;
+        let (clients, brokers) = sockets::parse(plan)?;
         // A borrowed runtime context has no I/O threads of its own.
         let io_threads = context.io_threads();
         if !(1..=256).contains(&io_threads)
@@ -237,38 +335,17 @@ impl Frontend {
             return Err(error("OMQ context worker count differs from broker plan"));
         }
         configure_network(&context, plan.broker)?;
-        let state = startup.state();
-        let owner = Self {
-            state: state.clone(),
-            io_threads,
-        };
-        let cpu = plan.broker.dispatcher.cpu;
-        let readiness = spawn_dispatcher(&state, cpu, context, bindings, factory)?;
-        drop(startup);
-        owner.started(readiness).await
-    }
-
-    /// Wait for dispatcher readiness. A stop request or a dispatcher exit
-    /// first waits for the dispatcher to finish and reports startup failure.
-    async fn started(self, readiness: ozzy_io::Readiness<()>) -> Result<Self, StartupError> {
-        tokio::select! {
-            biased;
-            () = self.state.stop.closed() => {
-                self.closed().await?;
-                return Err(error("frontend startup stopped"));
-            }
-            result = readiness => {
-                if result.is_none() {
-                    // The ready sender drops before its worker publishes the
-                    // failure. Do not replace that cause with a stop request.
-                    self.state.stop.closed().await;
-                    self.closed().await?;
-                    return Err(error("dispatcher exited before readiness"));
-                }
-            }
-        }
-        self.state.result()?;
-        Ok(self)
+        Ok(Starting {
+            frontend: Self {
+                state: startup.state(),
+                io_threads,
+            },
+            context,
+            clients: (plan.broker.dispatcher.cpu, Some(clients)),
+            brokers: (plan.broker.broker_dispatcher.cpu, brokers),
+            readiness: Vec::new(),
+            startup,
+        })
     }
 
     /// Number of broker-owned dispatcher threads.
@@ -303,118 +380,23 @@ impl Drop for Frontend {
     }
 }
 
-/// Spawn the dispatcher thread: pin it, run the factory on a current-thread
-/// runtime, and publish its exit cause before its OMQ context joins workers.
-fn spawn_dispatcher<F, Fut>(
-    state: &Arc<State>,
-    cpu: Option<u32>,
-    context: Context,
-    bindings: Bindings,
-    factory: F,
-) -> Result<ozzy_io::Readiness<()>, StartupError>
-where
-    F: FnOnce(FrontendContext) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(), StartupError>> + 'static,
-{
-    let worker = state.clone();
-    let registration = Registration::new(state.clone());
-    let (thread, readiness) = ozzy_io::spawn_ready("ozzy/dispatch".into(), move |ready| {
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::placement::pin(cpu).map_err(|failure| error(failure.to_string()))?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|failure| error(failure.to_string()))?;
-            tokio::task::LocalSet::new().block_on(
-                &runtime,
-                run_dispatcher(&context, bindings, factory, ready, &worker),
-            )
-        }))
-        .unwrap_or_else(|_| Err(error("dispatcher runtime panicked")));
-        if let Err(failure) = result {
-            worker.fail(failure);
-        } else if !worker.stop.is_closed() {
-            worker.fail(error("dispatcher exited before shutdown"));
-        }
-        // Dropping the owned OMQ context can join its workers. Do that here,
-        // after sockets close, before publishing terminal completion.
-        drop(context);
-        drop(registration);
-    })
-    .map_err(|failure| error(failure.to_string()))?;
-    state.own(thread)?;
-    Ok(readiness)
-}
-
-/// Bind the sockets and serve the factory on them. Publish its outcome and
-/// stop both owners before the sockets close.
-async fn run_dispatcher<F, Fut>(
-    context: &Context,
-    bindings: Bindings,
-    factory: F,
-    ready: ozzy_io::Ready<()>,
-    worker: &State,
-) -> Result<(), StartupError>
-where
-    F: FnOnce(FrontendContext) -> Fut,
-    Fut: Future<Output = Result<(), StartupError>>,
-{
-    let local = bindings.local;
-    let limits = bindings.limits;
-    let endpoints = bindings.control();
-    let grants = bindings.admission.readers.clone();
-    let security = bindings.security.clone();
-    let (sockets, monitors) = Sockets::bind(context, bindings).await?;
-    let serving = AssertUnwindSafe(async {
-        factory(FrontendContext {
-            local,
-            context: context.clone(),
-            peer: sockets.peer.clone(),
-            data: sockets.data.clone(),
-            reader_pub: sockets.reader.clone(),
-            follower_pub: sockets.follower.clone(),
-            shutdown: worker.stop.clone(),
-            monitors,
-            grants,
-            endpoints,
-            limits,
-            security,
-            ready: Some(ready),
-            options: Options::default(),
-        })
-        .await
-    })
-    .catch_unwind();
-    let result = serving
-        .await
-        .unwrap_or_else(|_| Err(error("dispatcher task panicked")));
-    // Publish the cause and stop both owners before dropping
-    // their serving queues or closing transport sockets.
-    match result {
-        Err(failure) => worker.fail(failure),
-        Ok(()) if !worker.stop.is_closed() => {
-            worker.fail(error("dispatcher exited before shutdown"));
-        }
-        Ok(()) => {}
-    }
-    let closed = sockets.close().await;
-    worker.result().and(closed)
-}
-
 fn error(reason: impl Into<String>) -> StartupError {
     StartupError::Frontend(reason.into())
 }
 
 fn validate(plan: FrontendPlan<'_>) -> Result<(), StartupError> {
-    let limits = plan.limits;
+    let invalid = |limits: TransportLimits| {
+        limits.send_messages == 0
+            || limits.receive_messages == 0
+            || limits.peers == 0
+            || limits.publication_messages == 0
+            || limits.message_bytes < 1024
+            || limits.close_linger.is_zero()
+    };
     if !(1..=256).contains(&plan.broker.owned_omq_io_threads())
         || plan.local.as_bytes() == &[0; 16]
-        || limits.send_messages == 0
-        || limits.receive_messages == 0
-        || limits.peers == 0
-        || limits.publication_messages == 0
-        || limits.message_bytes < 1024
-        || limits.close_linger.is_zero()
+        || invalid(plan.limits)
+        || invalid(plan.broker_limits)
     {
         return Err(error("invalid frontend transport limits or identity"));
     }

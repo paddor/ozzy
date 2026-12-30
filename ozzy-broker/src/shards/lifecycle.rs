@@ -6,9 +6,9 @@ use loom::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-pub(crate) fn startup_groups(shards: usize) -> (Registration, Registration) {
+pub(crate) fn startup_groups(shards: usize, dispatchers: usize) -> (Registration, Registration) {
     let application = State::new(shards);
-    let mut frontend = State::new(1);
+    let mut frontend = State::new(dispatchers);
     frontend.stop = application.stop.clone();
     frontend.error = application.error.clone();
     (

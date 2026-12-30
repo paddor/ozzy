@@ -8,6 +8,7 @@ mod context;
 pub(crate) use context::CutPeers;
 pub use context::ServingContext;
 pub(crate) use context::{Alarm, Timer};
+mod dispatchers;
 mod drain;
 mod leaving;
 mod logs;
@@ -25,6 +26,7 @@ use crate::{
 pub(crate) use config::{Clients, native_arenas, native_limits};
 use drain::DeviceDrain;
 pub use drain::StorageOwner;
+use futures::future::OptionFuture;
 use omq_tokio::Context;
 use ozzy_config::BrokerIdentity;
 use ozzy_runtime::{
@@ -75,19 +77,45 @@ enum Standing {
 struct Registration {
     id: u32,
     standing: tokio::sync::watch::Receiver<Standing>,
-    sender: DataSender,
-    broker_control: DataSender,
-    data: DataSender,
-    replica: DataSender,
     routes: Vec<ozzy_proto::directory::RouteState>,
     /// Log handles of the shard's partitions, by topic and number.
     logs: Vec<(String, u32, ozzy_runtime::log::Log)>,
+    clients: Attachment,
+    /// Absent without other brokers.
+    brokers: Option<Attachment>,
+}
+
+/// What one dispatcher needs to exchange messages with a shard.
+struct Attachment {
+    shard: u32,
+    /// The shard's lanes for what this dispatcher receives.
+    control: DataSender,
+    data: DataSender,
     handoff: oneshot::Sender<Binding>,
 }
 
+/// What a shard gets of one dispatcher.
 struct Binding {
     links: Links,
     port: Port,
+}
+
+/// What a shard gets of all dispatchers.
+struct Bindings {
+    clients: Binding,
+    /// Absent without other brokers.
+    brokers: Option<Binding>,
+}
+
+impl Bindings {
+    /// Complete once the port to the dispatcher for clients, or that for the
+    /// other brokers, has more room than now.
+    fn room(&self) -> (impl Future<Output = ()> + use<>, impl Future + use<>) {
+        let room = |port: &Port| port.changed_after(port.generation());
+        let brokers = self.brokers.as_ref();
+        let brokers = OptionFuture::from(brokers.map(|brokers| room(&brokers.port)));
+        (room(&self.clients.port), brokers)
+    }
 }
 
 /// Storage a broker serves on: one backend submission lane per application
@@ -195,7 +223,7 @@ impl Broker {
             .map(|origins| origins.replacing(replacement.lost()));
         context.replacement = replacement;
         context.key = key;
-        Self::start_on_storage(checked, journals, context, storage).await
+        Box::pin(Self::start_on_storage(checked, journals, context, storage)).await
     }
 
     /// Serve using an externally owned file backend. The caller must provision
@@ -220,7 +248,8 @@ impl Broker {
         }
         #[cfg(feature = "simulation")]
         context.bound_held(&mut journals);
-        Self::start_on_storage(checked, Arc::new(journals), context, storage).await
+        let journals = Arc::new(journals);
+        Box::pin(Self::start_on_storage(checked, journals, context, storage)).await
     }
 
     async fn start_on_storage<B: ozzy_io::Backend + 'static>(
@@ -233,13 +262,11 @@ impl Broker {
         let (config, mut admin) = bound_config(&checked, context)?;
         let checked = Arc::new(checked);
         let (logs, catalog) = logs::Runtime::new(&checked, &config, &journals, admin.as_mut())?;
-        let shards = checked.plan.shards.len();
-        let (application_start, frontend_start) = startup_groups(shards);
-        let devices = DeviceDrain::new(
-            storage.owner,
-            application_start.state(),
-            frontend_start.state(),
-        );
+        let (shards, replicated) = (checked.plan.shards.len(), config.replicated());
+        let starts = startup_groups(shards, 1 + usize::from(replicated));
+        let (application_start, frontend_start) = starts;
+        let stopping = (application_start.state(), frontend_start.state());
+        let devices = DeviceDrain::new(storage.owner, stopping.0, stopping.1);
         devices.start_owners(admin, catalog).await?;
         let (send, registrations) = mpsc::channel(shards);
         let preflight = Arc::new(tokio::sync::Barrier::new(shards));
@@ -259,9 +286,9 @@ impl Broker {
                 }
             },
             application_start,
-            !config.remote.control.is_empty(),
+            replicated,
         );
-        let frontend = start_frontend(&checked, &config, registrations, frontend_start);
+        let frontend = dispatchers::start(&checked, &config, registrations, frontend_start);
         // Keep both startup observations alive: neither owner publishes ready
         // until the bounded two-way shard/frontend handoff has completed.
         let error = match futures::future::join(application, frontend).await {
@@ -295,7 +322,8 @@ impl Broker {
     pub fn application_threads(&self) -> usize {
         self.application.thread_count()
     }
-    /// Number of broker-owned dispatcher threads.
+    /// Number of broker-owned dispatcher threads: one for clients, and one for
+    /// the other brokers if there are any.
     pub fn dispatcher_threads(&self) -> usize {
         self.frontend.dispatcher_threads()
     }
@@ -466,85 +494,6 @@ fn require_proof(
     }
 }
 
-/// What each of `shards` shards registers, in the order of their IDs.
-async fn registered(
-    shards: usize,
-    mut registrations: mpsc::Receiver<Registration>,
-) -> Result<Vec<Registration>, StartupError> {
-    let mut registered = BTreeMap::new();
-    for _ in 0..shards {
-        let registration = registrations.recv().await;
-        let registration = registration.ok_or_else(|| failure("shard registration ended"))?;
-        if registered.insert(registration.id, registration).is_some() {
-            return Err(failure("duplicate shard registration"));
-        }
-    }
-    Ok(registered.into_values().collect())
-}
-
-/// Wait for every shard to register, then start the dispatcher. Its service
-/// hands each shard its links and port before serving.
-async fn start_frontend(
-    checked: &CheckedConfig,
-    config: &Arc<config::Config>,
-    registrations: mpsc::Receiver<Registration>,
-    startup: crate::shards::lifecycle::Registration,
-) -> Result<(Frontend, Registered), StartupError> {
-    let mut shards = registered(checked.plan.shards.len(), registrations).await?;
-    let (peers, met) = peers::Peers::new(checked);
-    let mut handed = Registered {
-        standing: Vec::with_capacity(shards.len()),
-        logs: BTreeMap::new(),
-        met,
-        leaving: config.leaving.clone(),
-    };
-    for shard in &mut shards {
-        handed.standing.push(shard.standing.clone());
-        for (topic, partition, log) in shard.logs.drain(..) {
-            handed.logs.insert((topic, partition), log);
-        }
-    }
-    let serving_config = config.clone();
-    let factory = move |mut frontend: crate::FrontendContext| async move {
-        let (mut service, handoffs) = serving_config.service(shards)?;
-        serving_config.handoff(&mut service, handoffs)?;
-        let others = serving_config.remote.control.keys().copied();
-        frontend.sample_clock(serving_config.clocks.install(&mut service, others));
-        if let Some(admin) = &serving_config.admin {
-            frontend.record_arrivals(admin.arrivals());
-        }
-        serving_config.install_beats(&mut service);
-        if let Some(origins) = &serving_config.origins {
-            origins.install(&mut service);
-        }
-        #[cfg(feature = "simulation")]
-        frontend.cut_peers(serving_config.cut.clone());
-        let links = service.links();
-        let served = std::pin::pin!(frontend.serve(
-            service,
-            serving_config.remote.clone(),
-            serving_config.buffers,
-            std::time::Duration::from_millis(10),
-        ));
-        peers.reported(served, &links).await
-    };
-    let admission = crate::PublicationAdmission {
-        readers: config.reader_grants.clone(),
-        followers: config.remote.control.keys().copied().collect(),
-    };
-    let plan = crate::FrontendPlan {
-        broker: &checked.plan,
-        local: config.local,
-        endpoints: &checked.local_broker()?.endpoints,
-        limits: config.transport,
-        admission: &admission,
-        security: config.clients.security.as_ref(),
-    };
-    Frontend::start(plan, config.omq.clone(), factory, startup)
-        .await
-        .map(|frontend| (frontend, handed))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,7 +501,7 @@ mod tests {
     #[test]
     fn either_broker_owner_preserves_the_first_failure_for_both_observers() {
         for frontend_first in [false, true] {
-            let (application, frontend) = startup_groups(2);
+            let (application, frontend) = startup_groups(2, 1);
             let application = application.state();
             let frontend = frontend.state();
             let (first, later) = if frontend_first {
@@ -574,7 +523,7 @@ mod tests {
     #[test]
     fn either_broker_owner_requests_shutdown_before_the_other_can_observe_closed_queues() {
         for frontend_first in [false, true] {
-            let (application, frontend) = startup_groups(2);
+            let (application, frontend) = startup_groups(2, 1);
             let application_state = application.state();
             let frontend_state = frontend.state();
             let stopped = if frontend_first {

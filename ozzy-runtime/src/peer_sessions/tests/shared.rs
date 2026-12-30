@@ -86,63 +86,6 @@ fn mixed_clients_preserve_directional_profiles_without_partition_attachment() {
 }
 
 #[test]
-fn configured_receive_profiles_survive_reconnect_without_widening_clients() {
-    let mut native = profile(handshake::OWNER | 8);
-    native.receive.envelope.max_payload_bytes = 1024;
-    native.receive.max_record_bytes = 1024;
-    let mut bulk = native.receive;
-    bulk.envelope.max_payload_bytes = 65536;
-    let mut local = Sessions::with_ids(
-        node(1),
-        native,
-        0,
-        2,
-        LinkIds::deterministic(NonZeroU64::new(99).unwrap()),
-    )
-    .and_then(|sessions| sessions.with_receive_profiles(&[(node(2), bulk)]))
-    .unwrap();
-    let mut broker = configured(2, profile(handshake::OWNER | 8), handshake::OWNER, 1);
-    let mut client = configured(3, profile(handshake::PRODUCER), handshake::OWNER, 1);
-    let mut previous = None;
-    for _ in 0..3 {
-        for (id, remote, expected) in [(2, &mut broker, bulk), (3, &mut client, native.receive)] {
-            let hello = remote.start(node(1)).unwrap();
-            let welcome = receive(&mut local, node(id), &hello).reply.unwrap();
-            receive(remote, node(1), &welcome);
-            assert_eq!(
-                remote.established(node(1)).unwrap().remote.receive,
-                expected
-            );
-            assert_eq!(
-                local.established(node(id)).unwrap().send.envelope,
-                expected.envelope
-            );
-            assert_eq!(
-                remote.established(node(1)).unwrap().send.envelope,
-                expected.envelope
-            );
-        }
-        let current = local.session(node(2)).unwrap();
-        assert_ne!(Some(current), previous);
-        previous = Some(current);
-    }
-    // A fixed profile is bounded configuration, never another peer's credit or
-    // authorization. Invalid overrides cannot partially initialize a session.
-    for profiles in [
-        vec![(node(1), bulk)],
-        vec![(node(0), bulk)],
-        vec![(node(2), bulk), (node(2), bulk)],
-        vec![(node(2), bulk), (node(3), bulk), (node(4), bulk)],
-    ] {
-        assert!(
-            Sessions::with_ids(node(1), native, 0, 2, LinkIds::random())
-                .and_then(|sessions| sessions.with_receive_profiles(&profiles))
-                .is_err()
-        );
-    }
-}
-
-#[test]
 fn disconnected_peer_keeps_its_tombstone_and_rejects_old_hello() {
     let mut a = configured(1, profile(handshake::OWNER), handshake::OWNER, 1);
     let mut b = configured(2, profile(handshake::OWNER), handshake::OWNER, 1);

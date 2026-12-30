@@ -283,7 +283,9 @@ fn check(row: &Value, system: &str) {
     }
     assert_eq!(row["reader_workers"], 4);
     assert_eq!(row["broker_application_threads"], 3);
-    assert_eq!(row["broker_dispatch_threads"], 1);
+    let brokers = row["brokers"].as_array().unwrap().len();
+    let dispatchers = ozzy_bench::native::dispatcher_threads(brokers);
+    assert_eq!(row["broker_dispatch_threads"], dispatchers);
     assert_eq!(row["broker_omq_io_threads"], 1);
     assert!(row["transport"].as_str().unwrap().contains("PEER APPEND"));
     assert!(

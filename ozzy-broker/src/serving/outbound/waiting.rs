@@ -1,6 +1,5 @@
 //! Partitions whose message found no room on its way out.
 
-use super::publications::Audience;
 use ozzy_proto::NodeId;
 use ozzy_runtime::dispatch::Class;
 use std::{
@@ -12,7 +11,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Queue {
     Replies(NodeId, Class),
-    Publications(Audience),
+    Publications,
 }
 
 /// What a queue takes before it is full.

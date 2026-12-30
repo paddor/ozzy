@@ -1,96 +1,71 @@
 use super::*;
-use crate::frontend::{followers::Followers, tests::sessions::service_for};
+use crate::frontend::tests::{buffers, local, stopping};
 use bytes::Bytes;
 use omq_tokio::{Context, Options, SocketType};
-use ozzy_runtime::frontend::{ReceiveBuffers, ReceiveStorage};
-use std::time::Duration;
+use ozzy_proto::Envelope;
 
-const CLIENTS: u8 = 20;
-const LINK: NodeId = NodeId::from_bytes([100; 16]);
+const BROKER: NodeId = stopping::PUBLISHER;
+const REPAIR: NodeId = NodeId::from_bytes([100; 16]);
 
-/// A PEER socket of `node`.
-fn peer(context: &Context, node: NodeId) -> IdentitySocket {
-    let identity = Bytes::copy_from_slice(node.as_bytes());
-    let options = Options::default()
-        .identity(identity)
-        .router_mandatory(true)
-        .linger(Duration::ZERO);
-    context
-        .socket(SocketType::Peer, options)
-        .identity_routing()
-        .unwrap()
+/// What `sender` says of a partition here, over the connection `from`.
+fn message(from: NodeId, sender: NodeId, opcode: Opcode) -> Message {
+    let about = stopping::publication();
+    let metadata = about.part_bytes(2).unwrap();
+    let envelope = Envelope {
+        opcode,
+        response: false,
+        request_id: None,
+        sender,
+        session: Some(ozzy_proto::LinkSessionId::from_bytes([2; 16])),
+    };
+    let limits = ozzy_proto::EnvelopeLimits::default();
+    let header = envelope.encode_header(metadata.len(), 0, limits).unwrap();
+    Message::multipart([
+        Bytes::copy_from_slice(from.as_bytes()),
+        Bytes::copy_from_slice(&header),
+        metadata,
+        Bytes::new(),
+    ])
 }
 
-#[tokio::test]
-async fn a_brokers_backlog_does_not_wait_for_a_round_of_every_client() {
-    let context = Context::new();
-    let local = NodeId::from_bytes([9; 16]);
-    let server = peer(&context, local);
-    let endpoint = server
-        .bind(format!("inproc://ingress-{}", NodeId::new()))
-        .await
-        .unwrap();
-    let (mut service, _receivers) = service_for(Some(usize::from(CLIENTS)));
+/// Repair has connections of its own, so that it cannot hold up the control
+/// between two brokers.
+#[test]
+fn only_repair_comes_over_a_repair_connection_and_only_from_its_broker() {
+    let (service, _queue) = stopping::service();
+    let options = Options::default().identity(Bytes::copy_from_slice(local().as_bytes()));
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let runtime = runtime.unwrap();
+    let _entered = runtime.enter();
+    let socket = Context::new().socket(SocketType::Peer, options);
+    let socket = socket.identity_routing().unwrap();
+    let group = stopping::group();
     let routes = FollowerRoutes {
-        incoming: BTreeMap::from([(LINK, (NodeId::from_bytes([1; 16]), 0))]),
+        incoming: BTreeMap::from([(REPAIR, (BROKER, 0))]),
+        local: BTreeMap::from([(group, 0)]),
         ..FollowerRoutes::default()
     };
-    let followers = Followers::unconnected(routes);
-    let buffers = ReceiveBuffers::new(
-        service.envelope_limits(),
-        ReceiveStorage::Inproc {
-            payload_backing_bytes: 4096,
-        },
-    )
-    .unwrap();
     #[cfg(feature = "simulation")]
     let cut = crate::serving::CutPeers::default();
-    let serving = Serving {
-        brokers: &BTreeMap::new(),
-        followers: &followers,
-        buffers: &buffers,
-        retry: Duration::from_secs(1),
+    let source = Source::Brokers {
+        routes: &routes,
         #[cfg(feature = "simulation")]
         cut: &cut,
     };
-    let shutdown = crate::signal::CloseSignal::default();
-    let mut ingress = Ingress::new(&server, true, &shutdown, serving);
-
-    // The broker has as much to say as each client. What they say means
-    // nothing: the ingress takes it in and drops it. The broker is first, so
-    // that its messages are here before the turns begin.
-    let nodes = (20..20 + CLIENTS).map(|id| NodeId::from_bytes([id; 16]));
-    let mut senders = Vec::new();
-    for node in std::iter::once(LINK).chain(nodes) {
-        let sender = peer(&context, node);
-        sender.connect(endpoint.clone()).await.unwrap();
-        sender
-            .wait_connected(1, Duration::from_secs(5))
-            .await
-            .unwrap();
-        for _ in 0..48 {
-            let route = Bytes::copy_from_slice(local.as_bytes());
-            let message = Message::multipart([route, Bytes::from_static(b"noise")]);
-            sender.send(message).await.unwrap();
-        }
-        senders.push(sender);
+    let (shutdown, buffers) = (crate::signal::CloseSignal::default(), buffers());
+    let ingress = Ingress::new(&socket, source, &shutdown, &buffers);
+    let route = |from, sender, opcode| {
+        let action = ingress.route(&service, message(from, sender, opcode));
+        let action = action.unwrap()?;
+        Some(NodeId::from_bytes(
+            action.part_slice(0).unwrap().try_into().unwrap(),
+        ))
+    };
+    for repair in [Opcode::PrepareFlow, Opcode::Ops, Opcode::SnapshotChunk] {
+        assert_eq!(route(REPAIR, BROKER, repair), Some(BROKER));
+        assert_eq!(route(BROKER, BROKER, repair), None, "{repair:?}");
+        assert_eq!(route(REPAIR, local(), repair), None, "{repair:?}");
     }
-    let connected = senders.len();
-    server
-        .wait_connected(connected, Duration::from_secs(5))
-        .await
-        .unwrap();
-
-    // The first turns find the broker's connection. Each one then takes 16
-    // of its messages, where a round over all connections takes one.
-    for _ in 0..5 {
-        ingress.prepare(&mut service).await.unwrap();
-        let received = server.recv_with_receipt(None).await.unwrap();
-        ingress.receive(&mut service, received).await.unwrap();
-    }
-    let mut left = 0;
-    while let Ok((receipt, _)) = server.try_recv_with_receipt(None) {
-        left += usize::from(source(&receipt).is_some_and(|(peer, _)| peer == LINK));
-    }
-    assert_eq!(left, 0, "the broker still waits behind the clients");
+    assert_eq!(route(BROKER, BROKER, Opcode::Commit), Some(BROKER));
+    assert_eq!(route(REPAIR, BROKER, Opcode::Commit), None);
 }

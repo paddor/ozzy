@@ -1,54 +1,42 @@
 //! Ready peer connections of one socket, bounded and fenced by connection ID.
 
-use super::{FollowerRoutes, StartupError, failure};
+use super::{Source, StartupError, failure};
 use ozzy_proto::NodeId;
 use ozzy_runtime::frontend::{Kind, Service};
 use std::collections::BTreeMap;
 
+#[derive(Default)]
 pub(super) struct Connections {
     pub(super) map: BTreeMap<NodeId, u64>,
-    control: bool,
-}
-
-impl Default for Connections {
-    fn default() -> Self {
-        Self::new(true)
-    }
 }
 
 impl Connections {
-    pub(super) fn new(control: bool) -> Self {
-        Self {
-            map: BTreeMap::new(),
-            control,
-        }
-    }
-
-    /// Track or retire one peer connection.
+    /// Track or retire one peer connection of a socket for `source`.
     pub(super) fn apply(
         &mut self,
         (peer, connection): (NodeId, u64),
         connected: bool,
         service: &mut Service,
-        followers: &FollowerRoutes,
+        source: Source<'_>,
     ) -> Result<(), StartupError> {
-        let repair = followers.incoming.contains_key(&peer);
+        let repair = source.repairs(peer);
+        let repairs = match source {
+            Source::Brokers { routes, .. } => routes.incoming.len(),
+            Source::Control | Source::Bulk => 0,
+        };
         let changed = if connected {
             (repair || service.admission().accepts(peer))
                 && self.track(
                     peer,
                     connection,
-                    service.admission().capacity() + followers.incoming.len(),
-                    |node| {
-                        service.admission().access(node).is_some()
-                            || followers.incoming.contains_key(&node)
-                    },
+                    service.admission().capacity() + repairs,
+                    |node| service.admission().access(node).is_some() || source.repairs(node),
                 )
         } else {
             self.changed(peer, connection, false)
         };
-        // A repair connection cannot replace the control session.
-        if repair || !changed || !self.control {
+        // A repair or bulk connection cannot replace the control session.
+        if repair || !changed || matches!(source, Source::Bulk) {
             return Ok(());
         }
         if let Some(link) = service.links().get(peer) {
@@ -111,7 +99,7 @@ mod tests {
 
     #[test]
     fn unknown_connection_storm_is_bounded_and_cannot_starve_known_peers() {
-        let mut connections = Connections::new(true);
+        let mut connections = Connections::default();
         let broker = NodeId::from_bytes([9; 16]);
         let known = |peer| peer == broker;
         for id in 1..9 {
@@ -131,7 +119,7 @@ mod tests {
     #[test]
     fn duplicate_and_late_teardown_do_not_fence_the_new_connection() {
         let peer = NodeId::from_bytes([1; 16]);
-        let mut connections = Connections::new(true);
+        let mut connections = Connections::default();
         assert!(connections.changed(peer, 1, true));
         assert!(connections.changed(peer, 2, true));
         assert!(!connections.changed(peer, 1, false));

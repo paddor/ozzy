@@ -9,7 +9,7 @@ use ozzy_proto::access::{Subject, TopicRight};
 use ozzy_proto::{LinkSessionId, NodeId, Opcode, Packet, handshake};
 use std::{
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -47,7 +47,8 @@ struct Peer {
 /// its [`Links`].
 #[derive(Debug)]
 pub struct Admission {
-    local: NodeId,
+    /// IDs no client may take: zero, this broker's, and the other brokers'.
+    reserved: BTreeSet<NodeId>,
     peers: BTreeMap<NodeId, Peer>,
     links: Links,
     /// Most peers at once, configured ones included. Zero while only
@@ -70,7 +71,8 @@ impl Admission {
                 subject: None,
                 link: None,
             };
-            if !valid(local, access.peer) || peers.insert(access.peer, peer).is_some() {
+            let invalid = access.peer == local || access.peer == NodeId::from_bytes([0; 16]);
+            if invalid || peers.insert(access.peer, peer).is_some() {
                 return Err(ServiceError::Access);
             }
         }
@@ -79,7 +81,7 @@ impl Admission {
             changed: StateSignal::default(),
         }));
         Ok(Self {
-            local,
+            reserved: BTreeSet::from([local, NodeId::from_bytes([0; 16])]),
             peers,
             links,
             maximum: 0,
@@ -105,6 +107,11 @@ impl Admission {
         Ok(())
     }
 
+    /// Take no client under the ID of one of `brokers`.
+    pub(super) fn reserve(&mut self, brokers: impl IntoIterator<Item = NodeId>) {
+        self.reserved.extend(brokers);
+    }
+
     /// Whether clients that no configuration names may connect.
     pub(super) fn introduces(&self) -> bool {
         self.maximum != 0
@@ -119,14 +126,14 @@ impl Admission {
     /// Whether `peer` is known, or may introduce itself as a client.
     pub fn accepts(&self, peer: NodeId) -> bool {
         self.peers.contains_key(&peer)
-            || (valid(self.local, peer)
+            || (!self.reserved.contains(&peer)
                 && (self.subject(peer)).is_ok_and(|subject| self.room(subject.as_deref())))
     }
 
     /// Input of `peer` was dropped, since its connection was not taken. Counts
     /// and logs that if there was no room for one more client.
     pub fn observe_refused(&self, peer: NodeId) {
-        let known = self.peers.contains_key(&peer) || !valid(self.local, peer);
+        let known = self.peers.contains_key(&peer) || self.reserved.contains(&peer);
         let subject = (!known).then(|| self.subject(peer));
         if subject
             .is_some_and(|subject| subject.is_ok_and(|subject| !self.room(subject.as_deref())))
@@ -234,7 +241,7 @@ impl Admission {
     ) -> Result<Access, ReceiveError> {
         if packet.envelope.opcode != Opcode::Hello
             || packet.envelope.sender != peer
-            || !valid(self.local, peer)
+            || self.reserved.contains(&peer)
         {
             return Err(ReceiveError::Peer);
         }
@@ -339,9 +346,4 @@ impl Admission {
         self.links.0.current.store(Arc::new(current.collect()));
         self.links.0.changed.notify_changed();
     }
-}
-
-/// Whether `peer` can name a peer of `local`.
-fn valid(local: NodeId, peer: NodeId) -> bool {
-    peer != local && peer.as_bytes() != &[0; 16]
 }

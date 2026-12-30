@@ -16,7 +16,7 @@ brokers own journals, replication, and confirmation.
 | Wire protocol | Sans-I/O codecs and message types | `ozzy-proto` |
 | Core state | Record order, retry identity, dedup index, group plans, confirmation state | `ozzy-core` |
 | Replication | Fixed-three authority, voting, elections, replica recovery | `ozzy-replication` |
-| Dispatcher | Public sockets, sessions, routing to shards, source admission | `ozzy-runtime`, `ozzy-broker` |
+| Dispatcher | Public sockets, sessions, routing to shards, source admission. One for clients; with three brokers a second for the traffic between them | `ozzy-runtime`, `ozzy-broker` |
 | Shard | One thread that hosts many partition actors | `ozzy-runtime`, `ozzy-broker` |
 | Partition actor | One partition's journal, replication state, readers, and dedup index | `ozzy-runtime` |
 | Group coordinator | Membership and plans of the consumer groups whose names map to its partition | `ozzy-core`, `ozzy-runtime` |
@@ -37,7 +37,7 @@ brokers own journals, replication, and confirmation.
 | Area | Rule |
 | --- | --- |
 | Threads | Each thread owns its mutable state. No cross-thread locks on hot state; immutable `Arc` and `Bytes` may cross. |
-| Messaging | OMQ inproc connects the dispatcher and shards. Calls within one thread are direct. |
+| Messaging | OMQ inproc connects dispatchers and shards. Calls within one thread are direct. |
 | Local rings | SDK caller lanes and reader inboxes, storage job rings, and embedder log queues are the only raw rings; see [runtime](doc/RUNTIME.md#local-ring-exceptions). |
 | Shards | Shards are symmetric; shard 0 has no special duties. |
 | Sans-I/O | Codecs and replication state do no I/O. |

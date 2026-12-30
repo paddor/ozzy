@@ -11,9 +11,10 @@ Ozzy frames. Transport receipt is never record confirmation.
 
 | Socket | Carries |
 | --- | --- |
-| Control PEER | HELLO/WELCOME, NACK, topic lookup, routing watches, producer open, APPENDED, subscription control and ACK, progress, groups, replica control, CLOCK_SAMPLE, BEAT |
-| Data PEER | APPEND, RECORDS replay, PREPARE_FLOW, OPS, SNAPSHOT_CHUNK |
+| Control PEER | HELLO/WELCOME, NACK, topic lookup, routing watches, producer open, APPENDED, subscription control and ACK, progress, groups |
+| Data PEER | APPEND, RECORDS replay |
 | Reader PUB | RECORDS_PUB |
+| Broker PEER | HELLO/WELCOME, replica control, CLOCK_SAMPLE, BEAT; PREPARE_FLOW, OPS, and SNAPSHOT_CHUNK on [repair connections](REPLICATION.md#receipt-and-repair) |
 | Follower PUB | PREPARE_PUB |
 | Admin PEER | [Admin console](#admin-console) requests and replies, outside the envelope |
 
@@ -21,6 +22,9 @@ Ozzy frames. Transport receipt is never record confirmation.
   another pair per [further owner](RUNTIME.md#threads-and-owners); partitions
   add no sockets. A pair shares one identity and one session per broker, with
   separate capacity. Data connections never negotiate a session.
+- Two brokers have one connection for control, which holds their session. The
+  broker with the lower node ID dials it. Repair comes only over connections of
+  its own, which share that session.
 - There is no wire credit or grant. A full receiver pauses its exact source.
   [Runtime](RUNTIME.md) says when a full reader gives up its replay instead.
 - `lz4+tcp://` and `zstd+tcp://` change only the transport.

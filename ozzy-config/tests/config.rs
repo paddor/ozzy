@@ -692,8 +692,11 @@ fn endpoint_collisions_and_non_connectable_addresses_are_rejected() {
     }
     let mut config = three();
     let peer = config.brokers["a"].endpoints.peer.clone();
-    config.brokers.get_mut("b").unwrap().endpoints.peer = peer;
-    assert!(config.validate().is_err());
+    config.brokers.get_mut("b").unwrap().endpoints.broker_peer = Some(peer);
+    assert!(config.clone().validate().is_err());
+    let endpoints = &mut config.brokers.get_mut("b").unwrap().endpoints;
+    endpoints.broker_peer = Some("inproc://b-brokers".into());
+    config.validate().unwrap();
 }
 
 #[test]
@@ -707,6 +710,7 @@ fn compressed_endpoints_validate_like_tcp_and_cannot_mix_with_plain_transports()
             endpoints.data_peer = format!("{scheme}://127.0.0.1:{}", port + 1);
             endpoints.reader_pub = format!("{scheme}://127.0.0.1:{}", port + 2);
             endpoints.follower_pub = Some(format!("{scheme}://127.0.0.1:{}", port + 3));
+            endpoints.broker_peer = Some(format!("{scheme}://127.0.0.1:{}", port + 4));
         }
         let mut mixed = config.clone();
         let mut admin = config.clone();

@@ -1,6 +1,6 @@
 //! Configured lossy publication and isolated PEER repair transport.
 
-use super::{FrontendContext, StartupError, error};
+use super::{DispatcherContext, StartupError, error};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Endpoint, IdentitySocket, Message, Options, Socket, SocketType, TrySendError};
@@ -8,8 +8,10 @@ use ozzy_proto::{GroupId, NodeId, Opcode};
 use ozzy_runtime::transport::Frames;
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
-type PublicationWait =
-    Pin<Box<dyn Future<Output = (NodeId, Socket, Result<Message, omq_tokio::Error>)>>>;
+/// A publication with its publisher and the socket that has the ones behind
+/// it.
+pub(super) type Publication = (NodeId, Socket, Result<Message, omq_tokio::Error>);
+type PublicationWait = Pin<Box<dyn Future<Output = Publication>>>;
 
 /// Keep socket readiness across cancelled dispatcher selects. Rearming only the
 /// consumed source preserves `FuturesUnordered`'s ready-source rotation.
@@ -25,9 +27,7 @@ impl Publications {
         })
     }
 
-    /// The next publication, with its publisher and the socket that has the
-    /// ones behind it.
-    pub(super) async fn receive(&mut self) -> (NodeId, Socket, Result<Message, omq_tokio::Error>) {
+    pub(super) async fn receive(&mut self) -> Publication {
         match self.waits.next().await {
             Some((broker, socket, message)) => {
                 self.waits.push(Self::wait(broker, socket.clone()));
@@ -50,8 +50,6 @@ pub(crate) const REPAIR_LANES: u32 = 64;
 pub(crate) struct FollowerRoutes {
     /// Configured publication endpoint for each remote broker.
     pub publications: BTreeMap<NodeId, Endpoint>,
-    /// Explicit bulk endpoint for repair on each remote broker.
-    pub repairs: BTreeMap<NodeId, Endpoint>,
     /// Partition placement on each remote broker, for isolated repair sends.
     pub destinations: BTreeMap<(NodeId, GroupId), u32>,
     /// Physical repair identity mapped to its configured sender and lane.
@@ -107,18 +105,9 @@ pub(super) struct Followers {
 }
 
 impl Followers {
-    /// No connections, only the routes.
-    #[cfg(test)]
-    pub(super) const fn unconnected(routes: FollowerRoutes) -> Self {
-        Self {
-            repair: BTreeMap::new(),
-            subscribers: BTreeMap::new(),
-            routes,
-        }
-    }
-
     pub(super) async fn open(
-        frontend: &FrontendContext,
+        context: &DispatcherContext,
+        peers: &BTreeMap<NodeId, Endpoint>,
         routes: FollowerRoutes,
     ) -> Result<Self, StartupError> {
         let mut transport = Self {
@@ -126,8 +115,8 @@ impl Followers {
             subscribers: BTreeMap::new(),
             routes,
         };
-        let options = frontend.limits.peer();
-        let secured = |options: Options, broker: NodeId| match &frontend.security {
+        let options = context.limits.peer();
+        let secured = |options: Options, broker: NodeId| match &context.security {
             Some(security) => security.client(options, broker),
             None => Ok(options),
         };
@@ -135,31 +124,30 @@ impl Followers {
             async {
                 for (broker, lane) in transport.routes.repair_lanes() {
                     let identity = ozzy_runtime::transport::peer_identity(
-                        FollowerRoutes::identity(frontend.local, broker, lane),
+                        FollowerRoutes::identity(context.local, broker, lane),
                     );
-                    let socket = frontend
-                        .context
+                    let socket = context
+                        .omq
                         .socket(
                             SocketType::Peer,
                             secured(options.clone().identity(identity), broker)?,
                         )
                         .identity_routing()?;
                     transport.repair.insert((broker, lane), socket.clone());
-                    let endpoint =
-                        transport.routes.repairs.get(&broker).ok_or_else(|| {
-                            omq_tokio::Error::Config("unknown repair broker".into())
-                        })?;
+                    let endpoint = peers
+                        .get(&broker)
+                        .ok_or_else(|| omq_tokio::Error::Config("unknown repair broker".into()))?;
                     socket.connect(endpoint.clone()).await?;
                 }
                 // Publishers admit this broker by its identity.
-                let publications = frontend.limits.publications(
+                let publications = context.limits.publications(
                     &options
                         .clone()
-                        .identity(ozzy_runtime::transport::peer_identity(frontend.local)),
+                        .identity(ozzy_runtime::transport::peer_identity(context.local)),
                 );
                 for (&broker, endpoint) in &transport.routes.publications {
-                    let socket = frontend
-                        .context
+                    let socket = context
+                        .omq
                         .socket(SocketType::Sub, secured(publications.clone(), broker)?);
                     transport.subscribers.insert(broker, socket.clone());
                     socket.subscribe(Bytes::new()).await?;

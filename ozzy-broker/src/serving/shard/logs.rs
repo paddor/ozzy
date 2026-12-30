@@ -7,7 +7,7 @@ mod stores;
 
 use super::install::{self, Reopened};
 use super::reach::{Arrival, Reaches};
-use super::{Binding, State, failure};
+use super::{Bindings, State, failure};
 use crate::StartupError;
 use crate::logs::{
     Command, CreateError, Creation, DeleteError, LogSetup, group, registry, stops::Stops,
@@ -288,13 +288,13 @@ impl State {
     pub(super) fn poll_logs(
         &mut self,
         cx: &mut Context<'_>,
-        binding: &Binding,
+        bindings: &Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
         let Some(mut runtime) = self.runtime.take() else {
             return Ok(());
         };
-        let result = self.poll_runtime(&mut runtime, cx, binding, now);
+        let result = self.poll_runtime(&mut runtime, cx, bindings, now);
         self.runtime = Some(runtime);
         result
     }
@@ -303,12 +303,12 @@ impl State {
         &mut self,
         runtime: &mut RuntimeLogs,
         cx: &mut Context<'_>,
-        binding: &Binding,
+        bindings: &Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
         runtime.settling.observe(now, |log| self.log_ready(log));
         Self::open_waiting(runtime);
-        self.poll_jobs(runtime, cx, binding, now)?;
+        self.poll_jobs(runtime, cx, bindings, now)?;
         // Commands wait until every log recorded at start is back.
         if !runtime.settled() {
             return Ok(());
@@ -337,7 +337,7 @@ impl State {
                 Poll::Ready(None) | Poll::Pending => break,
             }
             // Poll the job this command started, so it can wake the shard.
-            self.poll_jobs(runtime, cx, binding, now)?;
+            self.poll_jobs(runtime, cx, bindings, now)?;
         }
         Ok(())
     }
@@ -346,11 +346,11 @@ impl State {
         &mut self,
         runtime: &mut RuntimeLogs,
         cx: &mut Context<'_>,
-        binding: &Binding,
+        bindings: &Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
         while let Poll::Ready(Some(done)) = runtime.jobs.poll_next_unpin(cx) {
-            self.finish(runtime, done, binding, now)?;
+            self.finish(runtime, done, bindings, now)?;
             Self::open_waiting(runtime);
         }
         Ok(())
@@ -477,7 +477,7 @@ impl State {
         &mut self,
         runtime: &mut RuntimeLogs,
         done: Done,
-        binding: &Binding,
+        bindings: &Bindings,
         now: Duration,
     ) -> Result<(), StartupError> {
         match done {
@@ -491,7 +491,7 @@ impl State {
             Done::Opened { record, opened } => {
                 runtime.starting -= 1;
                 let opened = runtime.records.published(opened?);
-                if let Some(log) = self.install(runtime, &record, opened, (binding, now))? {
+                if let Some(log) = self.install(runtime, &record, opened, (bindings, now))? {
                     let arrival = Arrival::new(&runtime.setup, &record, log)?;
                     runtime.reach.install(arrival, None);
                 }
@@ -510,7 +510,7 @@ impl State {
             } => {
                 let opened = opened.map(|opened| runtime.records.published(opened));
                 let installed = opened
-                    .and_then(|opened| self.install(runtime, &record, opened, (binding, now)));
+                    .and_then(|opened| self.install(runtime, &record, opened, (bindings, now)));
                 runtime.created(&record, (installed, discarded), reply);
             }
             Done::Changed {

@@ -79,7 +79,7 @@ impl Fixture {
         dispatcher.disconnect(original.peer);
         let mut service = Service::new(dispatcher, profile(handshake::OWNER | 8), &[], ids(99))
             .unwrap()
-            .with_clients(clients, Some(&shared))
+            .with_clients(clients, Some(&shared), [])
             .unwrap();
         service.install_catalog(catalog(&placements)).unwrap();
         let watches = WatchRegistry::new(

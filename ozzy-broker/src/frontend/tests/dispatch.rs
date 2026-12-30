@@ -169,7 +169,7 @@ async fn run_shard(
 }
 
 async fn run_frontend(
-    mut context: FrontendContext,
+    mut frontend: ClientFrontend,
     binding: Binding,
     shard_threads: Vec<std::thread::ThreadId>,
     senders: Vec<(u32, ozzy_runtime::frontend::DataSender)>,
@@ -189,7 +189,7 @@ async fn run_frontend(
         message_bytes: 4096,
     };
     let mut dispatcher = Dispatcher::new(
-        context.local,
+        frontend.context.local,
         routes,
         senders,
         DispatcherLimits {
@@ -203,12 +203,12 @@ async fn run_frontend(
     )
     .unwrap();
     dispatcher.bind(binding).unwrap();
-    context.ready()?;
+    frontend.context.ready()?;
     let mut rejected = 0;
     for _ in 0..5 {
         let message = tokio::select! {
-            result = context.peer.recv() => result.unwrap(),
-            () = context.shutdown.closed() => return Ok(()),
+            result = frontend.peer.recv() => result.unwrap(),
+            () = frontend.context.shutdown.closed() => return Ok(()),
         };
         // Trusted inproc fixture owns bounded fresh 1 KiB frame buffers.
         // This is not a general charge for network receive allocations.
@@ -221,7 +221,7 @@ async fn run_frontend(
         }
     }
     delivered.send(rejected).unwrap();
-    context.shutdown.closed().await;
+    frontend.context.shutdown.closed().await;
     Ok(())
 }
 
@@ -267,7 +267,7 @@ async fn ordinary_peer_dispatch_preserves_healthy_shard_and_reserved_control_pro
         let frontend = start_on(
             frontend_plan(&plan, &endpoints),
             context.clone(),
-            move |context| run_frontend(context, binding, shard_threads, senders, delivered),
+            move |frontend| run_frontend(frontend, binding, shard_threads, senders, delivered),
         )
         .await
         .unwrap();

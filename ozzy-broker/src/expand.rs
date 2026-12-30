@@ -209,6 +209,7 @@ fn single(three: &ValidatedDeployment, broker: &str) -> Result<ValidatedDeployme
     config.cluster.expanded_from = None;
     config.brokers.retain(|name, _| name == broker);
     for kept in config.brokers.values_mut() {
+        kept.endpoints.broker_peer = None;
         kept.endpoints.follower_pub = None;
     }
     Ok(config.validate()?)

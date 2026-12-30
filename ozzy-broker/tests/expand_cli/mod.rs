@@ -23,7 +23,8 @@ fn config(directory: &Path, brokers: &[&str]) -> String {
         writeln!(text, "data_peer = {}", endpoint(1)).unwrap();
         writeln!(text, "reader_pub = {}", endpoint(2)).unwrap();
         if three {
-            writeln!(text, "follower_pub = {}", endpoint(3)).unwrap();
+            writeln!(text, "broker_peer = {}", endpoint(3)).unwrap();
+            writeln!(text, "follower_pub = {}", endpoint(4)).unwrap();
         }
         writeln!(text, "\n[brokers.{name}.devices.ssd]").unwrap();
         writeln!(text, "root = \"{}\"", directory.join(name).display()).unwrap();

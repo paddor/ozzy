@@ -148,7 +148,8 @@ fn production_bounds(
         || reader_effective * size > reader_bytes
         || row["live_readers"] != true
         || row["broker_omq_mode"] != "dedicated-io"
-        || row["broker_dispatch_threads"] != 1
+        || row["broker_dispatch_threads"]
+            != crate::native::dispatcher_threads(policy.brokers as usize)
         || row["effective_deployment"]["cluster"]["mode"] != policy.cluster
         || row["effective_deployment"]["topics"]["benchmark"]["partitions"] != partitions
         || row["effective_deployment"]["topics"]["benchmark"]["segment_bytes"] != segment
@@ -240,6 +241,7 @@ fn production_topology(row: &Value, config: &Value, partitions: u64, brokers: u6
     let expected = Topology {
         partitions,
         owners,
+        dispatchers: crate::native::dispatcher_threads(brokers as usize),
         io_threads,
         observed_io,
         backend,
@@ -255,6 +257,7 @@ struct Topology<'a> {
     partitions: u64,
     /// Application shards per broker.
     owners: u64,
+    dispatchers: usize,
     io_threads: u64,
     /// OMQ I/O threads seen in the broker's own thread set.
     observed_io: u64,
@@ -293,10 +296,10 @@ impl Topology<'_> {
             .ok_or("missing storage controller")?;
         if ids != (0..self.partitions).collect::<Vec<_>>()
             || topology["application_threads"] != self.owners
-            || topology["dispatcher_threads"] != 1
+            || topology["dispatcher_threads"] != self.dispatchers
             || topology["omq_io_threads"] != self.io_threads
             || topology["observed_threads"]["application"] != self.owners
-            || topology["observed_threads"]["dispatcher"] != 1
+            || topology["observed_threads"]["dispatcher"] != self.dispatchers
             || topology["observed_threads"]["omq_io"] != self.observed_io
             || controllers.len() != 1
             || controllers[0]["workers"]["backend"] != self.backend

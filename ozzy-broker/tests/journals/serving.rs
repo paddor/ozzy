@@ -374,6 +374,7 @@ async fn start_brokers(
     deployment: Vec<(CheckedConfig, BrokerIdentity)>,
 ) -> Vec<Broker> {
     let mut brokers = Vec::new();
+    let dispatchers = if deployment.len() == 1 { 1 } else { 2 };
     for (checked, local) in deployment {
         for device in checked.deployment.deployment().brokers[&checked.plan.name]
             .devices
@@ -386,7 +387,7 @@ async fn start_brokers(
         let expected_shards = checked.plan.shards.len();
         let broker = start_broker(runtime, checked, local).await;
         assert_eq!(broker.application_threads(), expected_shards);
-        assert_eq!(broker.dispatcher_threads(), 1);
+        assert_eq!(broker.dispatcher_threads(), dispatchers);
         brokers.push(broker);
     }
     brokers
