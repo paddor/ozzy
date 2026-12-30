@@ -155,7 +155,7 @@ fn publication_forwards_one_exact_prepared_lz4_group() {
     let publication = reader::decode_publication(packet, &metadata, &payload, limits).unwrap();
     assert_eq!(
         publication.payload_encoding,
-        ozzy_proto::append::PayloadEncoding::Lz4
+        reader::DeliveryEncoding::Whole(ozzy_proto::append::PayloadEncoding::Lz4)
     );
     assert_eq!(
         publication

@@ -36,6 +36,7 @@ enum WirePayload {
     Raw,
     RecordLz4,
     BatchLz4,
+    Batches,
 }
 
 fn message(encoding: WirePayload, limits: DataLimits, dropped: Arc<AtomicBool>) -> Message {
@@ -88,27 +89,26 @@ fn message(encoding: WirePayload, limits: DataLimits, dropped: Arc<AtomicBool>) 
                 )))
                 .unwrap();
         }
-        WirePayload::BatchLz4 => {
+        WirePayload::BatchLz4 | WirePayload::Batches => {
             let mut descriptor = [0; 24];
             descriptor[..16].copy_from_slice(id.as_bytes());
             descriptor[19] = 1;
             descriptor[23] = 64;
             let encoded = Bytes::from(lz4rip::block::compress(&[7; 64]));
+            let block = PreparedBlock {
+                descriptors: &descriptor,
+                decoded_bytes: 64,
+                body: &encoded,
+                encoded: 0..encoded.len(),
+            };
+            let lz4 = ozzy_proto::append::PayloadEncoding::Lz4;
             output.allow_shared_payload();
-            assert!(
-                output
-                    .extend_shared_prepared(
-                        ozzy_proto::append::PayloadEncoding::Lz4,
-                        PreparedBlock {
-                            descriptors: &descriptor,
-                            decoded_bytes: 64,
-                            body: &encoded,
-                            encoded: 0..encoded.len()
-                        },
-                        1
-                    )
-                    .unwrap()
-            );
+            let taken = if matches!(encoding, WirePayload::Batches) {
+                output.push_batch(lz4, block, 1)
+            } else {
+                output.extend_shared_prepared(lz4, block, 1)
+            };
+            assert_eq!(taken, Ok(true));
         }
     }
     let (header, shared) = output.finish_with_payload().unwrap();
@@ -139,6 +139,7 @@ fn decoded_record_alias_retains_the_original_frame_reservation() {
         WirePayload::Raw,
         WirePayload::RecordLz4,
         WirePayload::BatchLz4,
+        WirePayload::Batches,
     ] {
         let dropped = Arc::new(AtomicBool::new(false));
         let message = message(encoding, limits, dropped.clone());

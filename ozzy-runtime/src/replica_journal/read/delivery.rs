@@ -97,14 +97,14 @@ impl ReadDelivery {
 enum Taken {
     /// Over their stored backing where possible.
     Shared,
-    /// Unpacked, beside those of other small batches.
-    Unpacked,
+    /// Copied as stored, beside other small batches.
+    Kept,
 }
 
-/// A message carries one compressed producer block. Forward whole compressed batches
-/// unchanged: end the message before one (`Err(None)`), and wait for room
-/// (`Err(Some(_))`) rather than decompress a batch the reader's window can hold.
-/// Only small ones are unpacked, to share a message when there are `several`.
+/// Forward whole compressed batches unchanged. Small ones share a message when
+/// there are `several`. A large one goes alone, over its stored backing: end
+/// the message before it (`Err(None)`), and wait for room (`Err(Some(_))`)
+/// rather than decompress a batch the reader's window can hold.
 fn compressed_batch(
     span: &ozzy_journal_segment::RecordSpan<'_>,
     output: &RecordsEncoder<'_>,
@@ -121,7 +121,7 @@ fn compressed_batch(
         || bytes > remaining.envelope.max_payload_bytes
         || parts > remaining.max_parts;
     if several && !short && !span.goes_alone() {
-        return Ok(Taken::Unpacked);
+        return Ok(Taken::Kept);
     }
     if !output.is_empty() {
         return Err(None);
@@ -168,6 +168,18 @@ fn share_span(
         return Some(advance(cursor, span.len()).map(|()| span.len()));
     }
     None
+}
+
+/// Copy a whole compressed batch as stored. Returns the records delivered, or
+/// `None` to unpack it instead: as stored it can be larger.
+fn keep_batch(
+    span: &ozzy_journal_segment::RecordSpan<'_>,
+    output: &mut RecordsEncoder<'_>,
+    cursor: &mut PartitionReadCursor,
+) -> Option<Result<usize, PartitionReadError>> {
+    let (encoding, block) = span.whole_block()?;
+    (output.push_batch(encoding, block, span.len()) == Ok(true))
+        .then(|| advance(cursor, span.len()).map(|()| span.len()))
 }
 
 /// Deliver the leading records of `span` that fit the message one by one,
@@ -246,10 +258,12 @@ impl ResidentPartition {
                     return 0;
                 }
             };
-            if taken == Taken::Shared
-                && let Some(shared) = share_span(span, output, &mut self.cursor)
-            {
-                return shared.unwrap_or_else(|stop| {
+            let whole = match taken {
+                Taken::Shared => share_span(span, output, &mut self.cursor),
+                Taken::Kept => keep_batch(span, output, &mut self.cursor),
+            };
+            if let Some(whole) = whole {
+                return whole.unwrap_or_else(|stop| {
                     error = Some(stop);
                     0
                 });

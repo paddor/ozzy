@@ -151,7 +151,7 @@ struct CachedBatch {
 }
 
 /// Compressed batches below this decoded size share a message when several
-/// wait. A message costs far more than unpacking so little.
+/// wait. A message costs far more than copying so little.
 const OWN_MESSAGE_BYTES: usize = 16 * 1024;
 
 impl CachedBatch {

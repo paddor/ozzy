@@ -67,6 +67,9 @@
 - `ReplicaActor::with_storage_validation`, `StorageValidation` and what belongs to
   them are gone. No setting ever turned them on. `ReplicaJournal::check_storage`
   replaces them.
+- `RECORDS` and `RECORDS_PUB` have a new payload codec, 3, for several batches.
+  Readers and brokers must be of one version. `ozzy_proto::reader::Delivery`
+  holds a `DeliveryEncoding`.
 
 ### Added
 
@@ -218,6 +221,9 @@
 
 ### Changed
 
+- Small compressed batches stay compressed when several share a message to a
+  reader. The broker unpacked them before. Readers that catch up need 28% to
+  45% less traffic with batches of a few records.
 - Readers keep up when many producers each send small batches to many partitions.
   They fell behind for good from about 100,000 records per second: a broker had
   two live messages of a shard on their way at a time, sent each small batch by

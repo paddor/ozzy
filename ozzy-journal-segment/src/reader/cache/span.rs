@@ -20,10 +20,15 @@ impl<'a> RecordSpan<'a> {
         &self,
         maximum: usize,
     ) -> Option<(ozzy_proto::append::PayloadEncoding, PreparedBlock<'a>)> {
-        if self.range.start != 0
-            || self.range.end != self.batch.records.len()
-            || self.shared_backing_bytes? > maximum
-        {
+        if self.shared_backing_bytes? > maximum {
+            return None;
+        }
+        self.whole_block()
+    }
+
+    /// The same for a message that copies the payload.
+    pub fn whole_block(&self) -> Option<(ozzy_proto::append::PayloadEncoding, PreparedBlock<'a>)> {
+        if self.range.start != 0 || self.range.end != self.batch.records.len() {
             return None;
         }
         let prepared = self.batch.prepared.as_ref()?;
@@ -48,8 +53,8 @@ impl<'a> RecordSpan<'a> {
         self.range.start == 0
     }
 
-    /// Whether this is the start of a compressed batch too large to be unpacked
-    /// for a message with others.
+    /// Whether this is the start of a compressed batch too large to be copied
+    /// into a message with others.
     pub fn goes_alone(&self) -> bool {
         self.starts_batch() && self.batch.goes_alone()
     }
@@ -498,7 +503,8 @@ mod tests {
             ozzy_proto::decode_packet(&[&header, &metadata, &forwarded], limits.envelope).unwrap();
         let publication =
             ozzy_proto::reader::decode_publication(packet, &metadata, &forwarded, limits).unwrap();
-        assert_eq!(publication.payload_encoding, codec);
+        let whole = ozzy_proto::reader::DeliveryEncoding::Whole(codec);
+        assert_eq!(publication.payload_encoding, whole);
         assert_eq!(publication.records.len(), 1024);
     }
 }

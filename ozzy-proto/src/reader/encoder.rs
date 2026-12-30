@@ -1,11 +1,13 @@
 //! Incremental canonical-reader output, independent of stored batch boundaries.
 
 use super::{
-    CodecError, DataLimits, ENVELOPE_BYTES, Envelope, PublicationHeader, RecordHeader, data,
+    CodecError, DataLimits, ENVELOPE_BYTES, Envelope, PublicationHeader, RecordHeader, batches,
+    data,
 };
 
 use crate::layout;
 
+mod kept;
 mod shared;
 pub use shared::PreparedBlock;
 
@@ -26,6 +28,7 @@ pub struct RecordsEncoder<'a> {
     count_at: usize,
     shared_enabled: bool,
     shared: Option<shared::Payload>,
+    kept: Option<kept::Batches>,
 }
 
 impl<'a> RecordsEncoder<'a> {
@@ -110,6 +113,7 @@ impl<'a> RecordsEncoder<'a> {
             count_at,
             shared_enabled: false,
             shared: None,
+            kept: None,
         }
     }
 
@@ -150,7 +154,7 @@ impl<'a> RecordsEncoder<'a> {
                     self.limits
                         .envelope
                         .max_payload_bytes
-                        .saturating_sub(self.payload_bytes())
+                        .saturating_sub(self.payload_bytes_used())
                 },
             },
         }
@@ -178,6 +182,7 @@ impl<'a> RecordsEncoder<'a> {
             return Err(CodecError::Limit);
         }
         self.materialize()?;
+        let head = self.raw_head_bytes();
         let records = data::add(self.records, 1)?;
         data::record_count(records, self.first_offset, self.limits)?;
         let parts = data::add(self.parts, 1)?;
@@ -192,9 +197,11 @@ impl<'a> RecordsEncoder<'a> {
         )?;
         frame_capacity(
             self.payload,
-            data::add(self.payload.len(), payload.len())?,
+            data::sum(&[self.payload.len(), head, payload.len()])?,
             self.limits.envelope.max_payload_bytes,
         )?;
+        let decoded = self.decoded_with(payload.len())?;
+        self.open_raw()?;
         let mut descriptor = [0; 24];
         descriptor[..16].copy_from_slice(id.as_bytes());
         descriptor[19] = 1;
@@ -204,8 +211,7 @@ impl<'a> RecordsEncoder<'a> {
         self.records = records;
         self.parts = parts;
         layout::patch(self.metadata, self.count_at, (records as u32).to_be_bytes())?;
-        self.set_raw_payload_bytes()?;
-        Ok(())
+        self.added_raw(decoded)
     }
 
     /// Validate and append a chunk in one pass, without allocation growth.
@@ -228,23 +234,26 @@ impl<'a> RecordsEncoder<'a> {
         data::record_count(count, first, remaining)?;
         let total = data::add(self.records, count)?;
         data::count(total)?;
-        let before = (self.metadata.len(), self.payload.len());
-        let written = self
-            .write_entries(records)
-            .and_then(|parts| data::add(self.parts, parts));
-        let parts = match written {
-            Ok(parts) => parts,
+        let before = (self.metadata.len(), self.payload.len(), self.kept);
+        let written = self.open_raw().and_then(|()| {
+            let start = self.payload.len();
+            let parts = self.write_entries(records)?;
+            let decoded = self.decoded_with(self.payload.len().saturating_sub(start))?;
+            Ok((data::add(self.parts, parts)?, decoded))
+        });
+        let (parts, decoded) = match written {
+            Ok(written) => written,
             Err(error) => {
                 self.metadata.truncate(before.0);
                 self.payload.truncate(before.1);
+                self.kept = before.2;
                 return Err(error);
             }
         };
         self.records = total;
         self.parts = parts;
         layout::patch(self.metadata, self.count_at, (total as u32).to_be_bytes())?;
-        self.set_raw_payload_bytes()?;
-        Ok(())
+        self.added_raw(decoded)
     }
 
     fn write_entries<'b, P>(
@@ -362,31 +371,38 @@ impl<'a> RecordsEncoder<'a> {
         Ok((header, self.shared.map(shared::Payload::finish)))
     }
 
-    fn set_raw_payload_bytes(&mut self) -> Result<(), CodecError> {
-        let payload_bytes = self.payload_bytes();
-        self.set_payload_encoding(crate::append::PayloadEncoding::Raw, payload_bytes)?;
-        self.decoded_payload_bytes = payload_bytes;
-        Ok(())
+    /// The unpacked bytes of this message with `bytes` more, within its limit.
+    fn decoded_with(&self, bytes: usize) -> Result<usize, CodecError> {
+        let decoded = data::add(self.decoded_payload_bytes, bytes)?;
+        if decoded > self.limits.envelope.max_payload_bytes {
+            return Err(CodecError::Limit);
+        }
+        Ok(decoded)
     }
 
-    fn set_payload_encoding(
-        &mut self,
-        encoding: crate::append::PayloadEncoding,
-        decoded_bytes: usize,
-    ) -> Result<(), CodecError> {
+    /// Account for raw records at the end, with which the message has
+    /// `decoded` bytes.
+    fn added_raw(&mut self, decoded: usize) -> Result<(), CodecError> {
+        self.grow_raw()?;
+        let codec = match self.kept {
+            Some(_) => batches::TAG,
+            None => crate::append::PayloadEncoding::Raw as u8,
+        };
+        self.set_payload_codec(codec, decoded)
+    }
+
+    fn set_payload_codec(&mut self, codec: u8, decoded_bytes: usize) -> Result<(), CodecError> {
         let [a, b, c, d] = (decoded_bytes as u32).to_be_bytes();
-        layout::patch(
-            self.metadata,
-            self.encoding_at,
-            [encoding as u8, a, b, c, d],
-        )?;
+        layout::patch(self.metadata, self.encoding_at, [codec, a, b, c, d])?;
+        self.decoded_payload_bytes = decoded_bytes;
         Ok(())
     }
 
+    /// Whether the payload is one compressed block, which takes no more.
     fn has_encoded_payload(&self) -> bool {
-        self.metadata
-            .get(self.encoding_at)
-            .is_some_and(|&tag| tag != crate::append::PayloadEncoding::Raw as u8)
+        let raw = crate::append::PayloadEncoding::Raw as u8;
+        self.kept.is_none()
+            && (self.metadata.get(self.encoding_at)).is_some_and(|&codec| codec != raw)
     }
 }
 
