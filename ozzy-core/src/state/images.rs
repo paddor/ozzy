@@ -2,6 +2,8 @@
 
 mod group;
 
+pub use group::StagedIdentityIndex;
+
 use std::collections::VecDeque;
 
 use ozzy_journal::operation::OperationBody;
@@ -17,8 +19,8 @@ pub struct CanonicalImages<I = MemoryIdentityIndex> {
     committed: CanonicalState,
     speculative: CanonicalState,
     committed_identities: I,
-    /// Full speculative identity image, allocated only while a suffix exists.
-    speculative_identities: Option<I>,
+    /// Identities that only the accepted suffix claims.
+    pending_identities: MemoryIdentityIndex,
     pending: VecDeque<TransitionPlan>,
     pending_capacity: usize,
 }
@@ -52,7 +54,7 @@ impl<I> CanonicalImages<I> {
     ) -> Self {
         Self {
             speculative: committed.clone(),
-            speculative_identities: None,
+            pending_identities: MemoryIdentityIndex::new(usize::MAX),
             committed,
             committed_identities,
             pending: VecDeque::new(),
@@ -61,10 +63,7 @@ impl<I> CanonicalImages<I> {
     }
 }
 
-impl<I> CanonicalImages<I>
-where
-    I: IdentityIndex + Clone,
-{
+impl<I: IdentityIndex> CanonicalImages<I> {
     /// Application state through the confirmed canonical prefix.
     pub const fn committed(&self) -> &CanonicalState {
         &self.committed
@@ -80,12 +79,14 @@ where
         &self.committed_identities
     }
 
+    /// Identities that accepted operations claim and confirmed ones do not yet.
+    pub const fn pending_identities(&self) -> &MemoryIdentityIndex {
+        &self.pending_identities
+    }
+
     /// Identity index associated with accepted application state.
-    pub const fn speculative_identities(&self) -> &I {
-        match &self.speculative_identities {
-            Some(identities) => identities,
-            None => &self.committed_identities,
-        }
+    pub fn speculative_identities(&self) -> StagedIdentityIndex<'_, I> {
+        StagedIdentityIndex::new(&self.committed_identities, &self.pending_identities)
     }
 
     /// Accepted transitions still awaiting commitment.
@@ -103,7 +104,6 @@ where
         identities: I,
     ) -> Result<(), CanonicalImagesError> {
         if !self.pending.is_empty()
-            || self.speculative_identities.is_some()
             || self.committed.revision() != revision
             || self.speculative.revision() != revision
         {
@@ -113,24 +113,12 @@ where
         Ok(())
     }
 
-    /// Replace the committed and any speculative identity index with ones
-    /// derived from them, such as coverage narrowed to retained history. Both
-    /// change or neither does. The caller must keep every claim a later lookup
-    /// can reach; this supplies no storage or replication authority.
-    pub fn map_identity_indexes<E>(
-        &mut self,
-        mut map: impl FnMut(&I) -> Result<I, E>,
-    ) -> Result<(), E> {
-        let committed = map(&self.committed_identities)?;
-        let speculative = self
-            .speculative_identities
-            .as_ref()
-            .map(&mut map)
-            .transpose()?;
-        self.committed_identities = committed;
-        if speculative.is_some() {
-            self.speculative_identities = speculative;
-        }
+    /// Replace the committed identity index with one derived from it, such as
+    /// coverage narrowed to retained history. The caller must keep every claim
+    /// a later lookup can reach; this supplies no storage or replication
+    /// authority.
+    pub fn map_identity_index<E>(&mut self, map: impl FnOnce(&I) -> Result<I, E>) -> Result<(), E> {
+        self.committed_identities = map(&self.committed_identities)?;
         Ok(())
     }
 
@@ -145,16 +133,12 @@ where
         }
         let plan = self
             .speculative
-            .prepare(op_number, body, self.speculative_identities())?;
-        self.admit_plan(plan)
-    }
-
-    fn admit_plan(&mut self, plan: TransitionPlan) -> Result<(), CanonicalImagesError> {
-        self.speculative.apply(
-            plan.clone(),
-            self.speculative_identities
-                .get_or_insert_with(|| self.committed_identities.clone()),
-        )?;
+            .prepare(op_number, body, &self.speculative_identities())?;
+        self.speculative_identities()
+            .check_capacity(plan.identity_claims().len())
+            .map_err(StateError::from)?;
+        self.speculative
+            .apply(plan.clone(), &mut self.pending_identities)?;
         self.pending.push_back(plan);
         Ok(())
     }
@@ -190,11 +174,9 @@ where
         self.committed_identities
             .reserve_validated(&claims)
             .map_err(StateError::from)?;
+        self.pending_identities.release(&claims);
         for plan in self.pending.drain(..count) {
             self.committed.install_prepared(plan)?;
-        }
-        if self.pending.is_empty() {
-            self.speculative_identities = None;
         }
         Ok(())
     }
@@ -202,7 +184,7 @@ where
     /// Discard every accepted-only transition and return to committed state.
     pub fn discard_suffix(&mut self) {
         self.speculative.clone_from(&self.committed);
-        self.speculative_identities = None;
+        self.pending_identities.clear();
         self.pending.clear();
     }
 }

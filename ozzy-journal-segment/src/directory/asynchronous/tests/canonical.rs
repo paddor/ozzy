@@ -241,7 +241,7 @@ fn async_canonical_recovery_keeps_an_accepted_tail_out_of_committed_identities()
     let key = IdentityKey::operation(OperationId::from_bytes([3; 16]));
     drive(
         &mut controller,
-        images.speculative_identities().resolve(&[key]),
+        images.committed_identities().resolve(&[key]),
     )
     .unwrap();
     images.admit(5, &barrier(3)).unwrap();

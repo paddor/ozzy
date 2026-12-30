@@ -1,5 +1,4 @@
 use super::{JournalError, OwnedJournal, prefix};
-use ozzy_journal_segment::JournalIndexBoundary;
 
 /// Restore what an opened or installed log has beside its canonical state.
 pub(super) async fn restore_windows(owner: &mut OwnedJournal) -> Result<(), JournalError> {
@@ -11,26 +10,64 @@ pub(super) async fn restore_windows(owner: &mut OwnedJournal) -> Result<(), Jour
     Ok(())
 }
 
-impl OwnedJournal {
-    /// New control-operation identities held in memory and their fixed capacity.
-    /// APPEND retry sequences remain in writer state, outside this index.
-    pub fn identity_capacity(&self) -> Result<(usize, usize), JournalError> {
-        let overlay = self.images()?.speculative_identities().overlay();
-        Ok((overlay.len(), overlay.capacity()))
+/// Control-operation identities that a partition holds in memory. APPEND retry
+/// sequences remain in writer state, outside this index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::replica_journal) struct HeldIdentities {
+    pub(in crate::replica_journal) count: usize,
+    /// How many to hold once a sealed index could answer for some of them.
+    limit: usize,
+    /// Whether a segment was sealed since the last refresh.
+    pub(super) sealed: bool,
+}
+
+impl HeldIdentities {
+    /// How many more control operations to admit before a refresh. One lets go
+    /// of the identities in sealed segments only, so those of the active
+    /// segment never wait: the segment's size bounds them.
+    pub(in crate::replica_journal) const fn room(self) -> usize {
+        if self.sealed {
+            self.limit.saturating_sub(self.count)
+        } else {
+            usize::MAX
+        }
     }
 
-    /// A refresh rescans the active segment while this partition admits nothing,
-    /// so its stop grows with history. Background turns wait until the overlay
-    /// is half full; an exhausted overlay drains intake so the refresh can run.
+    const fn need_refresh(self) -> bool {
+        self.sealed && self.count >= self.limit.div_ceil(2)
+    }
+}
+
+impl OwnedJournal {
+    pub(in crate::replica_journal) fn held_identities(
+        &self,
+    ) -> Result<HeldIdentities, JournalError> {
+        let images = self.images()?;
+        let identities = images.committed_identities();
+        let covered = identities.snapshot().through().op_number;
+        let active = self.journal.readable()?.manifest().segments.last();
+        Ok(HeldIdentities {
+            count: identities.overlay().len() + images.pending_identities().len(),
+            limit: self.recovery.retained_identities,
+            sealed: active.is_some_and(|it| covered + 1 < it.first_chain.next_op_number()),
+        })
+    }
+
+    /// A refresh stops this partition while it reads the indexes of sealed
+    /// segments, so it waits until enough identities are held and background
+    /// jobs built the indexes, or gave up. Exhausted room drains intake, so
+    /// the refresh can run.
     pub(in crate::replica_journal) fn identity_refresh_due(&self) -> bool {
-        self.identity_capacity()
-            .is_ok_and(|(used, capacity)| used >= capacity.div_ceil(2))
+        self.held_identities()
+            .is_ok_and(HeldIdentities::need_refresh)
             && self.identity_refresh_ready()
+            && self.journal.ready().is_ok_and(|journal| {
+                ozzy_journal_segment::sealed_indexed(journal) || self.indexing.stopped(journal)
+            })
     }
 
     pub(in crate::replica_journal) fn identity_refresh_ready(&self) -> bool {
         self.images.is_some()
-            && self.identity_capacity().is_ok_and(|(used, _)| used != 0)
             && self.pending.is_empty()
             && self.writeback.require_idle().is_ok()
             && self.journal.ready().is_ok_and(|journal| {
@@ -49,21 +86,20 @@ impl OwnedJournal {
         if !self.identity_refresh_ready() {
             return Err(JournalError::CompletionMismatch);
         }
-        let identities = self.images()?.committed_identities().clone();
         self.faulted = true;
-        let snapshot = self
-            .journal
-            .ready_mut()?
-            .build_index_snapshot(JournalIndexBoundary::Written, self.recovery.index)
-            .await?;
-        if prefix(snapshot.through()) != self.applied {
-            return Err(JournalError::CompletionMismatch);
-        }
-        let replacement = identities.handoff(snapshot).await?;
-        self.images
+        let images = self
+            .images
             .as_mut()
-            .ok_or(JournalError::CompletionMismatch)?
-            .replace_settled_identity_index(self.applied.op.0, replacement)?;
+            .ok_or(JournalError::CompletionMismatch)?;
+        let identities = images.committed_identities();
+        let sealed = ozzy_journal_segment::capture_sealed(
+            self.journal.ready_mut()?,
+            identities.snapshot(),
+            self.recovery.index,
+        )
+        .await?;
+        let replacement = identities.handoff(sealed).await?;
+        images.replace_settled_identity_index(self.applied.op.0, replacement)?;
         self.faulted = false;
         Ok(())
     }

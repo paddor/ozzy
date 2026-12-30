@@ -15,6 +15,7 @@ use ozzy_journal::progress::JournalGeneration;
 pub struct Candidate {
     committed: CanonicalImages<JournalIdentityIndex>,
     selected: CanonicalState,
+    accepted: LogPosition,
     identities: JournalIdentityIndex,
     source: CurrentReference,
     generation: JournalGeneration,
@@ -101,6 +102,7 @@ impl Journal {
         Ok(Candidate {
             committed,
             selected,
+            accepted: accepted_position,
             identities: identities(accepted_snapshot, limits),
             source: self.current,
             generation: self.writer.durable_position().generation(),
@@ -118,8 +120,8 @@ impl Candidate {
         &self.committed
     }
     /// Canonical prefix accepted under this journal mode.
-    pub fn accepted_position(&self) -> LogPosition {
-        self.identities.snapshot().through()
+    pub const fn accepted_position(&self) -> LogPosition {
+        self.accepted
     }
 
     /// Pure activation after the consensus adapter publishes the whole-tail

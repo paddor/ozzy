@@ -10,7 +10,10 @@ pub(super) mod work;
 pub use pacing::ShardTurn;
 
 use super::commands::Gate;
-use super::{ClockReading, JournalError, OwnedJournal, owned::ImageLimits};
+use super::{
+    ClockReading, JournalError, OwnedJournal,
+    owned::{HeldIdentities, ImageLimits},
+};
 use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesOrdered};
 use std::{
     collections::VecDeque,
@@ -76,9 +79,7 @@ impl ControlCapacity {
     fn observe(owner: &OwnedJournal) -> Self {
         Self {
             accepted: owner.accepted().op.0,
-            available: owner
-                .identity_capacity()
-                .map_or(0, |(used, capacity)| capacity - used),
+            available: owner.held_identities().map_or(0, HeldIdentities::room),
         }
     }
 }

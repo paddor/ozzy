@@ -173,10 +173,9 @@ impl ActiveSegmentIndex {
         Ok((index, prefix))
     }
 
-    /// This index with control operations as its only rows, if it has others.
-    pub(crate) fn controls(&self) -> Option<Self> {
-        let image = self.image.controls()?;
-        Some(Self { image })
+    /// Rows of the control operations, sorted by ID, then number.
+    pub(crate) fn operations(&self) -> &[OperationIndexEntry] {
+        self.image.operations()
     }
 
     pub(crate) const fn source(&self) -> IndexSource {

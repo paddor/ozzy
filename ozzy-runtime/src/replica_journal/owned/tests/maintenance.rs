@@ -175,8 +175,10 @@ fn a_lazy_store_below_its_mark_keeps_no_retired_segment_as_the_spare() {
     drive(&mut controller, replica.journal.shutdown()).unwrap();
 }
 
+/// Identities of the active segment stay in memory: only a sealed index can
+/// answer for them. A refresh leaves building it to a job, unless that failed.
 #[test]
-fn owned_identity_refresh_frees_bounded_overlay_without_forgetting_old_controls() {
+fn owned_identity_refresh_frees_sealed_identities_without_forgetting_old_controls() {
     use ozzy_journal::operation::{CanonicalOperation, OperationKind};
     let (mut controller, io) = setup();
     let mut config = config("/primary", 7);
@@ -202,13 +204,46 @@ fn owned_identity_refresh_frees_bounded_overlay_without_forgetting_old_controls(
         assert!(drive(&mut controller, primary.journal.refresh_identities(pending)).is_err());
         assert!(!primary.journal.is_faulted());
         confirm(&mut primary, &backup);
-        assert_eq!(primary.journal.identity_capacity().unwrap(), (1, 1));
-        let ticket = primary.driver.begin_validation().unwrap();
+        let refresh = |controller: &mut Controller, primary: &mut Replica| {
+            let ticket = primary.driver.begin_validation().unwrap();
+            let refreshed = drive(controller, primary.journal.refresh_identities(ticket));
+            assert_eq!(refreshed.unwrap(), ticket);
+        };
+        refresh(&mut controller, &mut primary);
+        assert_eq!(primary.journal.held_identities().unwrap().count, 1);
         assert_eq!(
-            drive(&mut controller, primary.journal.refresh_identities(ticket)).unwrap(),
-            ticket
+            primary.journal.held_identities().unwrap().room(),
+            usize::MAX
         );
-        assert_eq!(primary.journal.identity_capacity().unwrap(), (0, 1));
+        assert!(!primary.journal.identity_refresh_due());
+
+        let roll = primary.journal.begin_roll(8).unwrap();
+        let done = drive(&mut controller, roll.publish());
+        primary.journal.complete_roll(done).unwrap();
+        assert_eq!(primary.journal.held_identities().unwrap().room(), 0);
+        assert!(!primary.journal.identity_refresh_due(), "no index yet");
+        let fails = number % 2 == 0;
+        let mut jobs = 0;
+        while let Some(work) = primary.journal.take_index_work() {
+            let done = drive_except(&mut controller, Box::pin(work.run()), None, |_| {
+                if fails {
+                    Effect::FailBefore(std::io::ErrorKind::Other)
+                } else {
+                    Effect::Normal
+                }
+            });
+            primary.journal.complete_index_work(done);
+            jobs += 1;
+        }
+        assert_ne!(jobs, 0);
+        assert!(primary.journal.identity_refresh_due());
+        refresh(&mut controller, &mut primary);
+        assert_eq!(primary.journal.held_identities().unwrap().count, 0);
+        assert_eq!(
+            primary.journal.held_identities().unwrap().room(),
+            usize::MAX
+        );
+        assert!(!primary.journal.identity_refresh_due());
         assert_eq!(
             primary.journal.images().unwrap().committed().revision(),
             number

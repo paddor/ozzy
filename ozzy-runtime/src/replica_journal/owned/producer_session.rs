@@ -87,17 +87,20 @@ impl OwnedJournal {
         let key = IdentityKey::operation(request.operation);
         let claim = {
             let images = self.images()?;
-            let identities = images.speculative_identities();
-            identities
+            images
+                .committed_identities()
                 .resolve(&[key])
                 .await
                 .map_err(|error| match error {
                     IdentityResolveError::Lookup(error) => JournalError::Index(error),
                     IdentityResolveError::Identity(error) => identity_error(error),
                 })?;
-            images
-                .speculative()
-                .live_claim(identities.lookup(key).map_err(identity_error)?)
+            images.speculative().live_claim(
+                images
+                    .speculative_identities()
+                    .lookup(key)
+                    .map_err(identity_error)?,
+            )
         };
         if let Some(claim) = claim {
             let original = if let Some(open) = self.writeback.producer_open(

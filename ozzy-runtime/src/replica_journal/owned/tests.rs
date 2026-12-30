@@ -77,7 +77,7 @@ impl OwnedJournal {
         if prefix(journal.written_position()?) != self.applied {
             return Err(JournalError::CompletionMismatch);
         }
-        if self.identity_capacity()?.0 != 0 {
+        if self.held_identities()?.count != 0 {
             self.refresh_settled_identities().await?;
         }
         Ok(ticket)

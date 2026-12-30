@@ -26,16 +26,12 @@ impl Journal {
     }
 }
 
-/// Identity index over `snapshot`, retaining the configured identities.
+/// Identity index over `snapshot`.
 pub(super) fn identities(
     snapshot: JournalIndexSnapshot,
     limits: CanonicalRecoveryLimits,
 ) -> JournalIdentityIndex {
-    JournalIdentityIndex::new(
-        snapshot,
-        limits.retained_identities,
-        limits.retained_identities,
-    )
+    JournalIdentityIndex::new(snapshot, limits.retained_identities)
 }
 
 /// What `op` changes in `state`, which holds all before it, and the identity it

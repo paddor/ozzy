@@ -12,8 +12,10 @@ use crate::{
     JournalIdentityHandoffError, JournalIndexError, JournalIndexSnapshot, SegmentReference,
 };
 
-/// One immutable persistent prefix, bounded resolved lookups, and bounded new
-/// claims. Clones share immutable files, not overlays or resolved-key sets.
+/// The indexes of sealed segments, bounded resolved lookups, and the claims
+/// that no sealed index of this one covers: those of the active segment, and
+/// of segments sealed since the last handoff. Clones share immutable files,
+/// not overlays or resolved-key sets.
 #[derive(Debug, Clone)]
 pub struct Index {
     snapshot: Rc<JournalIndexSnapshot>,
@@ -23,26 +25,22 @@ pub struct Index {
 }
 
 impl Index {
-    /// Bind an exact captured journal index to a bounded in-memory identity overlay.
-    /// Of the active segment it keeps the control operations.
-    pub fn new(
-        snapshot: JournalIndexSnapshot,
-        overlay_capacity: usize,
-        lookup_capacity: usize,
-    ) -> Self {
+    /// Bind an exact captured journal index. The claims of the active segment
+    /// move to memory.
+    pub fn new(snapshot: JournalIndexSnapshot, lookup_capacity: usize) -> Self {
         Self {
-            snapshot: Rc::new(snapshot.controls()),
-            overlay: MemoryIdentityIndex::new(overlay_capacity),
+            overlay: MemoryIdentityIndex::holding(snapshot.active_claims()),
+            snapshot: Rc::new(snapshot.sealed_only()),
             resolved: RefCell::new(HashMap::new()),
             lookup_capacity,
         }
     }
 
-    /// Borrow the captured journal-index source, for control operations.
+    /// Borrow the captured indexes of sealed segments.
     pub fn snapshot(&self) -> &JournalIndexSnapshot {
         &self.snapshot
     }
-    /// Borrow bounded identity claims not yet represented by the captured disk index.
+    /// Borrow the claims that the captured indexes do not cover.
     pub const fn overlay(&self) -> &MemoryIdentityIndex {
         &self.overlay
     }
@@ -96,10 +94,12 @@ impl Index {
         })
     }
 
-    /// Replace persistent coverage only after exact lineage and every overlay
-    /// claim have been checked. Resolved negatives never cross the handoff.
+    /// Let `replacement`, a capture of every sealed segment, answer for the
+    /// claims it covers. The rest stay in memory. Lineage is checked, and that
+    /// the replacement knows each identity that leaves. Resolved negatives
+    /// never cross the handoff.
     pub async fn handoff(
-        self,
+        &self,
         replacement: JournalIndexSnapshot,
     ) -> Result<Self, JournalIdentityHandoffError> {
         if replacement.identity() != self.snapshot.identity()
@@ -110,22 +110,19 @@ impl Index {
         {
             return Err(JournalIdentityHandoffError::SnapshotMismatch);
         }
-        // In op order: index reads stay sequential, and the schedule does not
-        // depend on hash order.
-        let mut claims: Vec<_> = self.overlay.claims().collect();
-        claims.sort_unstable_by_key(|claim| claim.op_number);
-        for claim in claims {
-            match replacement.identity_claim(claim.key()).await? {
-                Some(persisted) if persisted == claim => {}
-                Some(_) => return Err(JournalIdentityHandoffError::ClaimMismatch),
-                None => return Err(JournalIdentityHandoffError::ClaimMissing),
-            }
+        let covered = replacement.through().op_number;
+        if self.overlay.claims().any(|claim| {
+            claim.op_number <= covered && replacement.lacks_operation(claim.operation_id)
+        }) {
+            return Err(JournalIdentityHandoffError::ClaimMissing);
         }
-        Ok(Self::new(
-            replacement,
-            self.overlay.capacity(),
-            self.lookup_capacity,
-        ))
+        let kept = self.overlay.claims().filter(|it| it.op_number > covered);
+        Ok(Self {
+            overlay: MemoryIdentityIndex::holding(kept),
+            snapshot: Rc::new(replacement),
+            resolved: RefCell::new(HashMap::new()),
+            lookup_capacity: self.lookup_capacity,
+        })
     }
 }
 

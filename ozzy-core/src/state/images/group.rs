@@ -8,10 +8,7 @@ use super::super::{
 };
 use super::{CanonicalImages, CanonicalImagesError, PreparedCanonicalGroup};
 
-impl<I> CanonicalImages<I>
-where
-    I: IdentityIndex + Clone,
-{
+impl<I: IdentityIndex> CanonicalImages<I> {
     /// Validate a group without cloning retained identity history.
     ///
     /// The returned plans remain valid only while this image stays unchanged.
@@ -77,7 +74,7 @@ where
         }
         // Later operations see earlier ones through a copy of what they read.
         let mut changed = None;
-        let mut identities = StagedIdentityIndex::new(self.speculative_identities());
+        let mut identities = self.speculative_identities();
         let mut plans = Vec::with_capacity(count);
         for (index, item) in items.clone().enumerate() {
             let candidate = changed.as_ref().unwrap_or(&self.speculative);
@@ -118,9 +115,9 @@ where
             .iter()
             .flat_map(|plan| plan.identity_claims().iter().copied())
             .collect::<Vec<_>>();
-        self.speculative_identities
-            .get_or_insert_with(|| self.committed_identities.clone())
-            .reserve_validated(&claims)
+        self.speculative_identities()
+            .check_capacity(claims.len())
+            .and_then(|()| self.pending_identities.reserve_validated(&claims))
             .map_err(StateError::from)?;
         for plan in prepared.plans {
             self.speculative.install_prepared_copy(&plan)?;
@@ -130,16 +127,20 @@ where
     }
 }
 
+/// The accepted image's identities: committed claims under those of the
+/// accepted suffix, and of the operations being prepared. The newest wins.
 #[derive(Debug)]
-struct StagedIdentityIndex<'a, I> {
-    base: &'a I,
+pub struct StagedIdentityIndex<'a, I> {
+    committed: &'a I,
+    pending: &'a MemoryIdentityIndex,
     claims: MemoryIdentityIndex,
 }
 
 impl<'a, I> StagedIdentityIndex<'a, I> {
-    fn new(base: &'a I) -> Self {
+    pub(super) fn new(committed: &'a I, pending: &'a MemoryIdentityIndex) -> Self {
         Self {
-            base,
+            committed,
+            pending,
             claims: MemoryIdentityIndex::new(usize::MAX),
         }
     }
@@ -147,15 +148,16 @@ impl<'a, I> StagedIdentityIndex<'a, I> {
 
 impl<I: IdentityIndex> IdentityIndex for StagedIdentityIndex<'_, I> {
     fn lookup(&self, key: IdentityKey) -> Result<Option<IdentityClaim>, IdentityIndexError> {
-        if let Some(claim) = self.claims.get(key) {
-            return Ok(Some(claim));
+        match self.claims.get(key).or_else(|| self.pending.get(key)) {
+            Some(claim) => Ok(Some(claim)),
+            None => self.committed.lookup(key),
         }
-        self.base.lookup(key)
     }
 
     fn check_capacity(&self, additional: usize) -> Result<(), IdentityIndexError> {
-        self.base
-            .check_capacity(self.claims.len().saturating_add(additional))
+        let uncommitted = self.pending.len().saturating_add(self.claims.len());
+        self.committed
+            .check_capacity(uncommitted.saturating_add(additional))
     }
 
     fn reserve_validated(&mut self, claims: &[IdentityClaim]) -> Result<(), IdentityIndexError> {

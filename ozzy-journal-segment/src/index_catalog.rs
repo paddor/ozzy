@@ -63,6 +63,24 @@ impl IndexCache {
         }
     }
 
+    /// Take over what `other` holds of the index of `source`, which is at
+    /// `held` there and at `at` here.
+    fn adopt(&mut self, at: usize, other: &mut Self, held: usize, source: IndexSource) {
+        if let Some(filter) = other.filters.get_mut(held).and_then(Option::take) {
+            other.filtered_ids -= filter.0.len();
+            if filter.0.len() <= OPERATION_FILTER_IDS - self.filtered_ids {
+                self.filtered_ids += filter.0.len();
+                self.filters[at] = Some(filter);
+            }
+        }
+        let hot = other.hot.iter().position(|index| index.source() == source);
+        if let Some(index) = hot.and_then(|hot| other.hot.remove(hot))
+            && self.hot.len() < HOT_INDEX_CAPACITY
+        {
+            self.hot.push_back(index);
+        }
+    }
+
     /// Keep the operation filter of the index at `at` while the budget allows.
     fn filter(&mut self, at: usize, index: &crate::SegmentIndex) {
         self.filter_ids(at, index.operation_ids());
