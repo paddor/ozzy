@@ -395,7 +395,7 @@ pub(super) async fn setup_shared_directory_profile(
     );
     let harness = Harness {
         local: authority.primary,
-        service,
+        service: Box::new(service),
         input,
         waiting: None,
         session: None,
@@ -408,7 +408,7 @@ pub(super) async fn setup_shared_directory_profile(
         publications: std::collections::VecDeque::new(),
         compressed_appends: 0,
         controller,
-        actors,
+        actors: Box::new(actors),
         group,
         groups,
         held_io: BTreeSet::new(),
