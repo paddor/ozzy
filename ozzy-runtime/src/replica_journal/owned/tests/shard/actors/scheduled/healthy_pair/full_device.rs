@@ -80,10 +80,11 @@ impl Cluster {
         });
     }
 
-    /// Leave `bytes` free on the device.
-    pub(super) fn leave_free(&mut self, bytes: usize) {
+    /// Leave `bytes` free on the device. Returns how many are in use.
+    pub(super) fn leave_free(&mut self, bytes: usize) -> usize {
         let used = self.controller.image().used_space();
         self.controller.limit_space(Some(used + bytes));
+        used
     }
 
     /// Let up to `count` hundredths of a second pass, until `done`.
@@ -94,6 +95,16 @@ impl Cluster {
             CLOCK.set(CLOCK.get() + 10);
             self.steps(1);
             done(self)
+        })
+    }
+
+    /// Whether the copy waits for room for three seconds. `bytes` were free when
+    /// the device had `used`. Something else takes what gets free since.
+    fn keeps_waiting(&mut self, mut used: usize, bytes: usize) -> bool {
+        (0..300).all(|_| {
+            used = used.min(self.controller.image().used_space());
+            self.controller.limit_space(Some(used + bytes));
+            !self.pass(1, |cluster| !cluster.waits_for_room(COPY))
         })
     }
 
@@ -137,12 +148,12 @@ fn fill_at_every_moment(prepare: fn() -> Cluster, free: usize, stride: usize) {
             assert!(steps > 50, "{steps}");
             break;
         }
-        cluster.leave_free(free);
+        let used = cluster.leave_free(free);
         if cluster.pass(300, |cluster| cluster.waits_for_room(COPY)) {
             waited += 1;
             // It says so once, not each time that it tries.
-            let stopped = cluster.pass(300, |cluster| !cluster.waits_for_room(COPY));
-            assert!(!stopped, "after {steps} steps: {:#?}", cluster.statuses());
+            let waits = cluster.keeps_waiting(used, free);
+            assert!(waits, "after {steps} steps: {:#?}", cluster.statuses());
         }
         cluster.controller.limit_space(None);
         cluster.goes_on(&format!("after {steps} steps"));
