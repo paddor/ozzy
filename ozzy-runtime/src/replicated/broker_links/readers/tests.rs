@@ -57,15 +57,38 @@ impl Readers {
     }
 
     /// Take a slot, then install the inbox as the driver does.
-    fn register(
+    fn register(&self, id: SubscriptionId, prefix: Bytes) -> Result<Input, BrokerLinkError> {
+        self.install(id, prefix, Arc::default())
+    }
+
+    fn install(
         &self,
-        context: &omq_tokio::Context,
         id: SubscriptionId,
         prefix: Bytes,
-    ) -> Result<Arc<Inbox>, BrokerLinkError> {
-        let input = std::sync::Arc::new(crate::signal::StateSignal::default());
-        let inbox = self.admission.inbox(context, id, input)?;
-        Ok(self.registry.register(Registration { inbox, prefix }))
+        changed: Arc<StateSignal>,
+    ) -> Result<Input, BrokerLinkError> {
+        let (input, lanes) = self.admission.inbox(id, changed)?;
+        let inbox = input.inbox.clone();
+        let registration = Registration {
+            inbox,
+            lanes,
+            prefix,
+        };
+        self.registry.register(registration);
+        Ok(input)
+    }
+
+    /// Push replay or a publication to one inbox, as the driver does.
+    fn push(&self, input: &Input, message: &Message, live: bool) -> bool {
+        let id = input.inbox.id;
+        if live {
+            let mut live = self.registry.live.borrow_mut();
+            let lane = live.values_mut().find_map(|lanes| lanes.get_mut(&id));
+            lane.unwrap().push(message)
+        } else {
+            let mut replay = self.registry.replay.borrow_mut();
+            replay.get_mut(&id).unwrap().push(message)
+        }
     }
 }
 
@@ -73,51 +96,38 @@ fn readers() -> Readers {
     Readers::new(&config())
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn input_rings_only_its_reader_and_freed_capacity_only_a_waiter() {
-    use crate::signal::StateSignal;
-    let context = omq_tokio::Context::new();
+#[test]
+fn input_rings_only_its_reader_and_freed_capacity_only_a_waiter() {
     let readers = readers();
     let (ours, theirs) = (
         Arc::new(StateSignal::default()),
         Arc::new(StateSignal::default()),
     );
-    let inbox = readers
-        .admission
-        .inbox(&context, SubscriptionId::new(), ours.clone())
-        .unwrap();
-    let prefix = Bytes::from_static(b"prefix");
-    let inbox = readers.registry.register(Registration { inbox, prefix });
-    let other = readers
-        .admission
-        .inbox(&context, SubscriptionId::new(), theirs.clone())
-        .unwrap();
-    let prefix = Bytes::from_static(b"other");
-    let _other = readers.registry.register(Registration {
-        inbox: other,
-        prefix,
-    });
-    inbox.initialize().await.unwrap();
-    select(&inbox, 1);
+    let install = |prefix, changed: &Arc<StateSignal>| {
+        let prefix = Bytes::from_static(prefix);
+        (readers.install(SubscriptionId::new(), prefix, changed.clone())).unwrap()
+    };
+    let mut input = install(b"prefix", &ours);
+    let _other = install(b"other", &theirs);
+    select(&input, 1);
     let shared = &readers.admission.freed.changed;
     let (before, quiet, idle) = (ours.generation(), theirs.generation(), shared.generation());
-    assert!(inbox.push(&records(&inbox, 1, 0), false));
+    assert!(readers.push(&input, &records(&input, 1, 0), false));
     assert!(ours.generation() > before, "input rings its reader");
     assert_eq!(theirs.generation(), quiet, "another reader stays asleep");
     // Nobody waits for the slot and frames this frees.
-    let current = Some(subscription(&inbox, 1));
-    drop(inbox.pop(current).unwrap());
+    let current = Some(subscription(&input, 1));
+    drop(input.pop(current).unwrap());
     assert_eq!(shared.generation(), idle, "unwanted capacity rings nobody");
     // A waiter hears the next release.
-    assert!(inbox.push(&records(&inbox, 1, 1), false));
+    assert!(readers.push(&input, &records(&input, 1, 1), false));
     readers.admission.freed.want();
-    drop(inbox.pop(current).unwrap());
+    drop(input.pop(current).unwrap());
     assert!(shared.generation() > idle, "a waiter hears freed capacity");
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_does_not() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_does_not() {
     for brokers in [1, 3] {
         let mut config = config();
         config.brokers = (0..brokers)
@@ -140,7 +150,6 @@ async fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_
             .map(|index| {
                 readers
                     .register(
-                        &context,
                         SubscriptionId::from_bytes([index + 10; 16]),
                         Bytes::from_static(b"prefix"),
                     )
@@ -150,7 +159,6 @@ async fn declared_reader_reservation_admits_all_subscriptions_and_one_byte_less_
         assert!(
             readers
                 .register(
-                    &context,
                     SubscriptionId::from_bytes([20; 16]),
                     Bytes::from_static(b"prefix")
                 )
@@ -214,23 +222,23 @@ fn broker() -> NodeId {
     NodeId::from_bytes([2; 16])
 }
 
-fn subscription(inbox: &Inbox, generation: u128) -> reader::Subscription {
+fn subscription(input: &Input, generation: u128) -> reader::Subscription {
     reader::Subscription {
-        id: inbox.id,
+        id: input.inbox.id,
         generation,
     }
 }
 
 /// Select `generation` as the driver does when it sends its SUBSCRIBE.
-fn select(inbox: &Inbox, generation: u128) {
-    inbox.select(
+fn select(input: &Input, generation: u128) {
+    input.inbox.select(
         Sent {
             broker: broker(),
             session: LinkSessionId::from_bytes([6; 16]),
             request: RequestId::from_bytes(generation.to_be_bytes()),
         },
         reader::Subscribed {
-            subscription: subscription(inbox, generation),
+            subscription: subscription(input, generation),
             source: source(),
             resolved_offset: 0,
             confirmed_end: 0,
@@ -239,7 +247,7 @@ fn select(inbox: &Inbox, generation: u128) {
 }
 
 /// One replay frame of `generation`.
-fn records(inbox: &Inbox, generation: u128, offset: u64) -> Message {
+fn records(input: &Input, generation: u128, offset: u64) -> Message {
     let mut metadata = Vec::with_capacity(1024);
     let mut payload = Vec::with_capacity(1024);
     let mut output = reader::RecordsEncoder::new(
@@ -251,7 +259,7 @@ fn records(inbox: &Inbox, generation: u128, offset: u64) -> Message {
             session: Some(LinkSessionId::from_bytes([6; 16])),
         },
         reader::RecordHeader {
-            subscription: subscription(inbox, generation),
+            subscription: subscription(input, generation),
             source: source(),
             first_offset: offset,
         },
@@ -267,184 +275,176 @@ fn records(inbox: &Inbox, generation: u128, offset: u64) -> Message {
     crate::native_frames::message(broker().as_bytes(), header, &metadata, Bytes::from(payload))
 }
 
-async fn inbox(readers: &Readers, context: &omq_tokio::Context) -> Arc<Inbox> {
-    let inbox = readers
-        .register(
-            context,
-            SubscriptionId::new(),
-            Bytes::from_static(b"prefix"),
-        )
-        .unwrap();
-    inbox.initialize().await.unwrap();
-    inbox
+fn inbox(readers: &Readers) -> Input {
+    readers
+        .register(SubscriptionId::new(), Bytes::from_static(b"prefix"))
+        .unwrap()
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn replay_live_and_rejection_capacity_stay_separate_from_retained_aliases() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn replay_live_and_rejection_capacity_stay_separate_from_retained_aliases() {
     let readers = readers();
-    let inbox = readers
-        .register(
-            &context,
-            SubscriptionId::new(),
-            Bytes::from_static(b"prefix"),
-        )
+    let (mut input, lanes) = readers
+        .admission
+        .inbox(SubscriptionId::new(), Arc::default())
         .unwrap();
     assert!(
-        !inbox.can_subscribe(),
-        "bootstrap must finish before replay admission"
+        !input.can_subscribe(),
+        "the driver must know the inbox before its records come"
     );
-    inbox.initialize().await.unwrap();
-    select(&inbox, 1);
-    let first = Some(subscription(&inbox, 1));
-    let replay = records(&inbox, 1, 0);
+    readers.registry.register(Registration {
+        inbox: input.inbox.clone(),
+        lanes,
+        prefix: Bytes::from_static(b"prefix"),
+    });
+    select(&input, 1);
+    let first = Some(subscription(&input, 1));
+    let replay = records(&input, 1, 0);
     let live = publication(0);
-    assert!(inbox.push(&replay, false));
-    assert!(!inbox.push(&replay, false), "one queued replay frame");
-    assert!(inbox.push(&live, true), "live has its own queue");
-    assert!(!inbox.push(&live, true), "one queued live frame");
-    inbox.reject(&live);
-    let popped = inbox.pop(first).unwrap();
+    assert!(readers.push(&input, &replay, false));
+    assert!(
+        !readers.push(&input, &replay, false),
+        "one queued replay frame"
+    );
+    assert!(readers.push(&input, &live, true), "live has its own queue");
+    assert!(!readers.push(&input, &live, true), "one queued live frame");
+    input.inbox.reject(&live);
+    let popped = input.pop(first).unwrap();
     let alias = popped.part_bytes(3).unwrap();
     drop(popped);
     assert!(
-        inbox.can_subscribe(),
+        input.can_subscribe(),
         "a retained alias still leaves capacity for a subscription"
     );
     assert!(
-        inbox.pop(first).is_some(),
+        input.pop(first).is_some(),
         "rejection is independent of a full live lane"
     );
-    assert!(inbox.push(&replay, false));
-    inbox.clear();
-    assert!(inbox.pop(first).is_none());
-    assert!(inbox.push(&replay, false), "late replay after a clear");
+    assert!(readers.push(&input, &replay, false));
+    input.clear();
+    assert!(input.pop(first).is_none());
     assert!(
-        inbox.can_subscribe(),
+        readers.push(&input, &replay, false),
+        "late replay after a clear"
+    );
+    assert!(
+        input.can_subscribe(),
         "a full old replay lane must allow a replacement subscription"
     );
-    select(&inbox, 2);
+    select(&input, 2);
     assert!(
-        inbox.pop(Some(subscription(&inbox, 2))).is_none(),
+        input.pop(Some(subscription(&input, 2))).is_none(),
         "the replacement drops old replay"
     );
     assert!(
-        inbox.publication().is_some(),
+        input.publication().is_some(),
         "dropping replay preserves live repair evidence"
     );
     assert_eq!(alias.as_ref(), replay.part_slice(3).unwrap());
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn replacement_reclaims_stale_replay_backing_but_waits_for_application_aliases() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn replacement_reclaims_stale_replay_backing_but_waits_for_application_aliases() {
     let readers = readers();
-    let inbox = inbox(&readers, &context).await;
-    select(&inbox, 1);
+    let mut input = inbox(&readers);
+    select(&input, 1);
     let live = publication(0);
     let mut aliases = Vec::new();
     for _ in 1..frame_slots(readers.admission.queue) {
-        assert!(inbox.push(&live, true));
-        aliases.push(inbox.publication().unwrap().part_bytes(3).unwrap());
+        assert!(readers.push(&input, &live, true));
+        aliases.push(input.publication().unwrap().part_bytes(3).unwrap());
     }
-    assert!(inbox.push(&records(&inbox, 1, 0), false));
+    assert!(readers.push(&input, &records(&input, 1, 0), false));
     assert!(
-        inbox.can_subscribe(),
+        input.can_subscribe(),
         "replacement can reclaim queued replay even with no free frame backing"
     );
-    select(&inbox, 2);
-    let current = Some(subscription(&inbox, 2));
-    let fresh = records(&inbox, 2, 0);
-    assert!(!inbox.push(&fresh, false), "stale replay holds the backing");
+    select(&input, 2);
+    let current = Some(subscription(&input, 2));
+    let fresh = records(&input, 2, 0);
     assert!(
-        inbox.pop(current).is_none(),
+        !readers.push(&input, &fresh, false),
+        "stale replay holds the backing"
+    );
+    assert!(
+        input.pop(current).is_none(),
         "the opening cursor drops stale replay"
     );
-    assert!(inbox.push(&fresh, false), "old backing was reclaimed");
-    aliases.push(inbox.pop(current).unwrap().part_bytes(3).unwrap());
     assert!(
-        !inbox.can_subscribe(),
+        readers.push(&input, &fresh, false),
+        "old backing was reclaimed"
+    );
+    aliases.push(input.pop(current).unwrap().part_bytes(3).unwrap());
+    assert!(
+        !input.can_subscribe(),
         "application aliases still retain every frame permit"
     );
     drop(aliases);
-    assert!(inbox.can_subscribe());
+    assert!(input.can_subscribe());
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn stale_replay_ahead_of_an_opening_generation_is_dropped_not_delivered() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn stale_replay_ahead_of_an_opening_generation_is_dropped_not_delivered() {
     let mut config = config();
     config.reader.as_mut().unwrap().queue_messages = 2;
     let readers = Readers::new(&config);
-    let inbox = inbox(&readers, &context).await;
-    select(&inbox, 1);
-    assert!(inbox.push(&records(&inbox, 1, 0), false));
+    let mut input = inbox(&readers);
+    select(&input, 1);
+    assert!(readers.push(&input, &records(&input, 1, 0), false));
     // The cursor replaced the subscription before it read the old frame.
-    select(&inbox, 2);
-    let fresh = records(&inbox, 2, 7);
-    assert!(inbox.push(&fresh, false));
-    let early = inbox.pop(Some(subscription(&inbox, 2))).unwrap();
+    select(&input, 2);
+    let fresh = records(&input, 2, 7);
+    assert!(readers.push(&input, &fresh, false));
+    let early = input.pop(Some(subscription(&input, 2))).unwrap();
     assert_eq!(early.part_slice(1), fresh.part_slice(1));
     assert_eq!(early.part_slice(2), fresh.part_slice(2));
-    assert!(inbox.pop(Some(subscription(&inbox, 2))).is_none());
-    assert!(inbox.push(&records(&inbox, 2, 8), false));
+    assert!(input.pop(Some(subscription(&input, 2))).is_none());
+    assert!(readers.push(&input, &records(&input, 2, 8), false));
     assert!(
-        inbox.pop(None).is_none(),
+        input.pop(None).is_none(),
         "with no subscription, all replay is stale"
     );
-    assert!(inbox.pop(Some(subscription(&inbox, 2))).is_none());
+    assert!(input.pop(Some(subscription(&input, 2))).is_none());
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_rejection_answers_only_the_generation_it_ended() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn a_rejection_answers_only_the_generation_it_ended() {
     let readers = readers();
-    let inbox = inbox(&readers, &context).await;
+    let mut input = inbox(&readers);
     let refusal = publication(0);
-    select(&inbox, 1);
-    inbox.reject(&refusal);
-    select(&inbox, 2);
-    let current = Some(subscription(&inbox, 2));
+    select(&input, 1);
+    input.inbox.reject(&refusal);
+    select(&input, 2);
+    let current = Some(subscription(&input, 2));
     assert!(
-        inbox.pop(current).is_none(),
+        input.pop(current).is_none(),
         "a refusal of the replaced generation is stale"
     );
-    inbox.reject(&refusal);
-    assert!(inbox.pop(current).is_some());
+    input.inbox.reject(&refusal);
+    assert!(input.pop(current).is_some());
     assert!(
-        !inbox.unselect(subscription(&inbox, 1)),
+        !input.inbox.unselect(subscription(&input, 1)),
         "an old UNSUBSCRIBE keeps the replacement"
     );
-    assert!(inbox.unselect(subscription(&inbox, 2)));
-    assert!(inbox.selected().is_none());
-    inbox.reject(&refusal);
+    assert!(input.inbox.unselect(subscription(&input, 2)));
+    assert!(input.inbox.selected().is_none());
+    input.inbox.reject(&refusal);
     assert!(
-        inbox.pop(current).is_none(),
+        input.pop(current).is_none(),
         "nothing selected, nothing refused"
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
     let readers = readers();
     let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
-    let slow = readers
-        .register(
-            &context,
-            SubscriptionId::from_bytes([10; 16]),
-            prefix.clone(),
-        )
+    let mut slow = readers
+        .register(SubscriptionId::from_bytes([10; 16]), prefix.clone())
         .unwrap();
-    let healthy = readers
-        .register(
-            &context,
-            SubscriptionId::from_bytes([11; 16]),
-            prefix.clone(),
-        )
+    let mut healthy = readers
+        .register(SubscriptionId::from_bytes([11; 16]), prefix.clone())
         .unwrap();
-    slow.initialize().await.unwrap();
-    healthy.initialize().await.unwrap();
     assert_eq!(
         readers.registry.prefixes().len(),
         1,
@@ -472,37 +472,31 @@ async fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
     drop((last, healthy));
     assert!(
         readers
-            .register(
-                &context,
-                SubscriptionId::from_bytes([12; 16]),
-                prefix.clone()
-            )
+            .register(SubscriptionId::from_bytes([12; 16]), prefix.clone())
             .is_err()
     );
     drop(alias);
     let next = readers
-        .register(&context, SubscriptionId::from_bytes([12; 16]), prefix)
+        .register(SubscriptionId::from_bytes([12; 16]), prefix)
         .unwrap();
     drop((held, slow, next));
     assert!(readers.registry.prefixes().is_empty());
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn publications_validate_broker_and_prefix_before_copying_opaque_payloads() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn publications_validate_broker_and_prefix_before_copying_opaque_payloads() {
     let readers = readers();
     let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
-    let inbox = readers
-        .register(&context, SubscriptionId::from_bytes([10; 16]), prefix)
+    let mut input = readers
+        .register(SubscriptionId::from_bytes([10; 16]), prefix)
         .unwrap();
-    inbox.initialize().await.unwrap();
     let message = publication(0);
     readers.registry.publication(
         NodeId::from_bytes([9; 16]),
         &message,
         EnvelopeLimits::default(),
     );
-    assert!(inbox.publication().is_none());
+    assert!(input.publication().is_none());
     let foreign = Message::multipart([
         Bytes::from_static(b"other-prefix"),
         message.part_bytes(1).unwrap(),
@@ -514,13 +508,13 @@ async fn publications_validate_broker_and_prefix_before_copying_opaque_payloads(
         &foreign,
         EnvelopeLimits::default(),
     );
-    assert!(inbox.publication().is_none());
+    assert!(input.publication().is_none());
     readers.registry.publication(
         NodeId::from_bytes([2; 16]),
         &message,
         EnvelopeLimits::default(),
     );
-    let copied = inbox.publication().unwrap();
+    let copied = input.publication().unwrap();
     assert_eq!(copied.part_slice(3), message.part_slice(3));
     assert_ne!(
         copied.part_bytes(3).unwrap().as_ptr(),
@@ -528,24 +522,17 @@ async fn publications_validate_broker_and_prefix_before_copying_opaque_payloads(
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn retained_publication_frames_cannot_exceed_one_readers_reserved_storage() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn retained_publication_frames_cannot_exceed_one_readers_reserved_storage() {
     let readers = readers();
     let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
-    let slow = readers
-        .register(
-            &context,
-            SubscriptionId::from_bytes([10; 16]),
-            prefix.clone(),
-        )
+    let mut slow = readers
+        .register(SubscriptionId::from_bytes([10; 16]), prefix.clone())
         .unwrap();
-    let healthy = readers
-        .register(&context, SubscriptionId::from_bytes([11; 16]), prefix)
+    let mut healthy = readers
+        .register(SubscriptionId::from_bytes([11; 16]), prefix)
         .unwrap();
     let broker = NodeId::from_bytes([2; 16]);
-    slow.initialize().await.unwrap();
-    healthy.initialize().await.unwrap();
     let mut retained = Vec::new();
     for offset in 0..7 {
         readers
@@ -573,13 +560,12 @@ async fn retained_publication_frames_cannot_exceed_one_readers_reserved_storage(
     assert!(healthy.publication().is_some());
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_ends() {
-    let context = omq_tokio::Context::new();
+#[test]
+fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_ends() {
     let readers = readers();
-    let inbox = inbox(&readers, &context).await;
+    let input = inbox(&readers);
     let subscribe = |generation| reader::Subscribe {
-        subscription: subscription(&inbox, generation),
+        subscription: subscription(&input, generation),
         source: reader::Source {
             authority: ozzy_proto::data::Authority {
                 group_id: GroupId::from_bytes([3; 16]),
@@ -597,7 +583,7 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
         request: RequestId::from_bytes([request; 16]),
     };
     let subscribed = |generation| reader::Subscribed {
-        subscription: subscription(&inbox, generation),
+        subscription: subscription(&input, generation),
         source: source(),
         resolved_offset: 0,
         confirmed_end: 0,
@@ -607,7 +593,7 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
         cancel,
     };
     let registry = &readers.registry;
-    registry.select(&Arc::downgrade(&inbox), sent(1), &subscribe(1));
+    registry.select(sent(1), &subscribe(1));
     assert!(
         registry.admitted(broker()).is_empty(),
         "a sent SUBSCRIBE admits nothing yet"
@@ -625,7 +611,7 @@ async fn an_accepted_subscription_keeps_its_live_topic_until_the_subscription_en
     // SUBSCRIBE already admitted, unless the reader asks to renew it.
     registry.unselect(&cancel(1, reader::Cancel::Replay));
     assert_eq!(registry.admitted(broker()), first);
-    registry.select(&Arc::downgrade(&inbox), sent(2), &subscribe(2));
+    registry.select(sent(2), &subscribe(2));
     registry.accept(broker(), &subscribed(2), false);
     assert_eq!(
         registry.admitted(broker()),

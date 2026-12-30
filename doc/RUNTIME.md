@@ -516,11 +516,16 @@ Only the leader releases, one step at a time.
 
 ## Local ring exceptions
 
-Cross-thread work uses OMQ inproc sockets, including dispatcher-shard lanes
-and SDK reader inboxes. Three places use typed local queues instead:
+Cross-thread work uses OMQ inproc sockets, including dispatcher-shard lanes.
+Four places use typed local queues instead:
 
 - SDK caller lanes. Application handles pass owned Rust values (records,
   commands, receipts) to the SDK owner over bounded typed queues.
+- SDK reader inboxes. The SDK owner passes each followed partition's replay
+  and publications to its reader over two bounded `yring` queues. It owns
+  the sending ends, the reader the receiving ones. A client may follow
+  thousands of partitions, and two socket pairs for each took hundreds of
+  KiB per partition.
 - Storage jobs. Shards submit jobs to a backend and receive completions over
   bounded rings. The backend's fixed workers share its file table.
 - Embedder logs. A `Log` handle from `Broker::log` sends owned requests

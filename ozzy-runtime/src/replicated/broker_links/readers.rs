@@ -2,23 +2,21 @@
 
 use super::{
     Arc, BTreeMap, BrokerLinkError, BrokerLinks, BrokerLinksConfig, Bytes, LinkSessionId, NodeId,
-    Semaphore, Shared, StateSignal, driver, handshake,
+    Semaphore, StateSignal, driver, handshake,
 };
 use crate::transport::Frames;
 use omq_tokio::Message;
 use ozzy_proto::nack::code;
 use ozzy_proto::{EnvelopeLimits, Opcode, Packet, SubscriptionId, reader};
-use std::{
-    cell::{Cell, RefCell},
-    sync::Weak,
-};
+use std::cell::{Cell, RefCell};
 
 mod admission;
 mod inbox;
 mod publishers;
 pub(super) use admission::Admission;
-pub(in crate::replicated) use inbox::Inbox;
 pub(super) use inbox::Sent;
+pub(in crate::replicated) use inbox::{Inbox, Input};
+use inbox::{Lane, Lanes};
 use publishers::Publishers;
 
 /// Aggregate SDK reader admission, including unread transport frames.
@@ -85,17 +83,17 @@ impl ReaderLinkLimits {
 #[derive(Debug)]
 pub(super) struct Registration {
     inbox: Arc<Inbox>,
+    lanes: Lanes,
     prefix: Bytes,
 }
 
-/// Reader state of the SDK thread: the inboxes by subscription, the
-/// publication prefixes they wait for, and each broker's PUB endpoint. The
+/// Reader state of the SDK thread: its ends of the inboxes, for replay by
+/// subscription and for publications by the prefix they wait for, and each broker's PUB endpoint. The
 /// driver shares it with its SUB drivers on that thread.
 #[derive(Debug)]
 pub(super) struct Registry {
-    /// Installed when a SUBSCRIBE is sent, so its records always find it.
-    entries: RefCell<BTreeMap<SubscriptionId, Weak<Inbox>>>,
-    prefixes: RefCell<BTreeMap<Bytes, BTreeMap<SubscriptionId, Weak<Inbox>>>>,
+    replay: RefCell<BTreeMap<SubscriptionId, Lane>>,
+    live: RefCell<BTreeMap<Bytes, BTreeMap<SubscriptionId, Lane>>>,
     endpoints: Publishers,
     /// Subscriptions a broker accepted, whose live topic its reader PUB now
     /// admits from this SDK. A replay cancellation keeps them.
@@ -117,8 +115,8 @@ struct Accepted {
 impl Registry {
     pub(super) fn new(config: &BrokerLinksConfig, admission: &Admission) -> Self {
         Self {
-            entries: RefCell::new(BTreeMap::new()),
-            prefixes: RefCell::new(BTreeMap::new()),
+            replay: RefCell::new(BTreeMap::new()),
+            live: RefCell::new(BTreeMap::new()),
             endpoints: Publishers::new(config),
             accepted: RefCell::new(BTreeMap::new()),
             acceptances: Cell::new(0),
@@ -127,21 +125,26 @@ impl Registry {
         }
     }
 
-    /// Fan publications under the registration's prefix out to its inbox.
-    /// Returns the inbox for its lanes to be initialized.
-    pub(super) fn register(&self, Registration { inbox, prefix }: Registration) -> Arc<Inbox> {
-        let mut prefixes = self.prefixes.borrow_mut();
-        prefixes.retain(|_, entries| {
-            entries.retain(|_, entry| entry.strong_count() != 0);
-            !entries.is_empty()
+    /// Pass replay to a new inbox, and fan publications under its prefix out
+    /// to it. Its cursor subscribes after this, so records always find it.
+    pub(super) fn register(&self, registration: Registration) {
+        let Registration {
+            inbox,
+            lanes,
+            prefix,
+        } = registration;
+        let mut replay = self.replay.borrow_mut();
+        replay.retain(|_, lane| lane.is_open());
+        replay.insert(inbox.id, lanes.replay);
+        let mut live = self.live.borrow_mut();
+        live.retain(|_, lanes| {
+            lanes.retain(|_, lane| lane.is_open());
+            !lanes.is_empty()
         });
-        prefixes
-            .entry(prefix)
-            .or_default()
-            .insert(inbox.id, Arc::downgrade(&inbox));
-        drop(prefixes);
+        live.entry(prefix).or_default().insert(inbox.id, lanes.live);
+        drop((replay, live));
+        inbox.install();
         self.interests.notify_changed();
-        inbox
     }
 
     pub(super) fn topic(
@@ -159,10 +162,10 @@ impl Registry {
 
     #[cfg(test)]
     pub(super) fn prefixes(&self) -> std::collections::BTreeSet<Bytes> {
-        self.prefixes
+        self.live
             .borrow()
             .iter()
-            .filter(|(_, entries)| entries.values().any(|entry| entry.strong_count() != 0))
+            .filter(|(_, lanes)| lanes.values().any(Lane::is_open))
             .map(|(prefix, _)| prefix.clone())
             .collect()
     }
@@ -170,14 +173,10 @@ impl Registry {
     /// The live topics `broker` accepted a subscription to, each with its
     /// newest acceptance. That broker's SUB subscribes to exactly these.
     pub(super) fn admitted(&self, broker: NodeId) -> BTreeMap<Bytes, u64> {
-        let entries = self.entries.borrow();
+        let replay = self.replay.borrow();
         let mut admitted = BTreeMap::new();
         for (id, accepted) in self.accepted.borrow().iter() {
-            if accepted.broker == broker
-                && entries
-                    .get(id)
-                    .is_some_and(|inbox| inbox.strong_count() != 0)
-            {
+            if accepted.broker == broker && replay.get(id).is_some_and(Lane::is_open) {
                 let token = admitted.entry(accepted.topic.clone()).or_insert(0);
                 *token = accepted.token.max(*token);
             }
@@ -205,28 +204,22 @@ impl Registry {
         if message.part_slice(0) != Some(prefix.as_slice()) {
             return;
         }
-        let targets = self.prefixes.borrow();
-        if let Some(entries) = targets.get(prefix.as_slice()) {
-            for inbox in entries.values().filter_map(Weak::upgrade) {
+        let mut live = self.live.borrow_mut();
+        if let Some(lanes) = live.get_mut(prefix.as_slice()) {
+            for lane in lanes.values_mut() {
                 // Without room the frame drops; its reader repairs.
-                inbox.push(message, true);
+                lane.push(message);
             }
         }
     }
 
     /// Install the selection of a SUBSCRIBE just sent, unless its inbox is
-    /// gone or belongs to another subscription.
-    pub(super) fn select(&self, inbox: &Weak<Inbox>, sent: Sent, subscribe: &reader::Subscribe) {
-        let Some(inbox) = inbox
-            .upgrade()
-            .filter(|inbox| inbox.id == subscribe.subscription.id)
-        else {
+    /// gone.
+    pub(super) fn select(&self, sent: Sent, subscribe: &reader::Subscribe) {
+        let replay = self.replay.borrow();
+        let Some(inbox) = (replay.get(&subscribe.subscription.id)).and_then(Lane::inbox) else {
             return;
         };
-        let mut entries = self.entries.borrow_mut();
-        entries.retain(|_, entry| entry.strong_count() != 0);
-        entries.insert(inbox.id, Arc::downgrade(&inbox));
-        drop(entries);
         inbox.select(
             sent,
             reader::Subscribed {
@@ -243,8 +236,8 @@ impl Registry {
     /// a cancellation of the whole subscription leaves its live topic.
     pub(super) fn unselect(&self, unsubscribe: &reader::Unsubscribe) {
         let subscription = unsubscribe.selected.subscription;
-        let entries = self.entries.borrow();
-        if let Some(inbox) = entries.get(&subscription.id).and_then(Weak::upgrade)
+        let replay = self.replay.borrow();
+        if let Some(inbox) = replay.get(&subscription.id).and_then(Lane::inbox)
             && inbox.unselect(subscription)
         {
             self.changed.notify_changed();
@@ -263,10 +256,10 @@ impl Registry {
     /// Whether a reader other than `full` replays from `broker` and has
     /// nothing queued.
     pub(super) fn others_wait(&self, broker: NodeId, full: SubscriptionId) -> bool {
-        (self.entries.borrow().iter())
-            .filter(|(id, _)| **id != full)
-            .filter_map(|(_, entry)| entry.upgrade())
-            .any(|inbox| inbox.waits(broker))
+        (self.replay.borrow().iter())
+            .filter(|(id, lane)| **id != full && lane.is_empty())
+            .filter_map(|(_, lane)| lane.inbox())
+            .any(|inbox| inbox.replays(broker))
     }
 
     pub(super) fn receive(
@@ -276,26 +269,29 @@ impl Registry {
         packet: Packet<'_>,
         limits: EnvelopeLimits,
     ) -> Result<bool, Arc<Inbox>> {
-        let entries = self.entries.borrow();
+        let mut lanes = self.replay.borrow_mut();
         let target = if packet.envelope.opcode == Opcode::Records {
             reader::route_subscription(packet, limits)
                 .ok()
                 .and_then(|(subscription, source)| {
-                    let inbox = entries.get(&subscription.id)?.upgrade()?;
+                    let lane = lanes.get_mut(&subscription.id)?;
+                    let inbox = lane.inbox()?;
                     inbox
                         .matches_records(broker, packet.envelope.session, subscription, source)
-                        .then_some(inbox)
+                        .then_some((lane, inbox))
                 })
         } else {
-            entries.values().filter_map(Weak::upgrade).find(|inbox| {
-                inbox.matches_request(broker, packet.envelope.session, packet.envelope.request_id)
+            lanes.values_mut().find_map(|lane| {
+                let inbox = lane.inbox()?;
+                inbox
+                    .matches_request(broker, packet.envelope.session, packet.envelope.request_id)
+                    .then_some((lane, inbox))
             })
         };
-        drop(entries);
-        if let Some(inbox) = target {
+        if let Some((lane, inbox)) = target {
             if packet.envelope.opcode == Opcode::Nack {
                 inbox.reject(message);
-            } else if !inbox.push(message, false) {
+            } else if !lane.push(message) {
                 return Err(inbox);
             }
         }
@@ -309,13 +305,9 @@ impl Registry {
     /// renews it.
     pub(super) fn accept(&self, broker: NodeId, selected: &reader::Subscribed, renew: bool) {
         let topic = reader::publication_topic(selected.source);
-        let entries = self.entries.borrow();
+        let replay = self.replay.borrow();
         let mut accepted = self.accepted.borrow_mut();
-        accepted.retain(|id, _| {
-            entries
-                .get(id)
-                .is_some_and(|inbox| inbox.strong_count() != 0)
-        });
+        accepted.retain(|id, _| replay.get(id).is_some_and(Lane::is_open));
         let id = selected.subscription.id;
         let kept = (accepted.get(&id))
             .filter(|old| !renew && old.broker == broker && *old.topic == topic)
@@ -333,21 +325,8 @@ impl Registry {
                 token,
             },
         );
-        drop((accepted, entries));
+        drop((accepted, replay));
         self.interests.notify_changed();
-    }
-}
-
-/// Bind and probe a new inbox's lanes. A failure stops the SDK owner.
-pub(super) async fn initialize(inbox: Arc<Inbox>, shared: Arc<Shared>) {
-    tokio::select! {
-        () = shared.stop.closed() => {},
-        result = inbox.initialize() => {
-            if let Err(error) = result {
-                let _ = shared.failure.set(error.to_string());
-                shared.stop.close();
-            }
-        }
     }
 }
 
@@ -373,21 +352,21 @@ impl BrokerLinks {
     pub(in crate::replicated) fn reader_inbox(
         &self,
         prefix: Bytes,
-        input: Arc<StateSignal>,
-    ) -> Result<Arc<Inbox>, BrokerLinkError> {
+        changed: Arc<StateSignal>,
+    ) -> Result<Input, BrokerLinkError> {
         // Request IDs never repeat, so neither do subscription IDs.
         let id = SubscriptionId::from_bytes(*self.next_request()?.as_bytes());
-        let readers = &self.0.shared.readers;
-        let inbox = readers.inbox(self.0.runtime.context(), id, input)?;
+        let (input, lanes) = self.0.shared.readers.inbox(id, changed)?;
         // The lane has a place for every slot: only a stopped driver refuses.
         self.0
             .inboxes
             .try_send(Registration {
-                inbox: inbox.clone(),
+                inbox: input.inbox.clone(),
+                lanes,
                 prefix,
             })
             .map_err(|_| self.closed_error())?;
-        Ok(inbox)
+        Ok(input)
     }
     /// Whether a reader that holds `held` slots gets another one only later.
     pub(in crate::replicated) fn reader_slot_later(&self, held: usize) -> bool {
@@ -412,20 +391,15 @@ impl BrokerLinks {
     pub(in crate::replicated) fn want_reader_capacity(&self) {
         self.0.shared.readers.freed.want();
     }
-    /// Subscribe `inbox`, which takes the records once the request is sent.
+    /// Subscribe an inbox, which takes the records once the request is sent.
     /// A `renew` acceptance renews the SUB's SUBSCRIBE to the live topic.
     pub(in crate::replicated) async fn subscribe(
         &self,
         broker: NodeId,
-        inbox: Weak<Inbox>,
         subscribe: reader::Subscribe,
         renew: bool,
     ) -> Result<reader::Subscribed, BrokerLinkError> {
-        let body = driver::Body::Subscribe {
-            subscribe,
-            inbox,
-            renew,
-        };
+        let body = driver::Body::Subscribe { subscribe, renew };
         match self.request(broker, body).await? {
             driver::Reply::Subscribed(selected) => Ok(selected),
             _ => Err(BrokerLinkError::Response),

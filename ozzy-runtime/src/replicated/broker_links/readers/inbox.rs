@@ -1,14 +1,19 @@
-//! Separate bounded inproc lanes for reliable replay and disposable live data.
+//! Separate bounded queues for reliable replay and disposable live data.
+//!
+//! Local raw-ring exception: every followed partition has both queues, and a
+//! socket pair for each would take hundreds of KiB per partition. The SDK
+//! thread is the only sender and the reader's cursor the only receiver.
 
 use super::{Admission, frame_slots};
 use crate::transport::Frames;
 use crate::{memory::hold, signal::StateSignal, wanted::Wanted};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
-use omq_tokio::{Context, Message, Socket, SocketType};
+use omq_tokio::Message;
 use ozzy_proto::{EnvelopeLimits, LinkSessionId, NodeId, RequestId, SubscriptionId, reader};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use yring::{Consumer, Producer};
 
 #[derive(Debug)]
 struct Lease {
@@ -68,52 +73,6 @@ struct Selection {
     subscribed: reader::Subscribed,
 }
 
-#[derive(Debug)]
-struct Lane {
-    send: Socket,
-    receive: Socket,
-    slots: Arc<Semaphore>,
-    capacity: usize,
-}
-
-impl Lane {
-    fn new(context: &Context, queue: usize, maximum: usize) -> Self {
-        let options = crate::transport::socket_options()
-            .send_hwm(1)
-            .recv_hwm(queue as u32)
-            .max_message_size(maximum)
-            .linger(std::time::Duration::ZERO);
-        Self {
-            send: context.socket(SocketType::Pair, options.clone()),
-            receive: context.socket(SocketType::Pair, options),
-            slots: Arc::new(Semaphore::new(queue)),
-            capacity: queue,
-        }
-    }
-
-    async fn initialize(&self, endpoint: omq_tokio::Endpoint) -> Result<(), omq_tokio::Error> {
-        self.receive.bind(endpoint.clone()).await?;
-        self.send.connect(endpoint).await?;
-        // Connect acknowledges registration before the inproc pipe is ready.
-        // No record producer/consumer uses the lane until this probe is drained.
-        self.send.send(Message::from_slice(b"ready")).await?;
-        self.receive.recv().await?;
-        Ok(())
-    }
-
-    fn pop(&self) -> Option<Message> {
-        // Every queued message holds a slot from push to pop, so a full set
-        // of slots means an empty queue without a receive.
-        if self.slots.available_permits() == self.capacity {
-            return None;
-        }
-        let message = self.receive.try_recv().ok()?;
-        // Queue capacity and retained payload backing have different lifetimes.
-        self.slots.add_permits(1);
-        Some(message)
-    }
-}
-
 /// A broker refusal of a subscription, tagged with the generation it ended.
 #[derive(Debug)]
 struct Rejection {
@@ -121,19 +80,16 @@ struct Rejection {
     message: Message,
 }
 
-/// One partition subscription's input. The SDK driver alone selects, pushes
-/// and rejects; the reader cursor alone pops and clears. A selection changes
-/// only when the driver sends a SUBSCRIBE or UNSUBSCRIBE, so the cursor drops
-/// input of any generation other than the one it selected or is opening.
+/// What the SDK driver and one partition subscription's cursor share. The
+/// driver alone selects and rejects. A selection changes only when it sends a
+/// SUBSCRIBE or UNSUBSCRIBE.
 #[derive(Debug)]
 pub(in crate::replicated) struct Inbox {
     pub(in crate::replicated) id: SubscriptionId,
-    namespace: SubscriptionId,
     selected: ArcSwapOption<Selection>,
-    messages: Lane,
-    publications: Lane,
     rejection: ArcSwapOption<Rejection>,
-    ready: OnceLock<()>,
+    /// The driver installed the inbox, so records of a SUBSCRIBE find it.
+    installed: OnceLock<()>,
     lease: Arc<Lease>,
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
@@ -144,42 +100,177 @@ pub(in crate::replicated) struct Inbox {
     interests: Arc<StateSignal>,
 }
 
-impl Inbox {
+/// The reader's side of an [`Inbox`]: its cursor alone pops and clears. It
+/// drops input of any generation other than the one it selected or is
+/// opening.
+#[derive(Debug)]
+pub(in crate::replicated) struct Input {
+    pub(in crate::replicated) inbox: Arc<Inbox>,
+    replay: Consumer<Message>,
+    live: Consumer<Message>,
+}
+
+/// The driver's end of one of an inbox's queues. Only the SDK thread has it.
+#[derive(Debug)]
+pub(super) struct Lane {
+    inbox: Weak<Inbox>,
+    queue: Producer<Message>,
+    capacity: usize,
+}
+
+impl Lane {
+    /// The inbox, while its cursor lives.
+    pub(super) fn inbox(&self) -> Option<Arc<Inbox>> {
+        self.inbox.upgrade()
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.inbox.strong_count() != 0
+    }
+
+    /// Whether the cursor has received everything pushed.
+    pub(super) fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Queue a copy of `message`. `false` without room for it.
+    pub(super) fn push(&mut self, message: &Message) -> bool {
+        let Some(inbox) = self.inbox() else {
+            return false;
+        };
+        // The ring rounds its capacity up to a power of two.
+        if self.queue.len() >= self.capacity {
+            return false;
+        }
+        // The cursor returns the place when it receives. Frame aliases
+        // independently retain the bounded backing-memory admission.
+        let Some(message) = inbox.compact(message) else {
+            return false;
+        };
+        if self.queue.push_and_flush(message).is_err() {
+            return false;
+        }
+        inbox.input.notify_changed();
+        true
+    }
+}
+
+/// The driver's ends of a new inbox.
+#[derive(Debug)]
+pub(super) struct Lanes {
+    pub(super) replay: Lane,
+    pub(super) live: Lane,
+}
+
+impl Input {
+    /// The cursor's side of a new inbox, and the driver's.
     pub(super) fn new(
         id: SubscriptionId,
-        context: &Context,
         permit: OwnedSemaphorePermit,
         admission: &Admission,
         input: Arc<StateSignal>,
-    ) -> Self {
-        Self {
+    ) -> (Self, Lanes) {
+        let capacity = admission.queue;
+        let inbox = Arc::new(Inbox {
             id,
-            namespace: SubscriptionId::new(),
             selected: ArcSwapOption::empty(),
-            messages: Lane::new(context, admission.queue, admission.maximum),
-            publications: Lane::new(context, admission.queue, admission.maximum),
             rejection: ArcSwapOption::empty(),
-            ready: OnceLock::new(),
+            installed: OnceLock::new(),
             lease: Arc::new(Lease { _permit: permit }),
             frames: Arc::new(Semaphore::new(frame_slots(admission.queue))),
             limits: admission.limits,
             input,
             freed: admission.freed.clone(),
             interests: admission.interests.clone(),
-        }
+        });
+        let lane = || {
+            let (queue, receive) = yring::spsc(capacity);
+            let inbox = Arc::downgrade(&inbox);
+            let lane = Lane {
+                inbox,
+                queue,
+                capacity,
+            };
+            (lane, receive)
+        };
+        let ((replay, replayed), (live, published)) = (lane(), lane());
+        let input = Self {
+            inbox,
+            replay: replayed,
+            live: published,
+        };
+        (input, Lanes { replay, live })
     }
 
-    pub(super) async fn initialize(&self) -> Result<(), omq_tokio::Error> {
-        let namespace = u128::from_be_bytes(*self.namespace.as_bytes());
-        self.messages
-            .initialize(format!("inproc://ozzy-reader-{namespace:032x}-replay").parse()?)
-            .await?;
-        self.publications
-            .initialize(format!("inproc://ozzy-reader-{namespace:032x}-live").parse()?)
-            .await?;
-        self.ready.get_or_init(|| ());
+    pub(in crate::replicated) fn can_subscribe(&self) -> bool {
+        // The cursor drops queued replay of old generations while it opens
+        // a replacement. Late old frames must not keep it from opening.
+        self.inbox.installed.get().is_some()
+            && (self.inbox.frames.available_permits() > 0 || !self.replay.is_empty())
+    }
+
+    /// The next publication received.
+    pub(in crate::replicated) fn publication(&mut self) -> Option<Message> {
+        self.live.prefetch_and_pop()
+    }
+
+    /// The next replay frame or rejection of `current`, the generation
+    /// selected or being opened. Input of every other generation is stale
+    /// and dropped, which frees its queue slot and backing.
+    pub(in crate::replicated) fn pop(
+        &mut self,
+        current: Option<reader::Subscription>,
+    ) -> Option<Message> {
+        let mut popped = false;
+        let mut found = None;
+        for _ in 0..self.replay.capacity() {
+            let Some(message) = self.replay.prefetch_and_pop() else {
+                break;
+            };
+            popped = true;
+            if current.is_some() && self.inbox.subscription(&message) == current {
+                found = Some(message);
+                break;
+            }
+        }
+        // A swap pays every thread's debts; a load first keeps the common
+        // case cheap.
+        if found.is_none()
+            && self.inbox.rejection.load().is_some()
+            && let Some(rejection) = self.inbox.rejection.swap(None)
+        {
+            popped = true;
+            if Some(rejection.subscription) == current {
+                found = Some(rejection.message.clone());
+            }
+        }
+        if popped {
+            self.inbox.freed.notify();
+        }
+        found
+    }
+
+    /// Drop all queued replay input and any rejection.
+    pub(in crate::replicated) fn clear(&mut self) {
+        let _ = self.pop(None);
+        self.inbox.freed.notify();
+    }
+}
+
+impl Drop for Input {
+    /// Queued messages hold the reader's slot and stay in the rings until
+    /// the driver drops its ends.
+    fn drop(&mut self) {
+        while self.replay.prefetch_and_pop().is_some() {}
+        while self.live.prefetch_and_pop().is_some() {}
+    }
+}
+
+impl Inbox {
+    /// Driver: its registry has the inbox's lanes.
+    pub(super) fn install(&self) {
+        self.installed.get_or_init(|| ());
         self.input.notify_changed();
-        Ok(())
     }
 
     /// Driver: a SUBSCRIBE was sent. Queued input of earlier generations
@@ -231,11 +322,9 @@ impl Inbox {
         })
     }
 
-    /// Whether replay from `broker` is selected and none of it is queued.
-    pub(super) fn waits(&self, broker: NodeId) -> bool {
-        self.messages.slots.available_permits() == self.messages.capacity
-            && (self.selected.load().as_ref())
-                .is_some_and(|selected| selected.sent.broker == broker)
+    /// Whether replay from `broker` is selected.
+    pub(super) fn replays(&self, broker: NodeId) -> bool {
+        (self.selected.load().as_ref()).is_some_and(|selected| selected.sent.broker == broker)
     }
 
     /// Whether `subscription` is still the selected generation.
@@ -256,39 +345,6 @@ impl Inbox {
         self.input.notify_changed();
     }
 
-    pub(super) fn push(&self, message: &Message, live: bool) -> bool {
-        if self.ready.get().is_none() {
-            return false;
-        }
-        let lane = if live {
-            &self.publications
-        } else {
-            &self.messages
-        };
-        let Ok(slot) = lane.slots.clone().try_acquire_owned() else {
-            return false;
-        };
-        let Some(message) = self.compact(message) else {
-            return false;
-        };
-        if lane.send.try_send(message).is_err() {
-            return false;
-        }
-        // The receiving socket returns this slot on dequeue. Frame aliases
-        // independently retain the bounded backing-memory admission.
-        slot.forget();
-        self.input.notify_changed();
-        true
-    }
-
-    pub(in crate::replicated) fn can_subscribe(&self) -> bool {
-        // The cursor drops queued replay of old generations while it opens
-        // a replacement. Late old frames must not keep it from opening.
-        self.ready.get().is_some()
-            && (self.frames.available_permits() > 0
-                || self.messages.slots.available_permits() < self.messages.capacity)
-    }
-
     fn compact(&self, message: &Message) -> Option<Message> {
         let lease = Arc::new(MessageLease {
             permit: Some(self.frames.clone().try_acquire_owned().ok()?),
@@ -303,11 +359,6 @@ impl Inbox {
         })))
     }
 
-    pub(in crate::replicated) fn publication(&self) -> Option<Message> {
-        self.ready.get()?;
-        self.publications.pop()
-    }
-
     pub(in crate::replicated) fn selected(
         &self,
     ) -> Option<(NodeId, LinkSessionId, reader::Subscribed)> {
@@ -320,44 +371,6 @@ impl Inbox {
         })
     }
 
-    /// Cursor: the next replay frame or rejection of `current`, the
-    /// generation selected or being opened. Input of every other generation
-    /// is stale and dropped, which frees its queue slot and backing.
-    pub(in crate::replicated) fn pop(
-        &self,
-        current: Option<reader::Subscription>,
-    ) -> Option<Message> {
-        let mut popped = false;
-        let mut found = None;
-        if self.ready.get().is_some() {
-            for _ in 0..self.messages.capacity {
-                let Some(message) = self.messages.pop() else {
-                    break;
-                };
-                popped = true;
-                if current.is_some() && self.subscription(&message) == current {
-                    found = Some(message);
-                    break;
-                }
-            }
-        }
-        // A swap pays every thread's debts; a load first keeps the common
-        // case cheap.
-        if found.is_none()
-            && self.rejection.load().is_some()
-            && let Some(rejection) = self.rejection.swap(None)
-        {
-            popped = true;
-            if Some(rejection.subscription) == current {
-                found = Some(rejection.message.clone());
-            }
-        }
-        if popped {
-            self.freed.notify();
-        }
-        found
-    }
-
     /// The subscription generation a replay frame belongs to.
     fn subscription(&self, message: &Message) -> Option<reader::Subscription> {
         let (_, frames) = message.routed_packet()?;
@@ -365,12 +378,6 @@ impl Inbox {
         reader::route_subscription(packet, self.limits)
             .ok()
             .map(|(subscription, _)| subscription)
-    }
-
-    /// Cursor: drop all queued replay input and any rejection.
-    pub(in crate::replicated) fn clear(&self) {
-        let _ = self.pop(None);
-        self.freed.notify();
     }
 }
 

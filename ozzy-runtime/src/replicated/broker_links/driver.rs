@@ -224,12 +224,6 @@ impl Driver {
         }
     }
 
-    /// Fan publications out to a new inbox and initialize its lanes.
-    fn install(&mut self, registration: readers::Registration) {
-        let inbox = self.local.readers.register(registration);
-        tokio::task::spawn_local(readers::initialize(inbox, self.shared.clone()));
-    }
-
     fn receive_control(
         &mut self,
         identity: &Identity,
@@ -324,7 +318,7 @@ impl Driver {
             };
             match event {
                 Event::Registration(registration) => self.register(registration),
-                Event::Inbox(registration) => self.install(registration),
+                Event::Inbox(registration) => self.local.readers.register(registration),
                 Event::Control((identity, body)) => self.receive_control(&identity, body)?,
                 Event::Data((receipt, body)) => self.receive_data(receipt, body)?,
                 Event::Wake => {}
@@ -345,7 +339,7 @@ impl Driver {
         })?;
         full |= drained(|| match self.inboxes.try_recv() {
             Ok(registration) => {
-                self.install(registration);
+                self.local.readers.register(registration);
                 Ok(Some(0))
             }
             Err(_) => Ok(None),

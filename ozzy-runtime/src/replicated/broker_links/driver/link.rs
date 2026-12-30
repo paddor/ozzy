@@ -420,15 +420,13 @@ impl LinkState {
     /// Track a sent request until its response, timeout, or session loss.
     fn activate(&mut self, command: Command, session: LinkSessionId, readers: &readers::Registry) {
         match &command.body {
-            Body::Subscribe {
-                subscribe, inbox, ..
-            } => {
+            Body::Subscribe { subscribe, .. } => {
                 let sent = readers::Sent {
                     broker: self.remote,
                     session,
                     request: command.id,
                 };
-                readers.select(inbox, sent, subscribe);
+                readers.select(sent, subscribe);
             }
             Body::Unsubscribe { unsubscribe, .. } => readers.unselect(unsubscribe),
             _ => {}

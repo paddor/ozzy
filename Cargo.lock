@@ -2692,6 +2692,7 @@ dependencies = [
  "tokio",
  "uuid",
  "xxhash-rust",
+ "yring",
  "zrip",
 ]
 

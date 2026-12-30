@@ -1,7 +1,7 @@
 //! Request bodies, their reply validation, and typed rejections.
 
 use ozzy_proto::nack::code;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use omq_tokio::Message;
 use ozzy_proto::layout::Fixed;
@@ -10,7 +10,7 @@ use ozzy_proto::{
     progress, reader,
 };
 
-use super::super::{BrokerLinkError, readers::Inbox};
+use super::super::BrokerLinkError;
 use super::{Lease, track};
 
 #[derive(Debug, Clone)]
@@ -19,8 +19,6 @@ pub(in crate::replicated) enum Body {
     Open(producer::Open),
     Subscribe {
         subscribe: reader::Subscribe,
-        /// Takes the records once the request is sent.
-        inbox: Weak<Inbox>,
         /// Whether its acceptance renews the SUB's SUBSCRIBE to the live topic.
         renew: bool,
     },

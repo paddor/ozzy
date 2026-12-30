@@ -286,6 +286,9 @@
 - A broker with long logs starts in less than half the time. It built the index of
   each finished segment again, unpacked every batch to restore its state, and
   read ahead less than a fast disk needs.
+- A client uses far less memory and CPU time for each partition it reads: 100
+  readers of 64 partitions each took 0.34 GB instead of 3.0 GB, and less than
+  half the CPU time.
 
 ### Fixed
 
