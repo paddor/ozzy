@@ -81,9 +81,8 @@ impl RecordsEncoder<'_> {
         self.share(body, encoded);
         self.records = count;
         self.parts = parts;
-        self.decoded_payload_bytes = decoded_bytes;
         layout::patch(self.metadata, self.count_at, (count as u32).to_be_bytes())?;
-        self.set_payload_encoding(encoding, decoded_bytes)?;
+        self.set_payload_codec(encoding as u8, decoded_bytes)?;
         Ok(true)
     }
 
@@ -131,7 +130,7 @@ impl RecordsEncoder<'_> {
         self.records = records;
         self.parts = parts;
         layout::patch(self.metadata, self.count_at, (records as u32).to_be_bytes())?;
-        self.set_raw_payload_bytes()?;
+        self.added_raw(self.payload_bytes())?;
         Ok(true)
     }
 
@@ -217,7 +216,7 @@ impl RecordsEncoder<'_> {
         self.records = records;
         self.parts = total_parts;
         layout::patch(self.metadata, self.count_at, (records as u32).to_be_bytes())?;
-        self.set_raw_payload_bytes()?;
+        self.added_raw(self.payload_bytes())?;
         Ok(true)
     }
 

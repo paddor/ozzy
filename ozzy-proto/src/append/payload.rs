@@ -63,6 +63,17 @@ impl PayloadEncoding {
         out: &mut Vec<u8>,
     ) -> Result<(), CodecError> {
         out.clear();
+        self.decode_append(frame, expected, out)
+    }
+
+    /// Append exactly `expected` bytes to `out`, bounded by the caller.
+    pub(crate) fn decode_append(
+        self,
+        frame: &[u8],
+        expected: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), CodecError> {
+        let start = out.len();
         match self {
             Self::Raw if frame.len() == expected => out.extend_from_slice(frame),
             Self::Raw => return Err(CodecError::Length),
@@ -92,7 +103,7 @@ impl PayloadEncoding {
                 }
             }
         }
-        if out.len() != expected {
+        if out.len().checked_sub(start) != Some(expected) {
             return Err(CodecError::Length);
         }
         Ok(())

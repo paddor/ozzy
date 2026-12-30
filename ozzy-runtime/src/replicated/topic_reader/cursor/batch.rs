@@ -6,6 +6,7 @@ use bytes::Bytes;
 use ozzy_proto::{
     append::PayloadEncoding,
     data::{DataLimits, Encoding, OwnedRecord, OwnedRecordIter, OwnedRecords},
+    reader::DeliveryEncoding,
 };
 
 pub(super) struct FrameRecords {
@@ -22,8 +23,8 @@ impl FrameRecords {
     /// Records decoded from a delivery, kept alive with its header frame.
     /// Every received frame carries the same input reservation: raw payloads
     /// alias the payload frame, and a decompressed delivery shares one owner.
-    pub(super) fn new(records: OwnedRecords, encoding: PayloadEncoding, owner: Bytes) -> Self {
-        let records = if encoding == PayloadEncoding::Raw {
+    pub(super) fn new(records: OwnedRecords, encoding: DeliveryEncoding, owner: Bytes) -> Self {
+        let records = if encoding == DeliveryEncoding::Whole(PayloadEncoding::Raw) {
             records
         } else {
             records.with_payload_owner(|bytes| hold(bytes, owner.clone()))

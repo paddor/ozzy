@@ -391,9 +391,9 @@ On the broker:
   writes wait for them, control replies such as confirmations, publications for
   readers, which cost OMQ one write per reader, and replayed records.
 - A partition's next small publication waits until the last one is released, so
-  records that come meanwhile share it, but for 20 ms at most. Compressed batches below 16 KiB of
-  records are unpacked for that when several wait. After a message with 16 KiB
-  or more the next one follows at once, up to eight of them.
+  records that come meanwhile share it, but for 20 ms at most. Compressed batches
+  below 16 KiB of records are copied into it as stored, still compressed. After a
+  message with 16 KiB or more the next one follows at once, up to eight of them.
 - OMQ provides fairness between connections inside each socket.
 - Both ends of a TCP or IPC connection send OMQ heartbeats every 5 s, and close
   it after 15 s without an answer. A host that lost its power or its network

@@ -1,6 +1,7 @@
 use super::*;
 use crate::replica_journal::OwnedPartitionDelivery;
-use ozzy_proto::reader::{RecordHeader, RecordsEncoder, Source, Subscription};
+use ozzy_proto::append::PayloadEncoding::Lz4;
+use ozzy_proto::reader::{DeliveryEncoding, RecordHeader, RecordsEncoder, Source, Subscription};
 use ozzy_proto::{LinkSessionId, SubscriptionId, data::DataLimits};
 
 fn wire_limits(bytes: usize) -> DataLimits {
@@ -17,11 +18,7 @@ fn wire_limits(bytes: usize) -> DataLimits {
 
 /// What one message carries: its payload, how that is encoded, and the size
 /// of each record.
-type Carried = (
-    bytes::Bytes,
-    ozzy_proto::append::PayloadEncoding,
-    Vec<usize>,
-);
+type Carried = (bytes::Bytes, DeliveryEncoding, Vec<usize>);
 
 fn encode(delivery: OwnedPartitionDelivery, credit: DataLimits) -> Result<Carried, JournalError> {
     const WINDOW: usize = 8192;
@@ -77,8 +74,8 @@ fn encode(delivery: OwnedPartitionDelivery, credit: DataLimits) -> Result<Carrie
     assert_eq!(cursor.next_offset(), Offset::new(sizes.len() as u64));
     let encoding = read.payload_encoding;
     assert!(
-        copied == 0 || encoding == ozzy_proto::append::PayloadEncoding::Raw,
-        "never copy resident payload before sharing"
+        copied == 0 || encoding == DeliveryEncoding::Batches,
+        "a batch that goes alone is not copied"
     );
     Ok((payload, encoding, sizes))
 }
@@ -187,7 +184,7 @@ fn owned_delivery_preserves_sdk_lz4_in_installed_records() {
         } else {
             let (payload, encoding, sizes) = result.unwrap();
             assert_eq!(sizes, [2048; 2]);
-            assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Lz4);
+            assert_eq!(encoding, DeliveryEncoding::Whole(Lz4));
             assert_eq!(payload.as_ref(), expected);
         }
     }
@@ -252,15 +249,17 @@ fn deliver_cold(records: usize) -> (Carried, Vec<u8>) {
 #[test]
 fn owned_cold_delivery_shares_sdk_lz4_from_segment_files() {
     let ((payload, encoding, sizes), block) = deliver_cold(2);
-    assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Lz4);
+    assert_eq!(encoding, DeliveryEncoding::Whole(Lz4));
     assert_eq!(sizes, [1024; 2]);
     assert_eq!(payload.as_ref(), block);
 }
 
 #[test]
 fn small_compressed_batches_that_wait_share_a_message() {
-    let ((payload, encoding, sizes), _) = deliver_cold(8);
-    assert_eq!(encoding, ozzy_proto::append::PayloadEncoding::Raw);
+    let ((payload, encoding, sizes), block) = deliver_cold(8);
+    assert_eq!(encoding, DeliveryEncoding::Batches);
     assert_eq!(sizes, [1024; 4]);
-    assert_eq!(payload.len(), 4 * 1024);
+    // Each batch as stored, behind its head.
+    assert_eq!(payload.len(), 2 * (9 + block.len()));
+    assert_eq!(payload[9..][..block.len()], block);
 }

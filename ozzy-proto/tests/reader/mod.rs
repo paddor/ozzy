@@ -96,6 +96,7 @@ fn packed_records(records: &[Record<'_>]) -> (Vec<u8>, Vec<u8>) {
 
 mod control;
 mod delivery;
+mod kept;
 mod packed;
 mod publication;
 mod shared;

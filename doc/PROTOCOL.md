@@ -384,8 +384,13 @@ commands need the consumer role (else code 3).
 - SUBSCRIBE starts persistent pushed replay; there is no READ/FETCH. RECORDS
   is an uncorrelated notification of whole contiguous records through applied
   confirmation. Every delivery checks session, generation, and source.
-- RECORDS uses APPEND's outer codec. Whole stored blocks pass through; partial
-  or packet-limited reads send raw records.
+- RECORDS uses APPEND's outer codec, or codec 3: several batches one after the
+  other, each as `codec:u8, encoded bytes:u32, decoded bytes:u32` and then its
+  encoded bytes, with codec 0 to 2. The descriptors cover all of them, and the
+  decoded sizes add up to the declared one. APPEND refuses codec 3.
+- A stored block of 16 KiB or more goes alone and unchanged. Smaller ones that
+  wait share a message with codec 3, also unchanged. Partial or packet-limited
+  reads send raw records.
 - Missing or reordered replay opens a fresh generation. Retention and oversize
   errors are explicit; records are never split or skipped.
 - ACK positions are inclusive, volatile, and processed <= received. ACK is an
@@ -514,7 +519,7 @@ Rules:
 | 0 | Topic: group ID (16 bytes), then partition incarnation (16 bytes) |
 | 1 | `RECORDS_PUB` (`0x53`) envelope, no link session or request ID |
 | 2 | Source, first offset:u64, payload codec:u8, decoded payload bytes:u32, record descriptors |
-| 3 | Packed raw payload or one exact producer LZ4 block or Zstd frame |
+| 3 | Packed raw payload, one exact producer LZ4 block or Zstd frame, or batches (codec 3 of RECORDS) |
 
 - RECORDS_PUB is RECORDS without Subscription. Only group sources (tag 1)
   publish, including single-broker durable.

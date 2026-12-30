@@ -2,12 +2,14 @@
 //! Correlated delivery supports request pipelines; notifications support push.
 //! Decoding source metadata never proves ownership, persistence, or group confirmation.
 
+mod batches;
 mod delivery;
 mod encoder;
 mod start;
 mod subscription;
 pub use start::{IdPolicy, Start};
 
+pub use batches::DeliveryEncoding;
 pub use delivery::{
     Delivery, PublicationHeader, RecordHeader, decode_publication, decode_records, encode_records,
     publication_topic,
