@@ -303,6 +303,10 @@
 
 ### Fixed
 
+- Clients that stop taking replies no longer hold up the others. Once about
+  16 consumers that read older records were stopped or cut off, a shard sent
+  nothing to any client: with 20 of them, producers waited 27 s for a
+  confirmation. Now 100 of them make no difference, and the median stays at 0.9 ms.
 - Many readers that start together get every record, and in time. When a
   partition had no room for a request, nothing told the broker to look at it
   again, and all later requests to that shard waited too. With 300 readers of

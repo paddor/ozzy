@@ -15,6 +15,11 @@ fn send(outbound: &mut Outbound, message: Message) -> Result<(), TrySendError> {
     outbound.send(&Context::from_waker(Waker::noop()), message)
 }
 
+/// Whether no reply waits or is on its way.
+fn settled(outbound: &Outbound) -> bool {
+    outbound.control.is_empty() && outbound.data.is_empty()
+}
+
 fn frame(opcode: Opcode, bytes: usize) -> Message {
     frame_id(opcode, bytes, 1)
 }
@@ -44,11 +49,8 @@ fn configured_large_replica_and_reader_frames_use_data_capacity() {
         let mut outbound = Outbound::new(1, 2 * 1024 * 1024, limits());
         let message = frame(opcode, 1024 * 1024 + 4096);
         assert!(send(&mut outbound, message).is_ok(), "{opcode:?}");
-        assert_eq!(outbound.usage.len(), 1);
-        assert_eq!(
-            outbound.usage[&(NodeId::from_bytes([4; 16]), Class::Data)].0,
-            1
-        );
+        assert!(outbound.control.is_empty());
+        assert_eq!(outbound.data.count(NodeId::from_bytes([4; 16])), 1);
     }
 }
 
@@ -66,6 +68,19 @@ fn dispatcher(
 
 /// The same dispatcher, with a publication budget on its port.
 fn dispatcher_with(
+    queued: usize,
+    publications: Option<ozzy_runtime::dispatch::Budget>,
+) -> (
+    ozzy_runtime::frontend::Service,
+    Port,
+    ozzy_runtime::frontend::DataReceiver,
+) {
+    dispatcher_of(&[NodeId::from_bytes([4; 16])], queued, publications)
+}
+
+/// The same dispatcher, with several broker peers.
+fn dispatcher_of(
+    peers: &[NodeId],
     queued: usize,
     publications: Option<ozzy_runtime::dispatch::Budget>,
 ) -> (
@@ -127,7 +142,7 @@ fn dispatcher_with(
         routes,
         vec![(0, sender)],
         DispatcherLimits {
-            peers: 2,
+            peers: peers.len() + 1,
             replies: ReplyLimits {
                 control: queue,
                 data: queue,
@@ -139,16 +154,13 @@ fn dispatcher_with(
         handshake::Parameters::streaming(DataLimits::default(), handshake::OWNER | 8).unwrap();
     parameters.capabilities |= handshake::OWNER_READ | (1 << 3) | (1 << 8);
     parameters.required_capabilities = 0;
-    let mut service = Service::new(
-        dispatcher,
-        parameters,
-        &[Access {
-            peer: NodeId::from_bytes([4; 16]),
+    let access: Vec<_> = (peers.iter())
+        .map(|&peer| Access {
+            peer,
             kind: Kind::Broker,
-        }],
-        LinkIds::random(),
-    )
-    .unwrap();
+        })
+        .collect();
+    let mut service = Service::new(dispatcher, parameters, &access, LinkIds::random()).unwrap();
     let context = omq_tokio::Context::new();
     let port = match publications {
         Some(publications) => service.port_with_publications(&context, 0, budgets, publications),
@@ -211,9 +223,15 @@ fn publications_refused_past_their_wait_drop_until_the_port_admits_one() {
 
 /// Bind peer 4 as a broker link and return its binding.
 fn bind(service: &mut ozzy_runtime::frontend::Service) -> ozzy_runtime::frontend::Binding {
+    bind_peer(service, NodeId::from_bytes([4; 16]))
+}
+
+fn bind_peer(
+    service: &mut ozzy_runtime::frontend::Service,
+    peer: NodeId,
+) -> ozzy_runtime::frontend::Binding {
     use ozzy_proto::{data::DataLimits, handshake};
     use ozzy_runtime::frontend::{LinkIds, LinkSessions};
-    let peer = NodeId::from_bytes([4; 16]);
     let mut parameters =
         handshake::Parameters::streaming(DataLimits::default(), handshake::OWNER | 8).unwrap();
     parameters.capabilities |= handshake::OWNER_READ | (1 << 3) | (1 << 8);
@@ -299,12 +317,83 @@ fn one_destination_receives_replies_in_send_order_across_a_refusal() {
         outbound.poll(&mut cx, &mut port, now).unwrap();
         while service.poll_command().unwrap() {}
         flush(&mut service, &mut sent);
-        if outbound.usage.is_empty() {
+        if settled(&outbound) {
             break;
         }
     }
-    assert!(outbound.usage.is_empty(), "replies still queued: {sent:?}");
+    assert!(settled(&outbound), "replies still queued: {sent:?}");
     assert_eq!(sent, [9, 1, 2]);
+}
+
+/// A stopped process or a dead connection takes nothing for a long time.
+#[test]
+fn clients_that_take_nothing_hold_up_only_their_own_replies() {
+    let peers: Vec<_> = (0..21).map(|n| NodeId::from_bytes([20 + n; 16])).collect();
+    let (mut service, mut port, _shard) = dispatcher_of(&peers, 1, None);
+    let bindings: Vec<_> = (peers.iter())
+        .map(|&peer| bind_peer(&mut service, peer))
+        .collect();
+    let (&well, stopped) = bindings.split_last().unwrap();
+    let mut outbound = Outbound::new(peers.len(), 128 * 1024, limits());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut sent = Vec::new();
+    let mut turn = |outbound: &mut Outbound, now| {
+        outbound.poll(&mut cx, &mut port, now).unwrap();
+        let commands = std::iter::from_fn(|| service.poll_command().unwrap().then_some(())).count();
+        let mut take = |message: Message| {
+            if message.part_slice(0) != Some(well.peer.as_bytes()) {
+                return Err(TrySendError::Full(message));
+            }
+            sent.extend(commit_id(&message));
+            Ok(())
+        };
+        while service.flush(&mut take).unwrap() {}
+        (commands, sent.len())
+    };
+    for id in 1..=8 {
+        for &binding in stopped {
+            send(&mut outbound, bound_frame(binding, id)).unwrap();
+        }
+    }
+    let mut tries = [0; 2];
+    for now in 1..=2000 {
+        let (commands, _) = turn(&mut outbound, Duration::from_millis(now));
+        tries[usize::from(now > 1000)] += commands;
+    }
+    assert!(
+        tries[1] <= 20 * 7,
+        "{tries:?}: each tries a few times a second"
+    );
+    // A reply to another client takes no more turns than without them.
+    send(&mut outbound, bound_frame(well, 1)).unwrap();
+    let (_, sent) = turn(&mut outbound, Duration::from_millis(2001));
+    assert_eq!(sent, 1);
+}
+
+#[test]
+fn a_client_that_takes_replies_again_gets_all_of_them_in_order() {
+    let (mut service, mut port, _shard) = dispatcher(3);
+    let binding = bind(&mut service);
+    let mut outbound = Outbound::new(34, 128 * 1024, limits());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut sent = Vec::new();
+    for id in 1..=8 {
+        send(&mut outbound, bound_frame(binding, id)).unwrap();
+    }
+    for now in 1..=1250 {
+        outbound
+            .poll(&mut cx, &mut port, Duration::from_millis(now))
+            .unwrap();
+        while service.poll_command().unwrap() {}
+        let mut take = |message: Message| {
+            sent.extend(commit_id(&message));
+            Ok(())
+        };
+        while now > 1000 && service.flush(&mut take).unwrap() {}
+    }
+    // The longest wait before a try is 160 ms.
+    assert_eq!(sent, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert!(settled(&outbound));
 }
 
 #[test]
@@ -321,25 +410,18 @@ fn a_full_port_refuses_one_reply_a_turn_and_takes_the_rest_once_it_has_room() {
             send(&mut outbound, Message::multipart(frames)).unwrap();
         }
     }
-    let unsent = |outbound: &Outbound| {
-        let entries = outbound.slots.iter().flatten();
-        entries
-            .filter(|entry| matches!(entry.state, State::Ready(_)))
-            .count()
-    };
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let now = Duration::from_millis(1);
     outbound.poll(&mut cx, &mut port, now).unwrap();
-    assert_eq!(unsent(&outbound), 24);
+    assert_eq!(outbound.control.unsent(), 24);
     assert!(outbound.port_refused());
-    assert_eq!(outbound.held.len(), 3, "only the refused destinations wait");
     assert_eq!(outbound.next_retry(now), None, "room wakes it, no timer");
     // No time passes: whatever the dispatcher takes makes room for more.
     for left in [8, 0] {
         while service.poll_command().unwrap() {}
         outbound.poll(&mut cx, &mut port, now).unwrap();
         outbound.poll(&mut cx, &mut port, now).unwrap();
-        assert_eq!(unsent(&outbound), left);
+        assert_eq!(outbound.control.unsent(), left);
     }
     assert!(!outbound.port_refused());
 }
@@ -372,7 +454,7 @@ fn a_result_collected_by_the_poll_that_reads_it_does_not_wake_the_shard() {
     outbound
         .poll(&mut cx, &mut port, Duration::from_millis(2))
         .unwrap();
-    assert!(outbound.usage.is_empty(), "the reply did not settle");
+    assert!(settled(&outbound), "the reply did not settle");
     assert_eq!(woken(), before);
     // A result that another port caller collects still wakes the shard.
     send(&mut outbound, frame(Opcode::Commit, 0)).unwrap();
@@ -481,7 +563,7 @@ fn queued_replies_settle_within_two_turns_of_a_responsive_dispatcher() {
     ));
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut turns = 0;
-    while !outbound.usage.is_empty() {
+    while !settled(&outbound) {
         turns += 1;
         assert!(
             turns <= 2,
@@ -524,9 +606,9 @@ fn publications_of_many_partitions_wait_together_without_using_reply_capacity() 
     };
     assert_eq!(last.part_slice(0), Some([32; 32].as_slice()));
     assert_eq!(last.part_slice(3), Some(b"records".as_slice()));
-    assert!(outbound.usage.is_empty());
+    assert!(settled(&outbound));
     send(&mut outbound, frame(Opcode::Appended, 0)).unwrap();
-    assert_eq!(outbound.usage.len(), 1);
+    assert!(!settled(&outbound));
     // The partition hears about the first free place.
     let budget = ozzy_runtime::dispatch::Budget {
         queue_slots: 2,
@@ -547,7 +629,7 @@ fn follower_publication_pressure_preserves_reader_publication_capacity() {
     while send(&mut outbound, frame(Opcode::PreparePub, 32)).is_ok() {}
     send(&mut outbound, records(1)).unwrap();
     assert_eq!(waiting(&outbound), 1);
-    assert!(outbound.usage.is_empty());
+    assert!(settled(&outbound));
 }
 
 /// A reader that gets a record over both paths takes the first one, and the
@@ -569,7 +651,7 @@ fn publications_go_before_replayed_records() {
     for replies in [1, 1, 0] {
         outbound.poll(&mut cx, &mut port, Duration::ZERO).unwrap();
         assert_eq!(waiting(&outbound), 0);
-        assert_eq!(outbound.usage.len(), replies);
+        assert_eq!(outbound.data.count(NodeId::from_bytes([4; 16])), replies);
         service.poll_command().unwrap();
     }
 }
@@ -581,5 +663,5 @@ fn large_control_frames_cannot_consume_data_capacity() {
         send(&mut outbound, frame(Opcode::Commit, 1024 * 1024 + 4096)),
         Err(TrySendError::Full(_))
     ));
-    assert!(outbound.usage.is_empty());
+    assert!(settled(&outbound));
 }
