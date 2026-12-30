@@ -65,17 +65,20 @@ impl Indexing {
         self.stages.rolled(journal);
     }
 
+    /// Whether a build failed and none starts until `journal` seals another
+    /// segment.
+    pub(super) fn stopped(&self, journal: &GroupJournal) -> bool {
+        let newest = journal.manifest().segments.last();
+        self.failed_at.is_some() && self.failed_at == newest.map(|it| it.segment_id)
+    }
+
     /// The next sealed index to build of `journal`, at most one at a time.
     fn take_build(
         &mut self,
         journal: &GroupJournal,
         limits: IndexBuildLimits,
     ) -> Option<JournalIndexJob> {
-        if self.running {
-            return None;
-        }
-        let newest = journal.manifest().segments.last()?.segment_id;
-        if self.failed_at == Some(newest) {
+        if self.running || self.stopped(journal) {
             return None;
         }
         let job = journal.prepare_index_job(limits, &mut self.stages).ok()??;

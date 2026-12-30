@@ -640,6 +640,10 @@ results, and 64-byte scheduled records. The ID filters of the batches follow.
   for a running job instead of building that index again.
 - Identity lookups keep each sealed index's operation IDs resident (up to
   64Ki IDs), so a miss skips reading that index.
+- The operation IDs of the active segment stay in memory. The index of a sealed
+  segment answers for its IDs once the partition holds 2,048 or more: it stops
+  briefly, reads the indexes of its sealed segments, and forgets those IDs. It
+  reads no segment, and waits for a background build of an index.
 - Numeric lookup revalidates the operation's framing and digest before use.
 - Time seeks use APPEND-head timestamps.
 - An ID seek needs an explicit duplicate policy. It reads the stored records of

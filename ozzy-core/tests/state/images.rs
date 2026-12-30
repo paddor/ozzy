@@ -1,6 +1,7 @@
 //! Group preparation and installation on committed/speculative images.
 
 use super::*;
+use ozzy_core::state::{IdentityIndex as _, IdentityKey};
 
 #[test]
 fn canonical_group_preparation_is_atomic_and_revision_bound() {
@@ -31,7 +32,7 @@ fn canonical_group_preparation_is_atomic_and_revision_bound() {
 fn identity_index_replacement_requires_one_exact_settled_revision() {
     let mut images = CanonicalImages::new(StateLimits::default(), 16, 16);
     images.admit(1, &create()).unwrap();
-    let identities = images.speculative_identities().clone();
+    let identities = MemoryIdentityIndex::new(16);
     let before = images.clone();
     assert_eq!(
         images.replace_settled_identity_index(1, identities.clone()),
@@ -45,6 +46,7 @@ fn identity_index_replacement_requires_one_exact_settled_revision() {
         Err(CanonicalImagesError::RecoveredStateMismatch)
     );
     assert_eq!(images, before);
+    let identities = images.committed_identities().clone();
     images
         .replace_settled_identity_index(1, identities)
         .unwrap();
@@ -135,4 +137,54 @@ fn canonical_group_preparation_checks_aggregate_identity_capacity() {
     assert_eq!(images.committed().revision(), 0);
     assert_eq!(images.speculative().revision(), 0);
     assert_eq!(images.pending_len(), 0);
+}
+
+/// Claims of the accepted suffix stay apart, so the first write after an idle
+/// spell copies no index. A newer claim of a forgotten identity hides the older
+/// one until the suffix goes.
+#[test]
+fn claims_of_the_accepted_suffix_stay_apart_until_they_commit() {
+    let barrier = |id| {
+        OperationBody::Barrier(Barrier {
+            operation_id: operation(id),
+        })
+    };
+    let key = |id| IdentityKey::operation(operation(id));
+    let mut images = CanonicalImages::new(StateLimits::default(), 3, 16);
+    images.admit(1, &create()).unwrap();
+    images.admit(2, &barrier(0x60)).unwrap();
+    images.commit_through(2).unwrap();
+    let held = images.committed_identities().len();
+    assert!(images.pending_identities().is_empty());
+    images.admit(3, &barrier(0x61)).unwrap();
+    assert_eq!(images.committed_identities().len(), held);
+    assert_eq!(images.pending_identities().len(), 1);
+    let claimed = |images: &CanonicalImages, id| {
+        let claim = images.speculative_identities().lookup(key(id)).unwrap();
+        claim.map(|claim| claim.op_number)
+    };
+    assert_eq!(claimed(&images, 0x60), Some(2));
+    assert_eq!(claimed(&images, 0x61), Some(3));
+    assert_eq!(images.committed_identities().lookup(key(0x61)), Ok(None));
+
+    images.discard_suffix();
+    assert_eq!(claimed(&images, 0x61), None);
+    images.admit(3, &barrier(0x62)).unwrap();
+    images.commit_through(3).unwrap();
+    assert_eq!(claimed(&images, 0x62), Some(3));
+    assert!(images.pending_identities().is_empty());
+
+    // Both parts count towards the bound of the committed index.
+    while images.committed_identities().check_capacity(1).is_ok() {
+        let next = images.committed().revision() + 1;
+        images.admit(next, &barrier(0x70 + next as u8)).unwrap();
+        images.commit_through(next).unwrap();
+    }
+    let next = images.committed().revision() + 1;
+    assert_eq!(
+        images.admit(next, &barrier(0x7f)),
+        Err(CanonicalImagesError::State(StateError::IdentityIndex(
+            IdentityIndexError::Capacity
+        )))
+    );
 }

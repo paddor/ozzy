@@ -72,6 +72,18 @@ impl MemoryIdentityIndex {
         }
     }
 
+    /// An index without a bound that holds `claims`. Of one identity's claims
+    /// the last one counts.
+    pub fn holding(claims: impl IntoIterator<Item = IdentityClaim>) -> Self {
+        Self {
+            capacity: usize::MAX,
+            claims: claims
+                .into_iter()
+                .map(|claim| (claim.operation_id, claim.op_number))
+                .collect(),
+        }
+    }
+
     /// Look up one retained identity claim.
     pub fn get(&self, key: IdentityKey) -> Option<IdentityClaim> {
         self.claims
@@ -100,6 +112,15 @@ impl MemoryIdentityIndex {
     /// Remove all retained identity claims.
     pub fn clear(&mut self) {
         self.claims.clear();
+    }
+
+    /// Remove exactly `claims`. A newer claim of the same identity stays.
+    pub(super) fn release(&mut self, claims: &[IdentityClaim]) {
+        for claim in claims {
+            if self.claims.get(&claim.operation_id) == Some(&claim.op_number) {
+                self.claims.remove(&claim.operation_id);
+            }
+        }
     }
 
     /// Remove claims of operations before `op_number`, such as retired history.

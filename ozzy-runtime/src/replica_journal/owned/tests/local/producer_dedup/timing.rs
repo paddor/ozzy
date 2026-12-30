@@ -144,7 +144,7 @@ async fn small_appends_and_expiry_fit_a_small_owner_with_a_large_identity_capaci
     let memory = payload_owner(32 * 1024);
     journal.bind_append_memory(&memory).unwrap();
     initialize(&mut controller, &mut journal, &mut driver);
-    let controls = journal.identity_capacity().unwrap();
+    let controls = journal.held_identities().unwrap().count;
     for sequence in 0..32 {
         let validated = ready(produce(
             &mut controller,
@@ -179,7 +179,7 @@ async fn small_appends_and_expiry_fit_a_small_owner_with_a_large_identity_capaci
             ));
             accept(&mut controller, &mut journal, &mut driver, validated);
         }
-        assert_eq!(journal.identity_capacity().unwrap(), controls);
+        assert_eq!(journal.held_identities().unwrap().count, controls);
         assert!(memory.allocated_bytes() <= 32 * 1024);
     }
     assert_eq!(stored_end(&journal), Offset::new(32));

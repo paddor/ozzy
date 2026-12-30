@@ -80,9 +80,8 @@ fn watermark_rejects_stale_clock_owner_and_incarnation_atomically() {
         Err(CanonicalImagesError::State(StateError::UnknownPartition))
     );
     assert_eq!(images, before);
-    let identities = images.speculative_identities().len();
     images.admit(5, &watermark(11)).unwrap();
-    assert_eq!(images.speculative_identities().len(), identities);
+    assert!(images.pending_identities().is_empty());
 }
 
 #[test]

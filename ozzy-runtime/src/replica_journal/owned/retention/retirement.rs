@@ -157,7 +157,7 @@ impl OwnedJournal {
         self.images
             .as_mut()
             .ok_or(JournalError::CompletionMismatch)?
-            .map_identity_indexes(|identities| identities.retire_prefix(first))?;
+            .map_identity_index(|identities| identities.retire_prefix(first))?;
         self.replay.clear();
         self.check.clear();
         self.retention

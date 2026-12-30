@@ -380,7 +380,7 @@ fn async_identity_resolution_is_bounded_atomic_and_memory_only() {
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
-    let mut identities = JournalIdentityIndex::new(snapshot, 2, 2);
+    let mut identities = JournalIdentityIndex::new(snapshot, 2);
     let first = IdentityClaim {
         operation_id: OperationId::from_bytes([2; 16]),
         op_number: 2,
@@ -415,10 +415,6 @@ fn async_identity_resolution_is_bounded_atomic_and_memory_only() {
         identities.lookup(old.key()),
         Err(IdentityIndexError::LookupUnavailable)
     );
-    assert_eq!(
-        identities.check_capacity(1),
-        Err(IdentityIndexError::Capacity)
-    );
     assert!(
         drive(
             &mut controller,
@@ -437,9 +433,9 @@ fn async_identity_resolution_is_bounded_atomic_and_memory_only() {
 }
 
 /// The identity index lives as long as its journal, and nothing asks it for
-/// records. The rows of the active segment's records must not stay with it.
+/// records. Of the active segment only the claims stay with it, in memory.
 #[test]
-fn async_identities_keep_only_the_control_operations_of_the_active_segment() {
+fn async_identities_keep_only_the_claims_of_the_active_segment() {
     let (mut controller, mut journal) = empty();
     drive(&mut controller, append(&mut journal, 0));
     let control = drive(&mut controller, barrier(&mut journal, 1));
@@ -458,9 +454,11 @@ fn async_identities_keep_only_the_control_operations_of_the_active_segment() {
         )
     };
     assert_eq!(rows(&snapshot), (1, 3, 2));
-    let identities = JournalIdentityIndex::new(snapshot.clone(), 2, 2);
-    assert_eq!(rows(identities.snapshot()), (1, 0, 0));
-    assert_eq!(identities.snapshot().through(), snapshot.through());
+    let identities = JournalIdentityIndex::new(snapshot.clone(), 2);
+    assert!(identities.snapshot().active.is_none());
+    assert_eq!(identities.snapshot().segment_references(), []);
+    assert_eq!(identities.snapshot().through(), LogPosition::GENESIS);
+    assert_eq!(identities.overlay().len(), 1);
     let unknown = IdentityKey::operation(OperationId::from_bytes([99; 16]));
     let keys = [control.key(), unknown];
     drive(&mut controller, identities.resolve(&keys)).unwrap();
@@ -474,45 +472,83 @@ fn async_identities_keep_only_the_control_operations_of_the_active_segment() {
     assert_eq!(rows(&whole), (1, 4, 3));
     let continued = capture(&mut controller, &mut journal);
     assert_eq!(rows(&continued), rows(&whole));
-    let identities = drive(&mut controller, identities.handoff(whole)).unwrap();
-    assert_eq!(rows(identities.snapshot()), (1, 0, 0));
 }
 
+/// A handoff takes over what was sealed since the last one. It reads the
+/// indexes of those segments, neither them nor the active one.
 #[test]
-fn async_identity_handoff_checks_lineage_and_every_claim() {
+fn async_identity_handoff_checks_lineage_and_every_claim_it_covers() {
     let (mut controller, mut journal) = empty();
-    drive(&mut controller, barrier(&mut journal, 1));
+    let before = drive(&mut controller, barrier(&mut journal, 1));
     let initial = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
-    let mut identities = JournalIdentityIndex::new(initial, 4, 4);
-    let claim = drive(&mut controller, barrier(&mut journal, 2));
-    drive(&mut controller, identities.resolve(&[claim.key()])).unwrap();
-    identities.reserve_validated(&[claim]).unwrap();
-    let replacement = drive(
+    let mut identities = JournalIdentityIndex::new(initial, 4);
+    let sealed = drive(&mut controller, barrier(&mut journal, 2));
+    identities.reserve_validated(&[sealed]).unwrap();
+    drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
+    let active = drive(&mut controller, barrier(&mut journal, 3));
+    identities.reserve_validated(&[active]).unwrap();
+    assert!(!crate::sealed_indexed(&journal));
+    drive(
         &mut controller,
-        journal.build_index_snapshot(Boundary::Accepted, build_limits()),
+        crate::index_sealed(&mut journal, build_limits()),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(crate::sealed_indexed(&journal));
+
+    let mut logs = 0;
+    let extended = drive_with(
+        &mut controller,
+        async {
+            let replacement = crate::capture_sealed(&mut journal, build_limits())
+                .await
+                .unwrap();
+            identities.handoff(replacement).await
+        },
+        |operation| {
+            if let Operation::Open { path, .. } = operation
+                && path.extension().is_some_and(|it| it == "log")
+            {
+                logs += 1;
+            }
+            Effect::Normal
+        },
     )
     .unwrap();
-    let extended = drive(&mut controller, identities.clone().handoff(replacement)).unwrap();
-    assert!(extended.overlay().is_empty());
-    assert_eq!(
-        extended.lookup(claim.key()),
-        Err(IdentityIndexError::LookupUnavailable)
-    );
-    drive(&mut controller, extended.resolve(&[claim.key()])).unwrap();
-    assert_eq!(extended.lookup(claim.key()), Ok(Some(claim)));
+    assert_eq!(logs, 0, "a handoff reads no segment");
+    assert_eq!(extended.snapshot().through().op_number, sealed.op_number);
+    let held: Vec<_> = extended.overlay().claims().collect();
+    assert_eq!(held, [active]);
+    drive(
+        &mut controller,
+        extended.resolve(&[before.key(), sealed.key(), active.key()]),
+    )
+    .unwrap();
+    for claim in [before, sealed, active] {
+        assert_eq!(extended.lookup(claim.key()), Ok(Some(claim)));
+    }
+
+    // Nothing was sealed since, so the same capture changes nothing.
+    let replacement = drive(
+        &mut controller,
+        crate::capture_sealed(&mut journal, build_limits()),
+    )
+    .unwrap();
+    let repeated = drive(&mut controller, extended.handoff(replacement)).unwrap();
+    assert_eq!(repeated.overlay().len(), 1);
+
     let absent = IdentityClaim {
-        operation_id: OperationId::from_bytes([3; 16]),
-        op_number: 3,
+        operation_id: OperationId::from_bytes(std::array::from_fn(|at| at as u8)),
+        op_number: 2,
     };
-    drive(&mut controller, identities.resolve(&[absent.key()])).unwrap();
     identities.reserve_validated(&[absent]).unwrap();
     let replacement = drive(
         &mut controller,
-        journal.build_index_snapshot(Boundary::Accepted, build_limits()),
+        crate::capture_sealed(&mut journal, build_limits()),
     )
     .unwrap();
     assert!(matches!(
@@ -521,12 +557,13 @@ fn async_identity_handoff_checks_lineage_and_every_claim() {
     ));
 
     let (mut other_controller, mut other_journal) = empty();
-    drive(&mut other_controller, barrier(&mut other_journal, 9));
-    drive(&mut other_controller, barrier(&mut other_journal, 2));
-    drive(&mut other_controller, barrier(&mut other_journal, 3));
+    for id in [9, 2, 3] {
+        drive(&mut other_controller, barrier(&mut other_journal, id));
+    }
+    drive(&mut other_controller, other_journal.roll_active(32768, 4)).unwrap();
     let conflicting = drive(
         &mut other_controller,
-        other_journal.build_index_snapshot(Boundary::Accepted, build_limits()),
+        crate::capture_sealed(&mut other_journal, build_limits()),
     )
     .unwrap();
     assert!(matches!(
@@ -541,12 +578,13 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
     let retired = drive(&mut controller, barrier(&mut journal, 1));
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     let kept = drive(&mut controller, barrier(&mut journal, 2));
+    drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
     let snapshot = drive(
         &mut controller,
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
-    let mut identities = JournalIdentityIndex::new(snapshot, 4, 4);
+    let mut identities = JournalIdentityIndex::new(snapshot, 4);
     let overlay = drive(&mut controller, barrier(&mut journal, 3));
     drive(&mut controller, identities.resolve(&[overlay.key()])).unwrap();
     identities.reserve_validated(&[overlay]).unwrap();
@@ -596,9 +634,11 @@ fn async_identity_retirement_narrows_coverage_without_reading_files() {
 
     // Once every captured source retires, coverage re-anchors at the retained
     // history's predecessor and still hands off to a rebuilt snapshot.
-    drive(&mut controller, steps::retire(&mut journal, &floors, one)).unwrap();
+    for _ in 0..2 {
+        drive(&mut controller, steps::retire(&mut journal, &floors, one)).unwrap();
+    }
     let first = journal.manifest().segments[0];
-    assert_eq!(first.segment_id, 3);
+    assert_eq!(first.segment_id, 4);
     let mut anchored = narrowed.retire_prefix(first).unwrap();
     drop(narrowed);
     assert!(journal.pins_released(&[2], &[]));
@@ -637,7 +677,7 @@ fn async_catalog_cold_lookups_can_interleave_and_cancel_without_poisoning() {
         journal.build_index_snapshot(Boundary::Accepted, build_limits()),
     )
     .unwrap();
-    let index = JournalIdentityIndex::new(snapshot, 4, 4);
+    let index = JournalIdentityIndex::new(snapshot, 4);
     drive(&mut controller, index.resolve(&[claims[0].key()])).unwrap();
     let cold = [claims[4].key()];
     let mut first = Box::pin(index.resolve(&cold));

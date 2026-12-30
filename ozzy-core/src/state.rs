@@ -31,7 +31,9 @@ pub use producer::{
     CanonicalProducer, ProducerResultSource, ProducerResultSpan, ProducerTransition,
 };
 
-pub use images::{CanonicalImages, CanonicalImagesError, PreparedCanonicalGroup};
+pub use images::{
+    CanonicalImages, CanonicalImagesError, PreparedCanonicalGroup, StagedIdentityIndex,
+};
 pub use snapshot::{
     RETRY_SPAN_SNAPSHOT_BYTES, STATE_SNAPSHOT_HEADER_BYTES, StateSnapshotError,
     StateSnapshotLimits, canonical_state_schema_digest,

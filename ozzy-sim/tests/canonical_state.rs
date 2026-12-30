@@ -106,7 +106,7 @@ fn accepted_state_is_invisible_until_ordered_commit() {
     );
     sim.commit_through(3).unwrap();
     assert_eq!(sim.committed(), sim.speculative());
-    assert_eq!(sim.committed_identities(), sim.speculative_identities());
+    assert!(sim.pending_identities().is_empty());
     assert_eq!(sim.pending_len(), 0);
     assert_eq!(
         sim.commit_through(4),
@@ -136,7 +136,7 @@ fn suffix_replacement_is_atomic_and_releases_speculative_identities() {
     assert_eq!(sim.pending_len(), 2);
     sim.discard_suffix();
     assert_eq!(sim.committed(), sim.speculative());
-    assert_eq!(sim.committed_identities(), sim.speculative_identities());
+    assert!(sim.pending_identities().is_empty());
     sim.admit(3, &append(0, 0x40)).unwrap();
 }
 

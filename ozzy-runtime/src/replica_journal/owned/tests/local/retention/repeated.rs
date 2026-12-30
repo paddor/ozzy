@@ -143,7 +143,7 @@ fn retirement_narrows_identity_coverage_without_indexing_surviving_segments() {
         first.first_chain.next_op_number()
     );
     assert_eq!(first.first_chain.next_op_number(), retained_from);
-    assert_eq!(journal.identity_capacity().unwrap().0, retained);
+    assert_eq!(journal.held_identities().unwrap().count, retained);
     verify_retained(&mut controller, &mut journal, &driver);
     drive(&mut controller, journal.shutdown()).unwrap();
 }
@@ -186,13 +186,7 @@ fn retirement_writes_its_checkpoint_beside_later_appends() {
     assert!(!journal.retiring());
     let barrier = ozzy_core::state::IdentityKey::operation(OperationId::from_bytes([98; 16]));
     let images = journal.images().unwrap();
-    assert!(
-        images
-            .speculative_identities()
-            .overlay()
-            .get(barrier)
-            .is_some()
-    );
+    assert!(images.pending_identities().get(barrier).is_some());
     assert!(
         images
             .committed_identities()

@@ -39,6 +39,7 @@ pub(super) use retention::Reclaimed;
 mod room;
 mod space;
 mod spare;
+pub(super) use identities::HeldIdentities;
 pub use replay::{CompletedReplay, PreparedReplay, ReplayRequest};
 mod receiving;
 mod receiving_checkpoint;

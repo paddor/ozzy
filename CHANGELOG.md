@@ -303,6 +303,10 @@
 
 ### Fixed
 
+- A partition no longer stops to read its whole active segment after about
+  2,000 producers opened. With 1,000 clients that came and went, all partitions
+  did so at once: confirmations took up to 5 s, now 1.3 ms at the 99th
+  percentile.
 - Readers of a partition no longer stop until its next record comes. All of them
   could, when one of them caught up while the partition's journal was busy. It was
   seen with 50 readers of the same partitions.

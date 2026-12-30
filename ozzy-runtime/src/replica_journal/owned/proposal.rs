@@ -33,9 +33,10 @@ impl OwnedJournal {
     pub(in crate::replica_journal) fn validation_may_read(&self, buffer: &AppendBuffer) -> bool {
         if let Some(open) = buffer.request.open() {
             let key = IdentityKey::operation(open.request.operation);
-            return self
-                .images()
-                .map_or(true, |images| !images.speculative_identities().lacks(key));
+            return self.images().map_or(true, |images| {
+                images.pending_identities().get(key).is_some()
+                    || !images.committed_identities().lacks(key)
+            });
         }
         if !buffer.is_producer() {
             return false;

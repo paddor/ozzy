@@ -38,17 +38,29 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// This snapshot for lookups of control operations only. The rows of the
-    /// active segment's records take hundreds of bytes per operation, and
-    /// this may stay in memory as long as the broker runs.
-    pub(crate) fn controls(mut self) -> Self {
-        if let Some(controls) = self
-            .active
-            .as_deref()
-            .and_then(ActiveSegmentIndex::controls)
+    /// What the control operations of the active segment claim, the newest
+    /// claim of an identity last.
+    pub(crate) fn active_claims(&self) -> impl Iterator<Item = IdentityClaim> + '_ {
+        self.active
+            .iter()
+            .flat_map(|active| active.operations())
+            .map(|entry| IdentityClaim {
+                operation_id: entry.operation_id,
+                op_number: entry.location.op_number,
+            })
+            .filter(|claim| claim.op_number <= self.through.op_number)
+    }
+
+    /// This snapshot without the active segment.
+    pub(crate) fn sealed_only(mut self) -> Self {
+        if let Some(active) = self.references.pop_if(|it| it.sealed.is_none())
+            && let Some(sealed_end) = anchor(active.first_chain)
+            && sealed_end.op_number < self.through.op_number
         {
-            self.active = Some(Rc::new(controls));
+            self.through = sealed_end;
         }
+        self.active = None;
+        self.active_bytes = 0;
         self
     }
 
@@ -108,7 +120,7 @@ impl Snapshot {
     }
 
     /// The answer when `position` is genesis, at or past the captured end, or
-    /// the first segment's predecessor; `None` when a segment must be read.
+    /// a segment's predecessor; `None` when a segment must be read.
     fn bounds_contain(&self, position: LogPosition) -> Option<bool> {
         if position == LogPosition::GENESIS {
             return Some(true);
@@ -119,10 +131,10 @@ impl Snapshot {
         if position.op_number == self.through.op_number {
             return Some(position.digest == self.through.digest);
         }
-        // The selected first segment binds its predecessor, like genesis.
+        // Each selected segment binds its predecessor, like genesis.
         self.references
-            .first()
-            .is_some_and(|first| anchor(first.first_chain) == Some(position))
+            .iter()
+            .any(|reference| anchor(reference.first_chain) == Some(position))
             .then_some(true)
     }
 
@@ -435,7 +447,7 @@ impl Snapshot {
     }
 }
 
-fn anchor(chain: ozzy_journal::operation::ChainPosition) -> Option<LogPosition> {
+pub(crate) fn anchor(chain: ozzy_journal::operation::ChainPosition) -> Option<LogPosition> {
     Some(LogPosition {
         op_number: chain.next_op_number().checked_sub(1)?,
         digest: chain.previous_digest(),

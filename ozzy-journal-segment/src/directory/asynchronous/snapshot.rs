@@ -6,8 +6,10 @@ pub use sealed::SealedSchedules;
 use crate::room::room;
 use crate::{
     ActiveSegmentIndex, DirectoryError, IndexBuildLimits, IndexLimits, JournalIndexBoundary,
-    JournalIndexError, NoRoom, active_index::ActivePrefix, index_catalog::asynchronous::Catalog,
-    journal_index::asynchronous::Snapshot,
+    JournalIndexError, LogPosition, NoRoom, SegmentReference,
+    active_index::ActivePrefix,
+    index_catalog::asynchronous::Catalog,
+    journal_index::asynchronous::{Snapshot, anchor},
 };
 use ozzy_io::{OpenMode, Operation};
 
@@ -24,14 +26,7 @@ impl Journal {
         prefix: Option<ActivePrefix>,
     ) -> Result<(Snapshot, Option<ActivePrefix>), JournalIndexError> {
         self.healthy()?;
-        let sealed = Catalog::open(
-            self.access.clone(),
-            self.root().join("indexes"),
-            self.sealed_sources()?,
-            limits,
-            self.limits.io.chunk_bytes,
-        )
-        .await?;
+        let sealed = sealed_catalog(self, limits).await?;
         let through = match boundary {
             JournalIndexBoundary::Written => self.written_position()?,
             JournalIndexBoundary::Accepted => self.accepted_position()?,
@@ -52,27 +47,11 @@ impl Journal {
             limits,
         )
         .await?;
-        let leases = self
-            .manifest
-            .segments
-            .iter()
-            .map(|r| self.run.pins.protect_prepared_segment(r.segment_id))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(DirectoryError::from)?;
         let snapshot = Snapshot {
-            access: self.access.clone(),
-            root: self.root().join("segments"),
-            references: self.manifest.segments.clone(),
-            identity: self.manifest.identity,
-            sealed,
             active,
             active_bytes,
             active_digest,
-            through,
-            decode: self.limits.decode,
-            operations: self.limits.operations,
-            chunk: self.limits.io.chunk_bytes,
-            leases: leases.into(),
+            ..sealed_view(self, sealed, &self.manifest.segments, through)?
         };
         Ok((snapshot, prefix))
     }
@@ -113,14 +92,84 @@ impl Journal {
     ) -> Result<(Snapshot, Snapshot), JournalIndexError> {
         let accepted = self
             .build_index_snapshot(JournalIndexBoundary::Accepted, limits)
-            .await?
-            .controls();
+            .await?;
         let mut committed = accepted.clone();
         // Both positions belong to the same exclusively borrowed journal.
         // Every lookup filters its result through this exact logical boundary.
         committed.through = self.committed_position()?;
         Ok((committed, accepted))
     }
+}
+
+/// The view through `through` of `references`, of which `sealed` holds the
+/// sealed ones. Whatever else belongs to the active segment is missing.
+fn sealed_view(
+    journal: &Journal,
+    sealed: Catalog,
+    references: &[SegmentReference],
+    through: LogPosition,
+) -> Result<Snapshot, DirectoryError> {
+    let leases = references
+        .iter()
+        .map(|r| journal.run.pins.protect_prepared_segment(r.segment_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Snapshot {
+        access: journal.access.clone(),
+        root: journal.root().join("segments"),
+        references: references.to_vec(),
+        identity: journal.manifest.identity,
+        sealed,
+        active: None,
+        active_bytes: 0,
+        active_digest: journal.writer.state().structural_digest(),
+        through,
+        decode: journal.limits.decode,
+        operations: journal.limits.operations,
+        chunk: journal.limits.io.chunk_bytes,
+        leases: leases.into(),
+    })
+}
+
+async fn sealed_catalog(
+    journal: &Journal,
+    limits: IndexLimits,
+) -> Result<Catalog, JournalIndexError> {
+    Ok(Catalog::open(
+        journal.access.clone(),
+        journal.root().join("indexes"),
+        journal.sealed_sources()?,
+        limits,
+        journal.limits.io.chunk_bytes,
+    )
+    .await?)
+}
+
+/// Build missing indexes, then capture every sealed segment. This reads their
+/// indexes and nothing of the active segment.
+pub async fn capture_sealed(
+    journal: &mut Journal,
+    limits: IndexBuildLimits,
+) -> Result<Snapshot, JournalIndexError> {
+    journal.healthy()?;
+    index_missing(journal, limits).await?;
+    let sealed = sealed_catalog(journal, limits.file).await?;
+    let (active, references) = journal
+        .manifest
+        .segments
+        .split_last()
+        .ok_or(DirectoryError::MissingActiveSegment)?;
+    let through = anchor(active.first_chain).unwrap_or(LogPosition::GENESIS);
+    Ok(sealed_view(journal, sealed, references, through)?)
+}
+
+/// Whether every sealed segment has an index that this owner validated, so
+/// capturing them builds none.
+pub fn sealed_indexed(journal: &Journal) -> bool {
+    journal.sealed_sources().is_ok_and(|sources| {
+        sources
+            .into_iter()
+            .all(|source| journal.run.indexes.validated.holds(source))
+    })
 }
 
 /// Drop what the next build of an index snapshot could continue from: a row for

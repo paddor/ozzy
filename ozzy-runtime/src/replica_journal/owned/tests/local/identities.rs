@@ -69,11 +69,11 @@ fn local_reopen_restores_original_id_time_and_duplicates_never_refresh_it() {
         watermark.kind(),
         encode_operation_body(&watermark, journal.limits.operations).unwrap(),
     );
-    let identity_capacity = journal.identity_capacity().unwrap();
+    let held = journal.held_identities().unwrap();
     commit_body(&mut controller, &mut journal, &mut driver, &watermark);
     assert_eq!(
-        journal.identity_capacity().unwrap(),
-        identity_capacity,
+        journal.held_identities().unwrap(),
+        held,
         "internal expiry must not trigger a control identity index rebuild"
     );
     assert_eq!(

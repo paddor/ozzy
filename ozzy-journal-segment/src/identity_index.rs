@@ -1,4 +1,4 @@
-//! Exact persistent identity lookup plus bounded unindexed overlay.
+//! Exact persistent identity lookup plus the identities still in memory.
 
 pub(crate) mod asynchronous;
 
@@ -15,9 +15,6 @@ pub enum JournalIdentityHandoffError {
     #[error("replacement persistent index is missing an overlay identity")]
     /// Replacement persistent index is missing an overlay identity.
     ClaimMissing,
-    #[error("replacement persistent index disagrees with an overlay identity")]
-    /// Replacement persistent index disagrees with an overlay identity.
-    ClaimMismatch,
     #[error("replacement persistent index does not extend the same store lineage")]
     /// Replacement persistent index does not extend the same store lineage.
     SnapshotMismatch,
