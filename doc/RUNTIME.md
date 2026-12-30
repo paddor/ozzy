@@ -377,6 +377,9 @@ On the broker:
 - A shard sends up to 64 publications before subscribers release the first, and
   no more bytes than two of the largest messages. The dispatcher answers none.
   One that finds no room for a second drops. PEER repairs it.
+- Replies that are ready leave before a publication for readers, which costs OMQ
+  one write per reader. A publication for followers goes before replies: writes
+  wait for it.
 - A partition's next small publication waits until the last one is released, so
   records that come meanwhile share it. Compressed batches below 16 KiB of
   records are unpacked for that when several wait. After a message with 16 KiB

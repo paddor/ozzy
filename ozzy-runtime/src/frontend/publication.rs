@@ -61,9 +61,9 @@ impl Publications {
         self.queues[PublicationSocket::of(&message) as usize].push_back((shard, message));
     }
 
-    /// Whether any waits for its socket.
-    pub(super) fn waiting(&self) -> bool {
-        self.queues.iter().any(|queue| !queue.is_empty())
+    /// Whether any waits for `socket`.
+    pub(super) fn waiting(&self, socket: PublicationSocket) -> bool {
+        !self.queues[socket as usize].is_empty()
     }
 
     /// Take the publication for the next socket `ready` accepts, with its

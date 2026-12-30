@@ -4,7 +4,7 @@ use super::{Port, ProgressError, Watch, retention::Capacity, wire};
 use crate::{
     dispatch::{self, Budget, Budgets, Class},
     frontend::{
-        ReplyError, Service, SetupError,
+        PublicationSocket, ReplyError, Service, SetupError,
         inproc::{self, Inbox},
     },
     signal::CloseSignal,
@@ -391,8 +391,10 @@ impl Service {
                 }
             }
             moved |= admitted;
-            // Replies must not overtake a publication: the caller sends it next.
-            if !admitted || self.publications.waiting() {
+            // The caller sends publications next. One for followers goes at
+            // once: writes wait for it. One for readers goes to each of them,
+            // so replies that are ready leave first.
+            if !admitted || self.publications.waiting(PublicationSocket::Follower) {
                 break;
             }
         }
