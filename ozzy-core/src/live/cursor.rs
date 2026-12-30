@@ -97,6 +97,11 @@ pub const LIVE_QUIETS: u32 = 20;
 /// Silent replays probe again after `quiet` times 2 to this power at most.
 const MAX_PROBE_DOUBLINGS: u32 = 6;
 
+/// A replay is silent after this many times its pace. A probe makes the broker
+/// drop what it was about to send and read it again, so a busy broker with many
+/// partitions to serve must not look like a lost message.
+const PACES: u32 = 4;
+
 /// Publications in a row, without live silence between them, that end replay. Where records are rarer, every one would cancel the replay
 /// subscription and the silence after it would open another: four messages, and
 /// a read from the log, for each record. Such a partition keeps replay open and
@@ -109,9 +114,12 @@ pub struct LiveCursor {
     next: u64,
     state: State,
     progress: LiveProgress,
-    /// How long an accepted replay may stay silent.
+    /// How long an accepted replay may stay silent, unless its pace is slower.
     quiet: Duration,
     accepted: Option<Accepted>,
+    /// How long replay lately took to bring history that was there. The longest
+    /// counts, and each later message takes an eighth off it.
+    pace: Duration,
     /// Consecutive replay probes without delivered records.
     probes: u32,
     /// Publications in a row without silence between them, during replay.
@@ -129,6 +137,7 @@ impl LiveCursor {
             progress: LiveProgress::new(quiet.saturating_mul(LIVE_QUIETS)),
             quiet,
             accepted: None,
+            pace: Duration::ZERO,
             probes: 0,
             run: 0,
         }
@@ -223,6 +232,10 @@ impl LiveCursor {
         }
         self.probes = 0;
         if let Some(accepted) = &mut self.accepted {
+            if self.next < accepted.end {
+                let took = now.saturating_sub(accepted.heard);
+                self.pace = took.max(self.pace * 7 / 8);
+            }
             accepted.heard = now;
         }
         if end <= self.next {
@@ -260,8 +273,9 @@ impl LiveCursor {
     /// [`Self::next`]: live delivery was silent for too long and returns to
     /// replay, or an accepted replay stayed silent short of its
     /// confirmed end or a held publication and must be dropped first. The
-    /// replay wait doubles, up to 64 times the quiet interval, until replay
-    /// delivers again.
+    /// replay wait is the quiet interval, or longer where replay brings its
+    /// messages slowly. It doubles, up to 64 times the quiet interval, until
+    /// replay delivers again.
     pub fn tick(&mut self, now: Duration) -> bool {
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return false;
@@ -283,7 +297,10 @@ impl LiveCursor {
             State::Replay { held } => {
                 let accepted = self.accepted?;
                 let end = held.map_or(accepted.end, |(first, _)| first.max(accepted.end));
-                let wait = (self.quiet).saturating_mul(1 << self.probes.min(MAX_PROBE_DOUBLINGS));
+                let first = self.quiet.max(self.pace.saturating_mul(PACES));
+                let wait = first
+                    .saturating_mul(1 << self.probes.min(MAX_PROBE_DOUBLINGS))
+                    .min(self.quiet.saturating_mul(1 << MAX_PROBE_DOUBLINGS));
                 (self.next < end).then(|| accepted.heard.saturating_add(wait))
             }
         }

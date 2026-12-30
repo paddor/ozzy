@@ -314,6 +314,10 @@
 
 ### Fixed
 
+- Consumers that catch up over a busy connection read about twice as fast, with
+  half the broker's CPU time. A partition whose records took longer than 100 ms
+  counted as silent. The consumer then subscribed again, and the broker read the
+  same records from storage a second time.
 - A broker that stops normally no longer reports `producer shard queue
   unavailable` when another broker still published to it.
 - Clients that stop taking replies no longer hold up the others. Once about

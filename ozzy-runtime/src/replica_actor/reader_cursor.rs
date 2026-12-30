@@ -60,6 +60,15 @@ impl Cursor {
         }
     }
 
+    /// This cursor with its read on the way, if that starts at `offset`.
+    pub(super) fn take_read(&mut self, offset: u64) -> Option<Self> {
+        let here = (self.position).is_some_and(|position| position.next_offset().get() == offset);
+        (here && self.is_reading()).then(|| {
+            let empty = Self::new(self.pool.clone(), None);
+            std::mem::replace(self, empty)
+        })
+    }
+
     /// Resolve the start once. The position names the next offset and owner epoch.
     pub(super) fn poll_open(
         &mut self,
