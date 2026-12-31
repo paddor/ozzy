@@ -14,7 +14,7 @@ use crate::routes;
 use bytes::Bytes;
 use ozzy::{
     BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord, SharedTopicWriter,
-    SharedTopicWriterConfig, TopicWriterError, WriterError,
+    SharedTopicWriterConfig, TopicId, TopicWriterError, WriterError,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -79,6 +79,8 @@ const CLOSING: Duration = Duration::from_secs(1);
 /// A partition this gateway's broker leads.
 #[derive(Debug, Clone, Copy)]
 pub struct Led {
+    /// The topic that has the name now.
+    pub topic: TopicId,
     /// Its number in its topic.
     pub number: u32,
     /// How many partitions its topic has.
@@ -89,6 +91,8 @@ pub struct Led {
 #[derive(Debug)]
 struct Open {
     writer: Shared,
+    /// The topic that had the name when it was opened.
+    topic: TopicId,
     /// How many partitions the topic had when a batch last asked for it.
     partitions: Cell<usize>,
     /// When a batch last asked for it.
@@ -178,7 +182,7 @@ impl Writers {
         if let Some(taken) = charged.split(taken) {
             charged = taken;
         }
-        let writer = self.writer(name, led.partitions, deadline).await?;
+        let writer = self.writer(name, led, deadline).await?;
         let mut records = Vec::with_capacity(inputs.len());
         {
             let turn = tokio::time::timeout_at(deadline, writer.lock());
@@ -273,37 +277,41 @@ impl Writers {
         }
     }
 
-    /// The writer of topic `name`, which has this many `partitions`, if it
-    /// is open.
-    fn opened(&self, name: &str, partitions: usize) -> Option<Shared> {
-        let open = self.open.borrow();
+    /// The writer of the topic of partition `led`, which has this `name`, if
+    /// it is open. One of a topic that had the name before is closed: another
+    /// gateway deleted that.
+    fn opened(&self, name: &str, led: Led) -> Option<Shared> {
+        let mut open = self.open.borrow_mut();
         let kept = open.get(name)?;
+        if kept.topic != led.topic {
+            open.remove(name);
+            return None;
+        }
         kept.used.set(Instant::now());
-        kept.partitions.set(partitions);
+        kept.partitions.set(led.partitions);
         Some(kept.writer.clone())
     }
 
-    /// The writer of topic `name` with this many `partitions`, opened on
-    /// first use.
-    async fn writer(
-        &self,
-        name: &str,
-        partitions: usize,
-        deadline: Instant,
-    ) -> Result<Shared, i16> {
-        if let Some(writer) = self.opened(name, partitions) {
+    /// The writer of the topic of partition `led`, which has this `name`,
+    /// opened on first use.
+    async fn writer(&self, name: &str, led: Led, deadline: Instant) -> Result<Shared, i16> {
+        if let Some(writer) = self.opened(name, led) {
             return Ok(writer);
         }
         let turn = tokio::time::timeout_at(deadline, self.opening.lock());
         let _turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
-        if let Some(writer) = self.opened(name, partitions) {
+        if let Some(writer) = self.opened(name, led) {
             return Ok(writer);
         }
-        self.make_room(partitions).await?;
+        self.make_room(led.partitions).await?;
         let (config, retry) = (self.producing.writer.clone(), self.producing.retry);
         let opened = SharedTopicWriter::open(&self.links, name, config, retry);
         let opened = tokio::time::timeout_at(deadline, opened).await;
         let writer = match opened.map_err(|_| error::REQUEST_TIMED_OUT)? {
+            // A broker that has not heard yet which topic has the name now.
+            Ok(writer) if writer.metadata().id() != led.topic => {
+                return Err(error::LEADER_NOT_AVAILABLE);
+            }
             Ok(writer) => Rc::new(Mutex::new(writer)),
             Err(failure) => {
                 // Nothing was admitted, so the producer may send again.
@@ -319,7 +327,8 @@ impl Writers {
         };
         let opened = Open {
             writer: writer.clone(),
-            partitions: Cell::new(partitions),
+            topic: led.topic,
+            partitions: Cell::new(led.partitions),
             used: Cell::new(Instant::now()),
         };
         self.open.borrow_mut().insert(name.to_owned(), opened);

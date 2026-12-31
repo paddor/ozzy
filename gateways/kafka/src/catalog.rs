@@ -11,6 +11,7 @@ use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted, Grow
 use ozzy::admin::{self, Admin, Error, RefusalKind, Unanswered};
 use ozzy_proto::access::TopicRight;
 use ozzy_proto::admin::{NewTopic, Reply, Request, TopicOrigin, TopicRow, Topics};
+use ozzy_proto::group::MAX_PARTITIONS;
 use std::{cell::RefCell, time::Duration};
 use tokio::time::Instant;
 
@@ -18,7 +19,7 @@ mod class;
 mod rows;
 pub use class::Class;
 use class::Limits;
-use rows::{created, find, growing, live, made, not_managed, room, unknown};
+use rows::{created, find, growing, live, made, not_managed, room, uncountable, unknown};
 
 /// How long a request that only lists topics waits for the broker.
 const LIST_WAIT: Duration = Duration::from_secs(2);
@@ -234,9 +235,12 @@ impl Catalog {
                         topic: id,
                         partitions,
                     };
-                    let changed = self
-                        .change(&request, Reply::PartitionsAdded, deadline)
-                        .await;
+                    let changed = self.change(&request, Reply::PartitionsAdded, deadline);
+                    // The count is all that can be invalid.
+                    let changed = changed.await.map_err(|(code, message)| match code {
+                        error::INVALID_CONFIG => (error::INVALID_PARTITIONS, message),
+                        code => (code, message),
+                    });
                     let mut rows = topics.iter_mut().flat_map(|topics| &mut topics.rows);
                     if let Some(row) = rows.find(|row| row.id == id && changed.is_ok()) {
                         // They take room from the topics after it.
@@ -386,8 +390,8 @@ impl Catalog {
         let partitions = match topic.partitions {
             sentinel::NO_PARTITIONS => DEFAULT_PARTITIONS,
             count => match u32::try_from(count) {
-                Ok(count) if count > 0 => count,
-                _ => return invalid(error::INVALID_PARTITIONS, "a topic has a partition or more"),
+                Ok(count) if (1..=MAX_PARTITIONS as u32).contains(&count) => count,
+                _ => return Err(uncountable()),
             },
         };
         let replicas = self.class.replicas;

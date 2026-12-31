@@ -382,10 +382,11 @@ room in `[runtime_topics]`; without the endpoint every topic answers error 44
 - Records beyond a shorter retention are removed for good.
 - The configs of a topic of the TOML and of a broker answer error 44.
 - `CreatePartitions` gives a created topic more partitions, within
-  `max_partitions`. As in Kafka, a count that is not higher answers error 37, and
-  keys then go to other partitions. An assignment to brokers answers error 39, a
-  topic of the TOML error 44. The other gateways serve the added partitions once
-  their brokers do. Until then they answer error 3 or 5, and clients ask again.
+  `max_partitions`. As in Kafka, a count that is not higher answers error 37, as
+  does one above 1,024, and keys then go to other partitions. An assignment to
+  brokers answers error 39, a topic of the TOML error 44. The other gateways serve
+  the added partitions once their brokers do. Until then they answer error 3 or 5,
+  and clients ask again.
 - `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID

@@ -94,6 +94,10 @@ async fn growing(mode: DeploymentMode) {
             assert_eq!(client.grow(0, &refused, false).await, expected);
             let same = client.grow(1, &[("events", 1)], false).await;
             assert_eq!(same, [error::INVALID_PARTITIONS]);
+            for validate_only in [true, false] {
+                let beyond = client.grow(1, &[("events", 1025)], validate_only).await;
+                assert_eq!(beyond, [error::INVALID_PARTITIONS]);
+            }
             let many = client.grow(2, &[("events", 7)], false).await;
             assert_eq!(many, [error::POLICY_VIOLATION]);
             assert_eq!(client.grow(3, &[("events", 6)], true).await, [error::NONE]);
@@ -152,6 +156,35 @@ async fn an_open_writer_takes_batches_for_added_partitions() {
         let asked = [("events", vec![end])];
         let listed = fixture.cluster.list_offsets(&asked, &Rights::Trusted).await;
         assert_eq!(listed[0].1[0].offset, offset, "one batch each");
+    })
+    .await;
+}
+
+/// A topic that another gateway deleted still holds room for its routes here,
+/// which the partitions that a topic gets need.
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_that_gets_partitions_takes_the_room_of_a_deleted_one() {
+    let brokers = administered(DeploymentMode::Single, None).await;
+    serving_on(brokers, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        beside(fixture, 0, async |address| {
+            // It routes 8 partitions at once.
+            let mut other = Client::connect(address).await;
+            let replicas = sentinel::NO_REPLICATION;
+            for (name, partitions) in [("audit", 3), ("events", 1)] {
+                client
+                    .create(7, &[(name, partitions, replicas, &[])], false)
+                    .await;
+                assert_eq!(append_retried(&mut other, name, 0).await, 0);
+            }
+            let gone = client.delete(6, &[(Some("audit"), [0; 16])]).await;
+            assert_eq!(gone[0].2, error::NONE);
+            assert_eq!(client.grow(3, &[("events", 6)], false).await, [error::NONE]);
+            for index in 1..6 {
+                assert_eq!(append_retried(&mut other, "events", index).await, 0);
+            }
+        })
+        .await;
     })
     .await;
 }

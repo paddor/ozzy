@@ -7,6 +7,7 @@ use crate::topics::{Deletable, Growable};
 use ozzy::TopicId;
 use ozzy_proto::access::TopicRight;
 use ozzy_proto::admin::{NewTopic, TopicOrigin, TopicRow, TopicState, Topics};
+use ozzy_proto::group::MAX_PARTITIONS;
 
 /// A topic that is served or on its way: not being deleted, nor deleted.
 pub(super) fn live(row: &TopicRow) -> bool {
@@ -23,6 +24,12 @@ pub(super) fn made(id: [u8; 16], new: &NewTopic) -> TopicRow {
         state: TopicState::Creating,
         policy: new.policy,
     }
+}
+
+/// Why no topic has as many partitions as asked for.
+pub(super) fn uncountable() -> Refusal {
+    let message = format!("a topic has 1 to {MAX_PARTITIONS} partitions");
+    (error::INVALID_PARTITIONS, message)
 }
 
 /// Why nothing is done to a topic `name` that there is not.
@@ -93,6 +100,9 @@ pub(super) fn growing(
         let message = format!("topic {} has {} already", asked.name, row.partitions);
         return Err((error::INVALID_PARTITIONS, message));
     };
+    if count as usize > MAX_PARTITIONS {
+        return Err(uncountable());
+    }
     if asked.assigned {
         let message = "the brokers place partitions themselves";
         return Err((error::INVALID_REPLICA_ASSIGNMENT, message.to_owned()));

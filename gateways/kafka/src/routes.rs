@@ -42,13 +42,8 @@ impl Routes {
         if name == crate::groups::topic::NAME {
             return Err(error::UNKNOWN_TOPIC_OR_PARTITION);
         }
-        if let Some(routes) = self.cache.borrow_mut().get_mut(name) {
-            // The deployment bounds the partitions of its topics, and the
-            // links have room for them all.
-            if let Ok(Some(grown)) = routes.grown() {
-                *routes = grown;
-            }
-            return Ok(routes.clone());
+        if let Some(routes) = self.cached(name) {
+            return Ok(routes);
         }
         let metadata = self.links.topic(name).await;
         let metadata = metadata.map_err(|failure| code(&failure))?;
@@ -76,10 +71,43 @@ impl Routes {
         Ok(routes)
     }
 
+    /// The cached routes of `name`, with the partitions its topic has by now.
+    fn cached(&self, name: &str) -> Option<TopicRoutes> {
+        let mut cache = self.cache.borrow_mut();
+        let routes = cache.get_mut(name)?;
+        match routes.grown() {
+            Ok(None) => {}
+            Ok(Some(grown)) => *routes = grown,
+            // Topics that are gone still hold the room for them.
+            Err(_) => return cache.remove(name).and(None),
+        }
+        Some(routes.clone())
+    }
+
     /// [`Self::get`], waiting for a broker until `deadline`.
     pub async fn get_by(&self, name: &str, deadline: Instant) -> Result<TopicRoutes, i16> {
         let resolved = tokio::time::timeout_at(deadline, self.get(name));
         resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)?
+    }
+
+    /// [`Self::get_by`], with the number of partition `index`. The topic may
+    /// have got one that is not known here, or another of its name may have
+    /// it: the next request resolves the name again.
+    pub async fn partition(
+        &self,
+        name: &str,
+        index: i32,
+        deadline: Instant,
+    ) -> Result<(TopicRoutes, u32), i16> {
+        let routes = self.get_by(name, deadline).await?;
+        let count = routes.metadata().partition_count();
+        match u32::try_from(index) {
+            Ok(number) if (number as usize) < count => Ok((routes, number)),
+            _ => {
+                self.evict(name);
+                Err(error::UNKNOWN_TOPIC_OR_PARTITION)
+            }
+        }
     }
 
     /// Drop the cached routes of `name`, which may be gone, so the next

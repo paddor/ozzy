@@ -552,6 +552,14 @@ async fn another_gateway_serves_a_topic_created_again_under_its_name() {
             assert_eq!(append_retried(&mut other, "events", 0).await, 0);
             let appended = append(&mut other, "events", 2).await;
             assert_eq!(appended.0, error::UNKNOWN_TOPIC_OR_PARTITION);
+
+            // The next one has a partition that its writer does not know.
+            let gone = client.delete(6, &[(Some("events"), [0; 16])]).await;
+            assert_eq!(gone[0].2, error::NONE);
+            client
+                .create(7, &[("events", 3, sentinel::NO_REPLICATION, &[])], false)
+                .await;
+            assert_eq!(append_retried(&mut other, "events", 2).await, 0);
         })
         .await;
     })
