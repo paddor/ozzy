@@ -52,12 +52,6 @@ pub(super) struct Observation {
     pub now: Duration,
 }
 
-/// How reply targets are numbered and when moved ones may activate.
-pub(super) struct Targeting<'a> {
-    pub number: &'a dyn Fn(PartitionIncarnation) -> Option<u32>,
-    pub drain_deadline: Duration,
-}
-
 /// One group name on this coordinator while this actor serves as leader.
 #[derive(Debug, Default)]
 pub(super) struct GroupState {
@@ -135,11 +129,12 @@ impl GroupState {
 
     /// Record one request and decide its reply. Joins supersede earlier
     /// instances of the same member ID; heartbeats of unknown instances are fenced.
+    /// A moved source may activate after `drain_deadline` in any case.
     pub(super) fn observe(
         &mut self,
         image: Option<&CoordinatorGroup>,
         seen: Observation,
-        targeting: &Targeting<'_>,
+        drain_deadline: Duration,
     ) -> Disposition {
         let Observation { request, node, now } = seen;
         let instance = GroupMember {
@@ -162,18 +157,16 @@ impl GroupState {
         if !image.members.contains(&instance) {
             return Disposition::Reply(Status::Joining, Vec::new());
         }
-        let targets = image
-            .targets
-            .iter()
-            .filter(|target| target.member == Some(instance))
-            .filter_map(|target| {
-                Some(Target {
-                    partition: target.partition,
-                    number: (targeting.number)(target.partition)?,
-                    plan_revision: target.plan_revision,
-                    activatable: self.activatable(target, now, targeting.drain_deadline),
-                    prior_member: target.prior_member.map(|prior| prior.id),
-                })
+        let targets = (0..)
+            .zip(&image.targets)
+            .filter(|(_, target)| target.member == Some(instance))
+            .map(|(number, target)| Target {
+                partition: target.partition,
+                number,
+                plan_revision: target.plan_revision,
+                activatable: self.activatable(target, now, drain_deadline),
+                added: number >= image.original,
+                prior_member: target.prior_member.map(|prior| prior.id),
             })
             .collect();
         Disposition::Reply(Status::Member, targets)
@@ -245,12 +238,20 @@ impl GroupState {
     }
 
     /// Members the next plan should contain, or `None` when the committed
-    /// image already matches the live observations.
-    pub(super) fn desired(&self, image: Option<&CoordinatorGroup>) -> Option<Vec<GroupMember>> {
+    /// image already matches the live observations and names every one of the
+    /// topic's `partitions`. A plan with that many partitions may hold fewer
+    /// members than joined before: at most `most`, the others wait.
+    pub(super) fn desired(
+        &self,
+        image: Option<&CoordinatorGroup>,
+        partitions: usize,
+        most: usize,
+    ) -> Option<Vec<GroupMember>> {
         let desired: Vec<GroupMember> = self
             .members
             .iter()
             .filter(|(_, live)| !live.leaving)
+            .take(most)
             .map(|(&id, live)| GroupMember {
                 id,
                 node: live.node,
@@ -258,12 +259,8 @@ impl GroupState {
             })
             .collect();
         let current = image.map_or(&[][..], |image| image.members.as_slice());
-        if desired == current && (image.is_some() || desired.is_empty()) {
-            return None;
-        }
-        if image.is_none() && desired.is_empty() {
-            return None;
-        }
-        Some(desired)
+        // The sources of a group without members wait for the next one.
+        let grown = !desired.is_empty() && image.is_some_and(|g| g.targets.len() < partitions);
+        (desired != current || grown).then_some(desired)
     }
 }

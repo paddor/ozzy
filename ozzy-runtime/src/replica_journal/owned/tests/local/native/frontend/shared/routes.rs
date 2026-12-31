@@ -246,6 +246,7 @@ async fn stale_notification(
         },
         &directory::Update {
             watch: old_watch,
+            partitions: 1,
             route: stale,
         },
         &mut metadata,

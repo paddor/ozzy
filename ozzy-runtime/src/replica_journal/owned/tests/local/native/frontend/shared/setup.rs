@@ -142,9 +142,8 @@ pub(super) async fn setup_shared_directory_profile(
     let mut coordinators = Vec::new();
     let topology = std::sync::Arc::new(crate::replica_actor::TopicTopology {
         seed: 7,
-        partitions: (0..count)
-            .map(|number| (number as u32, multiple::incarnation(number)))
-            .collect(),
+        coordinators: count as u32,
+        partitions: (0..count).map(multiple::incarnation).collect(),
     });
     let coordinate = |actor: &mut crate::replica_actor::LocalActor, number: usize| {
         let config = crate::replica_actor::GroupCoordinatorConfig {

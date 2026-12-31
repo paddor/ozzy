@@ -595,7 +595,7 @@ impl Harness {
                 && self
                     .groups
                     .iter()
-                    .all(|&group| self.actors.storage_idle(group) == Some(true))
+                    .all(|&group| self.actors.actor(group).unwrap().storage_idle() == Some(true))
             {
                 return;
             }

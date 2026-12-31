@@ -63,6 +63,16 @@ pub(super) struct Startup {
     readers: Rc<readers::Registry>,
 }
 
+/// What the links of the owners share, and what those of the first one hold.
+pub(super) struct Held {
+    /// Takes the topics to look up again.
+    pub(super) behind: mpsc::UnboundedSender<routing::Behind>,
+    /// The writer links already started on other owners. A lane has none.
+    pub(super) lanes: super::WriterLanes,
+    /// The topics that come from `behind`. A lane leaves them alone.
+    pub(super) outgrown: Option<mpsc::UnboundedReceiver<routing::Behind>>,
+}
+
 /// Owners started for each configured broker, in configuration order.
 #[derive(Default)]
 pub(super) struct Brokers {
@@ -79,11 +89,11 @@ impl Startup {
         sdk: WriterRuntime,
         config: BrokerLinksConfig,
         slots: usize,
-        link_ids: LinkIds,
-        request_ids: LinkIds,
+        [link_ids, request_ids]: [LinkIds; 2],
+        outgrown: mpsc::UnboundedSender<routing::Behind>,
     ) -> Result<(Self, LinkSessions), BrokerLinkError> {
         let owner = sdk.driver().clone();
-        let shared = Arc::new(Shared::new(&config, owner, request_ids)?);
+        let shared = Arc::new(Shared::new(&config, owner, request_ids, outgrown)?);
         let sessions = LinkSessions::with_ids(
             config.local,
             config.parameters,
@@ -159,12 +169,12 @@ impl Startup {
     }
 
     /// Spawn the link driver and every publication driver on the owner. The
-    /// links keep `lanes`, the writer links already started on other owners.
+    /// links keep what is `held`.
     pub(super) fn spawn(
         self,
         sessions: LinkSessions,
         brokers: Brokers,
-        lanes: super::WriterLanes,
+        held: Held,
     ) -> Result<BrokerLinks, BrokerLinkError> {
         let config = self.config;
         // One driver turn of registrations.
@@ -191,9 +201,12 @@ impl Startup {
             publications: brokers.publications,
             shared: self.shared,
             runtime: self.sdk,
-            lanes,
+            lanes: held.lanes,
         }));
         tokio::task::spawn_local(driver.run());
+        if let Some(outgrown) = held.outgrown {
+            tokio::task::spawn_local(routing::follow(Arc::downgrade(&links.0), outgrown));
+        }
         for driver in brokers.publication_drivers {
             tokio::task::spawn_local(driver.run());
         }

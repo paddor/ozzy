@@ -43,6 +43,7 @@ fn plan(prior: Option<&CoordinatorGroup>, id: u8) -> OperationBody<'static> {
         expected_revision: revision - 1,
         revision,
         initial: Start::Earliest,
+        original: 1,
         targets: group_targets(prior, &members, &[partition()], revision).unwrap(),
         members,
         operation_id: OperationId::from_bytes([id + 90; 16]),

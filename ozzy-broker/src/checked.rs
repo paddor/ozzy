@@ -129,6 +129,7 @@ impl CheckedConfig {
                     name: name.clone(),
                     partitioner_seed: topic.partitioner_seed,
                     total: topic.partitions.len() as u32,
+                    coordinators: topic.partitions.len() as u32,
                     policy,
                     max_delay_millis: topic.delay_max_millis,
                     brokers: brokers.clone(),

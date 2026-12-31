@@ -149,7 +149,9 @@ impl Running {
                 let hint = "a topic listed under its name now is another one";
                 Err(format!("{label} was deleted before; {hint}"))
             }
-            Ok(Reply::PrincipalSet | Reply::RetentionSet) => Ok(format!("set {label}")),
+            Ok(Reply::PrincipalSet | Reply::RetentionSet | Reply::PartitionsAdded) => {
+                Ok(format!("set {label}"))
+            }
             Ok(Reply::PrincipalsReset) => Ok(format!("removed {label}")),
             Ok(Reply::LeaderMoving) => Ok(format!("moved {label}")),
             Ok(Reply::Refused(refusal)) => Err(refusal.message),

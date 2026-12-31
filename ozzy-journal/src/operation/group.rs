@@ -55,6 +55,9 @@ pub struct GroupPlan<'a> {
     pub members: Vec<GroupMember>,
     /// Sticky balanced ownership in immutable numeric topic order.
     pub targets: Vec<GroupTarget>,
+    /// How many of `targets`, the first ones, the topic had when the group was
+    /// created. The group reads those added since from their first record.
+    pub original: u32,
     /// Retry identity for this membership transition.
     pub operation_id: OperationId,
 }

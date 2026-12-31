@@ -103,24 +103,30 @@ impl Partitions {
     /// Give this handle its own pending budget across all its partitions.
     fn bound(&mut self, capacity: Option<usize>) {
         self.pending = capacity.map(|capacity| Arc::new(PendingBudget::new(capacity)));
+        self.charge(0);
+    }
+
+    /// Charge the partitions from `first` on to this handle's pending budget.
+    fn charge(&mut self, first: usize) {
         if let Some(budget) = &self.pending {
-            for partition in &mut self.entries {
+            for partition in &mut self.entries[first..] {
                 partition.writer.charge(budget.clone());
             }
         }
+    }
+
+    /// Write to the partitions `added` to the topic too.
+    pub(super) fn extend(&mut self, added: Vec<Partition>) {
+        let first = self.entries.len();
+        self.entries.extend(added);
+        self.charge(first);
     }
 
     pub(super) fn try_clone(&self) -> Result<Self, TopicWriterError> {
         let entries = self
             .entries
             .iter()
-            .map(|partition| {
-                Ok(Partition {
-                    number: partition.number,
-                    target: partition.target,
-                    writer: partition.writer.try_clone()?,
-                })
-            })
+            .map(Partition::try_clone)
             .collect::<Result<Vec<_>, TopicWriterError>>()?;
         // Each handle bounds its own records, like a separate producer.
         let capacity = self.pending.as_ref().map(|budget| budget.capacity());

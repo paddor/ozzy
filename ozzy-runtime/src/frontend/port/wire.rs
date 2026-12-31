@@ -184,6 +184,8 @@ fn route_frames(route: &RouteState) -> Option<[Bytes; 3]> {
         },
         &directory::Update {
             watch: RequestId::from_bytes([1; 16]),
+            // The dispatcher counts the partitions itself.
+            partitions: 0,
             route: route.clone(),
         },
         &mut metadata,

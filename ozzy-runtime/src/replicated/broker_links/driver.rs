@@ -71,6 +71,8 @@ pub(super) enum Registration {
         id: ozzy_proto::TopicId,
         reply: oneshot::Sender<bool>,
     },
+    /// Tell the ID and name of every topic with cached routing state.
+    Topics(oneshot::Sender<Vec<(ozzy_proto::TopicId, String)>>),
     /// Fan a publication out as if a SUB driver had received it.
     #[cfg(test)]
     Publication {
@@ -243,6 +245,9 @@ impl Driver {
                     self.shared.interests.notify_changed();
                 }
                 let _ = reply.send(forgotten);
+            }
+            Registration::Topics(reply) => {
+                let _ = reply.send(self.local.routing.topics());
             }
             #[cfg(test)]
             Registration::Publication {

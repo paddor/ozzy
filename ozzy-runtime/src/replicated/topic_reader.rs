@@ -2,6 +2,7 @@
 
 mod closing;
 mod config;
+use config::check_refresh;
 pub use config::{PartitionPosition, ReaderStart, TopicCheckpoint, TopicReaderConfig};
 mod cursor;
 mod decoder;
@@ -76,6 +77,8 @@ pub struct TopicReader {
     routes: TopicRoutes,
     clock: OwnerClock,
     refresh: Duration,
+    /// Whether it reads every partition, also those the topic gets later.
+    whole: bool,
     cursors: Vec<Cursor>,
     /// Input of this reader's inboxes, so another reader's records do not
     /// wake it.
@@ -88,8 +91,8 @@ pub struct TopicReader {
     failed: bool,
     closed: bool,
     closing: Option<std::sync::Arc<Closing>>,
-    closed_checkpoint: Option<TopicCheckpoint>,
-    closed_stats: Option<TopicReaderStats>,
+    /// How far it got when it closed.
+    last: Option<(TopicCheckpoint, TopicReaderStats)>,
 }
 
 /// Ready once its task is polled again, whatever woke it.
@@ -135,15 +138,14 @@ impl TopicReader {
         routes: TopicRoutes,
         refresh: Duration,
     ) -> Result<Self, TopicReaderError> {
-        if refresh < Duration::from_millis(1) || refresh > Duration::from_hours(24) {
-            return Err(TopicReaderError::Configuration);
-        }
+        check_refresh(refresh)?;
         let links = routes.links().clone();
         Ok(Self {
             clock: links.clock(),
             links,
             routes,
             refresh,
+            whole: false,
             cursors: Vec::new(),
             input: std::sync::Arc::default(),
             timer: OwnerTimer::default(),
@@ -153,8 +155,7 @@ impl TopicReader {
             failed: false,
             closed: false,
             closing: None,
-            closed_checkpoint: None,
-            closed_stats: None,
+            last: None,
         })
     }
 
@@ -172,23 +173,46 @@ impl TopicReader {
         number: u32,
         from: Offset,
     ) -> Result<(), TopicReaderError> {
-        let partition = self
-            .routes
-            .metadata()
-            .partition(number)
-            .ok_or(TopicReaderError::Configuration)?;
         if self.closed || self.cursors.iter().any(|cursor| cursor.number == number) {
             return Err(TopicReaderError::Configuration);
         }
+        self.read(number, ozzy_proto::reader::Start::Offset(from.get()))
+    }
+
+    /// Start delivering one more partition from `start`.
+    fn read(
+        &mut self,
+        number: u32,
+        start: ozzy_proto::reader::Start,
+    ) -> Result<(), TopicReaderError> {
+        let partition = self.routes.metadata().partition(number);
         self.routes.interest(number)?;
         self.cursors.push(Cursor::new(
             &self.links,
-            partition,
-            ozzy_proto::reader::Start::Offset(from.get()),
+            partition.ok_or(TopicReaderError::Configuration)?,
+            start,
             self.refresh,
             &self.input,
         )?);
         self.sweep.reset(self.cursors.len());
+        Ok(())
+    }
+
+    /// Know the partitions the topic has by now. A reader of the whole topic
+    /// reads those it got since from their first record: none of them was
+    /// there when it chose where to start, or the broker that answered was
+    /// behind. Costs a load while there are none.
+    pub(in crate::replicated) fn follow(&mut self) -> Result<(), TopicReaderError> {
+        let Some(routes) = self.routes.grown()? else {
+            return Ok(());
+        };
+        let first = self.routes.metadata().partition_count() as u32;
+        self.routes = routes;
+        if self.whole {
+            for number in first..self.routes.metadata().partition_count() as u32 {
+                self.read(number, ozzy_proto::reader::Start::Earliest)?;
+            }
+        }
         Ok(())
     }
 
@@ -208,51 +232,23 @@ impl TopicReader {
 
     /// Look up the topic and register all selected interests without waiting for
     /// every broker. `next` establishes independent partition subscriptions.
+    /// Without a filter, a reader notices within seconds when the topic gets
+    /// more partitions and reads those from their first record.
     pub async fn open(
         links: BrokerLinks,
         topic: &str,
         config: TopicReaderConfig,
     ) -> Result<Self, TopicReaderError> {
-        if config.refresh < Duration::from_millis(1) || config.refresh > Duration::from_hours(24) {
-            return Err(TopicReaderError::Configuration);
-        }
-        let metadata = links.topic(topic).await?;
-        let selected = config.selected(&metadata)?;
-        let clock = links.clock();
+        check_refresh(config.refresh)?;
+        let metadata = links.topic_with(topic, config.named()).await?;
         let routes = links.reader_routes(metadata).await?;
-        let input = std::sync::Arc::new(crate::signal::StateSignal::default());
-        let mut cursors = Vec::with_capacity(selected.len());
+        let selected = config.selected(routes.metadata())?;
+        let mut reader = Self::sources(routes, config.refresh)?;
+        reader.whole = config.whole();
         for number in selected {
-            routes.interest(number)?;
-            let from = config.start.partition_start(number)?;
-            cursors.push(Cursor::new(
-                &links,
-                routes
-                    .metadata()
-                    .partition(number)
-                    .ok_or(TopicReaderError::Configuration)?,
-                from,
-                config.refresh,
-                &input,
-            )?);
+            reader.read(number, config.start.partition_start(number))?;
         }
-        Ok(Self {
-            links,
-            routes,
-            clock,
-            refresh: config.refresh,
-            cursors,
-            input,
-            timer: OwnerTimer::default(),
-            sweep: Sweep::default(),
-            decoder: Decoder::default(),
-            parked: Parked::default(),
-            failed: false,
-            closed: false,
-            closing: None,
-            closed_checkpoint: None,
-            closed_stats: None,
-        })
+        Ok(reader)
     }
 
     /// Wait for one individual record. A slow or unreachable partition leaves
@@ -319,7 +315,6 @@ impl TopicReader {
         if self.failed || self.closed {
             return Err(TopicReaderError::Closed);
         }
-        let known = |cursors: &[Cursor]| cursors.iter().all(|cursor| cursor.position().is_some());
         loop {
             let waiting: Vec<u32> = (self.cursors.iter())
                 .filter(|cursor| cursor.position().is_none())
@@ -329,11 +324,17 @@ impl TopicReader {
                 return Ok(());
             }
             let gate = |number| waiting.contains(&number);
+            // The topic may get more partitions meanwhile, to wait for too.
+            let count = self.cursors.len();
+            let known = |cursors: &[Cursor]| {
+                let known = cursors.iter().all(|cursor| cursor.position().is_some());
+                known || cursors.len() != count
+            };
             let never = std::pin::pin!(std::future::pending::<std::convert::Infallible>());
             match self.wait(&gate, &known, never).await {
                 // Its partition's subscription is accepted now.
                 Ok(Ok(Some(record))) => self.parked.push(record),
-                Ok(Ok(None)) => return Ok(()),
+                Ok(Ok(None)) => {}
                 Ok(Err(error)) => return Err(error),
                 Err(never) => match never {},
             }
@@ -434,6 +435,9 @@ impl TopicReader {
         gate: &impl Fn(u32) -> bool,
         cx: &mut Context<'_>,
     ) -> Poll<Result<TopicRecord, TopicReaderError>> {
+        if let Err(error) = self.follow() {
+            return Poll::Ready(Err(error));
+        }
         let count = self.cursors.len();
         let now = VisitTime::new(&self.clock);
         let (mut idle, mut staged) = (0, 0);
@@ -472,7 +476,7 @@ impl TopicReader {
 
     /// Positions advance only when individual records reach this caller.
     pub fn checkpoint(&self) -> TopicCheckpoint {
-        if let Some(checkpoint) = &self.closed_checkpoint {
+        if let Some((checkpoint, _)) = &self.last {
             return checkpoint.clone();
         }
         TopicCheckpoint {
@@ -492,8 +496,8 @@ impl TopicReader {
     /// Count actual returned records by transport path, without inferring
     /// publication receipt from subscription setup or socket admission.
     pub fn stats(&self) -> TopicReaderStats {
-        if let Some(stats) = self.closed_stats {
-            return stats;
+        if let Some((_, stats)) = &self.last {
+            return *stats;
         }
         self.cursors
             .iter()
@@ -530,8 +534,7 @@ impl TopicReader {
         let closing = if let Some(closing) = &self.closing {
             closing.clone()
         } else {
-            self.closed_checkpoint = Some(self.checkpoint());
-            self.closed_stats = Some(self.stats());
+            self.last = Some((self.checkpoint(), self.stats()));
             let closing = Closing::start(&self.links, std::mem::take(&mut self.cursors));
             self.closing.insert(closing).clone()
         };

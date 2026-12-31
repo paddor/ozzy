@@ -27,6 +27,7 @@ fn plan(journal: &OwnedJournal, join: u8) -> ProposalBuffer {
         expected_revision: revision - 1,
         revision,
         initial: Start::Earliest,
+        original: 1,
         targets: group_targets(prior.map(AsRef::as_ref), &members, &[partition()], revision)
             .unwrap(),
         members,

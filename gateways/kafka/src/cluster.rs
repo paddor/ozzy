@@ -17,7 +17,7 @@ use crate::metadata::{Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
 use crate::rights::Rights;
 use crate::routes::Routes;
-use crate::topics::{Create, Created, Delete, Deleted};
+use crate::topics::{Create, Created, Delete, Deleted, Grow, Grown};
 use crate::writers::{Admitted, Led, Producing, Writers};
 use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
@@ -92,14 +92,6 @@ impl std::fmt::Display for ViewError {
 }
 
 impl std::error::Error for ViewError {}
-
-/// Partition `index` of the topic `routes` lead to, as a number.
-fn number(routes: &TopicRoutes, index: i32) -> Result<u32, i16> {
-    let count = routes.metadata().partition_count();
-    let number = u32::try_from(index).ok();
-    let number = number.filter(|number| (*number as usize) < count);
-    number.ok_or(error::UNKNOWN_TOPIC_OR_PARTITION)
-}
 
 /// The admitted batches of one Produce request, each partition's or the
 /// Kafka code it was refused with.
@@ -248,6 +240,15 @@ impl Cluster {
             self.writers.forget_topic(name);
         }
         deleted
+    }
+
+    /// Give the topics `asked` names more partitions.
+    pub async fn create_partitions<'a>(&self, asked: &Grow<'a>, rights: &Rights) -> Vec<Grown<'a>> {
+        let grown = self.catalog.grow(asked, rights).await;
+        for topic in &grown {
+            self.routes.evict(topic.name);
+        }
+        grown
     }
 
     /// Every gateway as a Kafka broker.
@@ -400,8 +401,7 @@ impl Cluster {
     /// Waits a moment for a leader that is not known yet.
     async fn led(&self, name: &str, index: i32, deadline: Instant) -> Result<Led, i16> {
         let deadline = deadline.min(Instant::now() + self.leader_wait);
-        let routes = self.routes.get_by(name, deadline).await?;
-        let number = number(&routes, index)?;
+        let (routes, number) = self.routes.partition(name, index, deadline).await?;
         loop {
             let generation = routes.generation();
             let Ok(partition) = self.partition(&routes, number) else {
@@ -409,8 +409,11 @@ impl Cluster {
                 return Err(error::LEADER_NOT_AVAILABLE);
             };
             if partition.leader == self.brokers.local() {
-                let partitions = routes.metadata().partition_count();
-                return Ok(Led { number, partitions });
+                return Ok(Led {
+                    topic: routes.metadata().id(),
+                    number,
+                    partitions: routes.metadata().partition_count(),
+                });
             }
             if partition.leader >= 0 {
                 return Err(error::NOT_LEADER_OR_FOLLOWER);
@@ -440,8 +443,7 @@ impl Cluster {
         let slot = tokio::time::timeout_at(deadline, self.readers.acquire()).await;
         let slot = slot.map_err(|_| error::NOT_LEADER_OR_FOLLOWER)?;
         let slot = slot.map_err(|_| error::UNKNOWN_SERVER_ERROR)?;
-        let routes = self.routes.get_by(name, deadline).await?;
-        let partition = number(&routes, index)?;
+        let (routes, partition) = self.routes.partition(name, index, deadline).await?;
         let metadata = routes.metadata();
         let start = match start {
             Start::Offset(offset) => {

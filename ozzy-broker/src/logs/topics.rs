@@ -19,7 +19,7 @@ pub struct TopicSpec {
     /// The name clients look the topic up by. No other topic that exists
     /// has it; a deleted topic's name is free again.
     pub name: String,
-    /// Fixed partition count.
+    /// Partition count. [`crate::Broker::add_partitions`] can raise it later.
     pub partitions: u32,
     /// Seed shared by SDK keyed partition routing, below 2^63.
     pub partitioner_seed: u64,
@@ -46,7 +46,7 @@ pub struct TopicStatus {
     pub id: TopicId,
     /// The topic's name.
     pub name: String,
-    /// Fixed partition count.
+    /// Partition count that this broker serves, or is about to.
     pub partitions: u32,
     /// `Ready` once every partition serves on this broker; `Deleted` once
     /// every partition is gone.
@@ -71,9 +71,9 @@ pub(crate) struct HeldTopic {
     pub(crate) segment_bytes: Option<u64>,
     /// The sizes the class had when the topic was asked for.
     pub(crate) class: LogSizes,
-    /// Whether it starts at the source of an expansion, if this deployment
-    /// grew from a single broker.
-    pub(crate) single: bool,
+    /// How many of its partitions, the first ones, start at the source of an
+    /// expansion, if this deployment grew from a single broker.
+    pub(crate) sourced: u32,
 }
 
 impl HeldTopic {
@@ -83,6 +83,7 @@ impl HeldTopic {
             id: Uuid::from_bytes(*spec.id.as_bytes()),
             name: spec.name.clone(),
             partitions: spec.partitions,
+            first_partitions: None,
             number: 0,
             partitioner_seed: spec.partitioner_seed,
             producer_idle_secs: spec
@@ -97,7 +98,7 @@ impl HeldTopic {
             topic,
             segment_bytes: spec.segment_bytes,
             class,
-            single: false,
+            sourced: 0,
         }
     }
 
@@ -119,7 +120,7 @@ impl HeldTopic {
             producer_idle_secs: None,
         };
         Self {
-            single: true,
+            sourced: 1,
             ..Self::new(&spec, ozzy_config::CATALOG_SIZES)
         }
     }
@@ -155,7 +156,7 @@ impl HeldTopic {
             members,
             segment_bytes: self.segment_bytes,
             class: Some(self.class),
-            single: self.single,
+            single: number < self.sourced,
             topic: Some(topic),
         }
     }

@@ -134,6 +134,46 @@ fn a_topic_gets_other_retention_and_asks_before_records_go() {
     assert_eq!(app.key(Key::Char('y')), retention(Some(1), None));
 }
 
+#[test]
+fn a_topic_gets_more_partitions_after_asking() {
+    let mut app = console();
+    app.reply(0, broker());
+    show(&mut app, Screen::Topics);
+    app.reply(0, topics(&[TopicState::Ready]));
+    app.key(Key::Char('p'));
+    let configured = "the configuration sets the partition count of topic orders";
+    let text = screen(&mut app);
+    assert!(text.contains(configured), "{text}");
+
+    // The form starts with the count of now, which is no change.
+    app.key(Key::Down);
+    app.key(Key::Char('p'));
+    let text = screen(&mut app);
+    let title = "events: how many partitions it has from now on";
+    assert!(text.contains(title), "{text}");
+    for fewer in ["", "2"] {
+        type_text(&mut app, fewer);
+        assert_eq!(app.key(Key::Enter), Action::None);
+        let text = screen(&mut app);
+        assert!(text.contains("topic events has 3 already"), "{text}");
+        app.key(Key::Backspace);
+    }
+    type_text(&mut app, "6");
+    assert_eq!(app.key(Key::Enter), Action::None);
+    let text = screen(&mut app);
+    let asked = "Give topic events 6 partitions? Keys go to other ones";
+    assert!(text.contains(asked), "{text}");
+    let grow = Request::AddPartitions {
+        topic: EVENTS,
+        partitions: 6,
+    };
+    assert_eq!(app.key(Key::Char('y')), command(grow));
+    assert!(screen(&mut app).contains("setting the partition count of topic events"));
+    app.reply(0, Reply::PartitionsAdded);
+    assert!(screen(&mut app).contains("set the partition count of topic events"));
+    assert_eq!(app.requests(0).last(), Some(&Request::Topics));
+}
+
 /// The broker may have missed the last change of the topic it lists.
 #[test]
 fn only_the_limits_that_were_typed_change_also_to_what_is_listed() {

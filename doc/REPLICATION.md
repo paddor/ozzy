@@ -570,8 +570,9 @@ sequenceDiagram
   creates a topic says whether a single broker made it. If so, the source holds
   its history: the other two make their copies as newcomers, also when the
   request is repeated later. The source makes such a topic empty in the
-  expansion view if it stopped before it had its copy. Topics created
-  afterwards have three ordinary copies from the start. `expand` refuses a
+  expansion view if it stopped before it had its copy. The entries that add
+  partitions say it too. Topics created and partitions added afterwards have
+  three ordinary copies from the start. `expand` refuses a
   `[runtime_topics]` without room for the topics the source holds.
 - `expand` converts every store, then publishes the new identity. Each store
   takes two atomic steps, metadata first. A stop leaves the single broker,

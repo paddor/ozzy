@@ -169,16 +169,18 @@ impl GroupCoordinator {
         if state.pending.is_some() || state.deleting || self.arenas.is_empty() {
             return false;
         }
-        let Some(members) = state.desired(image) else {
+        let mut partitions = self.config.topology.partitions.clone();
+        let most = self.config.max_members;
+        let Some(members) = state.desired(image, partitions.len(), most) else {
             return false;
         };
+        // Another broker may have planned with partitions that this one is
+        // still to be told of.
+        if let Some(planned) = image.and_then(|image| image.targets.get(partitions.len()..)) {
+            partitions.extend(planned.iter().map(|target| target.partition));
+        }
         let revision = image.map_or(1, |image| image.revision + 1);
-        let Ok(targets) = group_targets(
-            image,
-            &members,
-            &self.config.topology.incarnations(),
-            revision,
-        ) else {
+        let Ok(targets) = group_targets(image, &members, &partitions, revision) else {
             return false;
         };
         let plan = GroupPlan {
@@ -189,13 +191,14 @@ impl GroupCoordinator {
             revision,
             initial: image.map_or(state.initial, |image| image.initial),
             members,
+            original: image.map_or(targets.len() as u32, |image| image.original),
             targets,
             operation_id: OperationId::new(),
         };
         let Ok(body) = encode_operation_body(
             &OperationBody::GroupPlan(plan),
             ozzy_journal::operation::OperationLimits {
-                max_group_members: self.config.max_members,
+                max_group_members: most,
                 ..Default::default()
             },
         ) else {

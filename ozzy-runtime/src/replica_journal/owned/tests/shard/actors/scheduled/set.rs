@@ -487,8 +487,9 @@ fn a_job_completed_for_one_partition_ends_another_partitions_storage_stall() {
         .collect();
     // Hold every job broker 0 submits until the primary timeout of busy
     // storage passes for both primaries.
-    let stalled =
-        |shard: &PartitionActors| groups.map(|group| shard.storage_stalled(group).unwrap());
+    let stalled = |shard: &PartitionActors| {
+        groups.map(|group| shard.actor(group).unwrap().storage_moved().is_some())
+    };
     while stalled(&shards[0]) != [true; 2] {
         assert!(millis < 8000, "busy storage raised no suspicion");
         held_step(&mut shards, &mut controller, Some(&mut held), millis);

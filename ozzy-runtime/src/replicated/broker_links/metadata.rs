@@ -5,6 +5,33 @@ use ozzy_proto::{directory, nack};
 
 use super::{BrokerLinkError, BrokerLinks, Duration, NodeId, TopicMetadata, driver};
 
+/// The pages of one lookup so far, all of the same topic with the same count.
+#[derive(Default)]
+struct Pages(Vec<directory::TopicPage>);
+
+impl Pages {
+    /// The first partition to ask for next.
+    fn next(&self) -> u32 {
+        self.0
+            .last()
+            .map_or(0, |page| page.first + page.partitions.len() as u32)
+    }
+
+    /// Whether `page`, which starts at [`Self::next`], is the last one. The
+    /// topic may have got more partitions since the page before, or another
+    /// one took its name: the lookup starts over then.
+    fn complete(&mut self, page: directory::TopicPage) -> bool {
+        let same = |known: &directory::TopicPage| (known.id, known.total) == (page.id, page.total);
+        if !self.0.first().is_none_or(same) {
+            self.0.clear();
+            return false;
+        }
+        let total = page.total;
+        self.0.push(page);
+        self.next() == total
+    }
+}
+
 impl BrokerLinks {
     /// Fetch complete numeric partition metadata from any reachable broker.
     /// Attempts share the request deadline and existing control reservations.
@@ -12,6 +39,17 @@ impl BrokerLinks {
     /// connected broker may; one that still brings its topics back is
     /// asked again.
     pub async fn topic(&self, name: &str) -> Result<TopicMetadata, BrokerLinkError> {
+        self.topic_with(name, 0).await
+    }
+
+    /// [`Self::topic`] by a client that has heard of this many `partitions`. A
+    /// broker that has just started may not have heard of them all yet: the
+    /// other connected ones get to answer then, and the most count.
+    pub(in crate::replicated) async fn topic_with(
+        &self,
+        name: &str,
+        partitions: usize,
+    ) -> Result<TopicMetadata, BrokerLinkError> {
         if name.is_empty() || name.len() > 128 {
             return Err(BrokerLinkError::Configuration);
         }
@@ -22,10 +60,17 @@ impl BrokerLinks {
             .map(|&broker| async move { (broker, self.topic_from(broker, name, deadline).await) })
             .collect::<FuturesUnordered<_>>();
         let mut failure = BrokerLinkError::Timeout;
+        let mut fewer: Option<TopicMetadata> = None;
         while let Some((broker, result)) = attempts.next().await {
             waiting.retain(|other| *other != broker);
             match result {
-                Ok(metadata) => return Ok(metadata),
+                Ok(metadata) if metadata.partition_count() >= partitions => return Ok(metadata),
+                Ok(metadata) => {
+                    let most = fewer.as_ref().map_or(0, TopicMetadata::partition_count);
+                    if metadata.partition_count() > most {
+                        fewer = Some(metadata);
+                    }
+                }
                 // What a broker answered tells more than a silent one.
                 Err(error @ BrokerLinkError::Rejected { .. }) => failure = error,
                 Err(error @ (BrokerLinkError::Timeout | BrokerLinkError::Session)) => {
@@ -35,13 +80,15 @@ impl BrokerLinks {
                 }
                 Err(error) => return Err(error),
             }
-            // A refusal stands once no connected broker is left to answer.
+            // What was answered stands once no connected broker is left to ask.
             let refused = matches!(failure, BrokerLinkError::Rejected { .. });
-            if refused && !waiting.iter().any(|&other| self.session(other).is_some()) {
+            if (refused || fewer.is_some())
+                && !waiting.iter().any(|&other| self.session(other).is_some())
+            {
                 break;
             }
         }
-        Err(failure)
+        fewer.ok_or(failure)
     }
 
     async fn topic_from(
@@ -50,12 +97,12 @@ impl BrokerLinks {
         name: &str,
         deadline: Duration,
     ) -> Result<TopicMetadata, BrokerLinkError> {
-        let mut pages = Vec::new();
-        let mut first = 0;
+        let mut pages = Pages::default();
         loop {
             if self.0.config.clock.now() >= deadline {
                 return Err(BrokerLinkError::Timeout);
             }
+            let first = pages.next();
             let request = directory::TopicRequest {
                 name: name.to_owned(),
                 first,
@@ -64,8 +111,7 @@ impl BrokerLinks {
             let Some(message) = self.topic_page(broker, request, deadline).await? else {
                 // Fetch the catalog afresh, without extending the deadline
                 // or combining pages from canceled requests.
-                pages.clear();
-                first = 0;
+                pages = Pages::default();
                 continue;
             };
             let packet =
@@ -85,20 +131,16 @@ impl BrokerLinks {
                     maximum,
                 });
             }
-            first = first
-                .checked_add(page.partitions.len() as u32)
-                .ok_or(BrokerLinkError::Response)?;
-            let total = page.total;
-            pages.push(page);
-            if first == total {
+            if pages.complete(page) {
                 break;
             }
         }
         Ok(TopicMetadata::from_pages(
-            pages,
+            pages.0,
             self.0.config.maximum_partitions,
         )?)
     }
+
     /// One page of a topic from `broker`. `None` when the topic must be
     /// asked for afresh: the link was fenced, or the broker still brings
     /// its topics back and the wait before the next request is over.
@@ -128,5 +170,33 @@ impl BrokerLinks {
             }
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::topic_metadata::tests::page;
+
+    #[test]
+    fn a_topic_that_changes_between_two_pages_is_looked_up_afresh() {
+        let mut pages = Pages::default();
+        assert!(!pages.complete(page(0, 2)));
+        assert_eq!(pages.next(), 2);
+        let mut grown = page(2, 2);
+        grown.total = 6;
+        assert!(!pages.complete(grown.clone()));
+        assert_eq!(pages.next(), 0);
+
+        grown.first = 0;
+        assert!(!pages.complete(grown));
+        let mut other = page(2, 2);
+        (other.id, other.total) = (ozzy_proto::TopicId::from_bytes([5; 16]), 6);
+        assert!(!pages.complete(other));
+        assert_eq!(pages.next(), 0);
+
+        assert!(!pages.complete(page(0, 3)));
+        assert!(pages.complete(page(3, 1)));
+        assert!(TopicMetadata::from_pages(pages.0, 4).is_ok());
     }
 }

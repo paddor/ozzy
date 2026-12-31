@@ -70,6 +70,15 @@ pub enum Command {
     /// Change how much every partition of a topic keeps. Only a topic that was
     /// created at run time. Records beyond the limits go for good.
     SetRetention(SetRetention),
+    /// Give a topic more partitions. Only a topic that was created at run time.
+    /// It never has fewer again, and keys go to other partitions.
+    SetPartitions {
+        /// Topic name.
+        name: String,
+        /// How many partitions it has from now on.
+        #[arg(long, value_name = "COUNT")]
+        partitions: u32,
+    },
     /// Delete a topic that was created at run time, with its records.
     DeleteTopic {
         /// Topic name.
@@ -114,7 +123,8 @@ pub enum Command {
 pub struct CreateTopic {
     /// Topic name.
     name: String,
-    /// Partition count. It never changes.
+    /// Partition count. A topic can get more, but keys go to other partitions
+    /// then.
     #[arg(long)]
     partitions: u32,
     #[command(flatten)]
@@ -272,6 +282,12 @@ impl Command {
             Self::Balance => leaders::balance(brokers).await?,
             Self::CreateTopic(new) => asked(brokers).await?.create_topic(new).await?,
             Self::SetRetention(set) => asked(brokers).await?.set_retention(set).await?,
+            Self::SetPartitions { name, partitions } => {
+                asked(brokers)
+                    .await?
+                    .set_partitions(&name, partitions)
+                    .await?
+            }
             Self::DeleteTopic { name } => asked(brokers).await?.delete_topic(&name).await?,
             Self::DeleteGroup { topic, name } => {
                 asked(brokers).await?.delete_group(topic, name).await?
@@ -381,6 +397,13 @@ impl Asked<'_> {
         let topic = self.topic(&set.name).await?;
         let keeps = Retention::of(&topic.policy);
         Ok(format!("topic {} keeps {keeps}", set.name))
+    }
+
+    async fn set_partitions(&self, name: &str, partitions: u32) -> Result<String, String> {
+        let topic = self.topic(name).await?.id;
+        let request = Request::AddPartitions { topic, partitions };
+        self.change(&request).await?;
+        Ok(format!("topic {name} has {partitions} partitions"))
     }
 
     async fn delete_group(&self, topic: String, name: String) -> Result<String, String> {

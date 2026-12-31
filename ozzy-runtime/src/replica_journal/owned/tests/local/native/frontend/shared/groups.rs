@@ -126,6 +126,7 @@ async fn sdk_group_membership_creates_plans_fences_instances_and_moves_sources()
             plan_revision: 1,
             activatable: true,
             prior_member: None,
+            added: false,
         }]
     );
 
@@ -206,6 +207,7 @@ async fn sdk_group_membership_creates_plans_fences_instances_and_moves_sources()
             plan_revision: 3,
             activatable: true,
             prior_member: Some(first.member),
+            added: false,
         }]
     );
     assert!(matches!(
@@ -304,6 +306,7 @@ async fn sdk_group_membership_creates_plans_fences_instances_and_moves_sources()
             plan_revision: 5,
             activatable: true,
             prior_member: Some(second.member),
+            added: false,
         }]
     );
     assert!(matches!(

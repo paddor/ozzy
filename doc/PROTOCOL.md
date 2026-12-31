@@ -32,9 +32,13 @@ Ozzy frames. Transport receipt is never record confirmation.
 
 ## Topic and routing contract
 
-- A topic binds an immutable ID, partition count and order, XXH3-64 seed,
-  limits, and per-partition group, configuration epoch, incarnation, and
-  policy. Topic config `partitions` sets the count (default 16).
+- A topic binds an immutable ID, partition order, XXH3-64 seed, limits, and
+  per-partition group, configuration epoch, incarnation, and policy. Topic
+  config `partitions` sets the partition count (default 16).
+- A topic [created at run time](RUNTIME.md#runtime-topics) can get more
+  partitions, never fewer. The ones it had keep their numbers and records. Keys
+  then go to other partitions: records of one key from before and after are in no
+  order, and a retry of a record that already has a partition stays there.
 - Keyed routing is `XXH3-64(key, seed) % count`. Keyless placement is sticky
   for one SDK batch target of bytes, then moves to another partition at
   random. It starts at the partition the producer ID routes to as a key. An
@@ -48,8 +52,8 @@ Ozzy frames. Transport receipt is never record confirmation.
 - Wrong-leader replies are scoped hints. Brokers do not forward SDK APPENDs.
 - Topics come from the deployment or are
   [created at run time](RUNTIME.md#runtime-topics). A client looks up a topic by
-  its name. A topic's partition count never changes, and neither does the set of
-  brokers while they run. No command lists topics to clients.
+  its name. The set of brokers never changes while they run. No command lists
+  topics to clients.
 
 ## Envelope and primitive encoding
 
@@ -206,8 +210,9 @@ PEER. Payload is empty. Request: tag `u8=0`, name length `u8`, ASCII name,
 first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
 
 1. Tag `u8=0`, topic ID `16`, name (`u8` length + ASCII), algorithm `u8=1`,
-   seed `u64`, total/first partition `u32` each, policy `u8`, maximum delay
-   in milliseconds `u64` (zero for a topic without delay), broker count `u8`.
+   seed `u64`, partition count, coordinating partitions, and first partition
+   `u32` each, policy `u8`, maximum delay in milliseconds `u64` (zero for a
+   topic without delay), broker count `u8`.
 2. Broker entries: node ID `16`, two `u16`-length UTF-8 endpoints (control
    PEER, reader PUB).
 3. Entry count `u16`; contiguous entries: number `u32`, group ID `16`, config
@@ -225,7 +230,10 @@ first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
 - Endpoints use `tcp`, `lz4+tcp`, `zstd+tcp`, `ipc`, or `inproc` and are at
   most 1,024 bytes.
 - Pages shrink to negotiated bounds. Clients advance by the returned count and
-  compare repeated topic fields.
+  compare repeated topic fields. With another ID or partition count on a later
+  page, they start over.
+- The coordinating partitions are the first ones, as many as the topic was created
+  with. They [coordinate its consumer groups](#consumer-groups).
 - Pages carry no data PEER endpoint and no shard placement. SDK configuration
   supplies data endpoints.
 
@@ -237,8 +245,8 @@ empty.
 | Command | Metadata after tag `u8=1` | Envelope request ID |
 | --- | --- | --- |
 | `STATE_SNAPSHOT_REQUEST` | watch ID `16`, group count `u16`, group IDs `16` each | required request |
-| `STATE_SNAPSHOT` | watch ID `16`, route count `u16`, route entries | required response |
-| `STATE_UPDATE` | watch ID `16`, one route entry | absent notification |
+| `STATE_SNAPSHOT` | watch ID `16`, topic's partition count `u32`, route count `u16`, route entries | required response |
+| `STATE_UPDATE` | watch ID `16`, topic's partition count `u32`, one route entry | absent notification |
 | `STATE_RESYNC` | watch ID `16` | absent notification |
 
 Route entry: group ID `16`, config epoch `u64`, incarnation `16`, member count
@@ -254,6 +262,10 @@ Route entry: group ID `16`, config epoch `u64`, incarnation `16`, member count
   copy in recovery can report a view no other broker joined. A leader that
   itself reports the view without a leader has yet to start it, so clients wait
   for its own notice instead of having their requests refused.
+- The partition count is what the broker serves the topic of these groups with,
+  the largest one if there are several topics, or 0 if it does not tell. When a
+  topic gets more, the broker repeats the routes of its watched partitions. A client
+  that knows of fewer looks the topic up again.
 - Updates coalesce; overflow emits STATE_RESYNC. Lost notices, timeouts, or
   wrong-leader replies trigger a fresh snapshot. Replacement drops interests.
 
@@ -454,7 +466,7 @@ stated.
 | Command | Metadata bytes | Metadata after source tag `u8=1` |
 | --- | --- | --- |
 | GROUP_JOIN | 112 + name + 32/owned | Authority, coordinator incarnation, name (`u8` length, UTF-8), member ID, join ID, group ID, mode `u8`, start selector, owned list |
-| GROUP_JOINED | 78 + 45/target | Authority, coordinator incarnation, group ID, revision `u64`, status `u8`, target list |
+| GROUP_JOINED | 78 + 46/target | Authority, coordinator incarnation, group ID, revision `u64`, status `u8`, target list |
 | GROUP_ASSIGN | 100 | Authority, source incarnation, group ID, member ID, plan revision `u64`, start selector, reset `u8`, policy `u8` |
 | GROUP_ASSIGNED | 122 | Authority, source incarnation, group ID, member ID, epoch `u64`, plan revision `u64`, cursor `u64`, retained floor `u64`, confirmed end `u64`, policy `u8` |
 | GROUP_INSPECT | 50 + name | Authority, coordinator incarnation, name |
@@ -465,7 +477,7 @@ stated.
 - Names are 1..255 bytes. Lists are a `u32` count plus entries:
   - Owned (at most 1,024): partition incarnation, plan revision, epoch.
   - Joined target (at most 1,024): partition incarnation, number `u32`, plan
-    revision, activatable `u8`, prior member ID or zero.
+    revision, activatable `u8`, added `u8`, prior member ID or zero.
   - Inspected member (at most 256): member, node, and join IDs.
   - Inspected target: partition incarnation, number `u32`, plan revision,
     member ID or zero.
@@ -482,8 +494,13 @@ stated.
 Rules:
 
 - A group belongs to one topic. Its coordinator is partition
-  `XXH3-64(name, topic seed) % count`, whose journal holds membership and
-  plans. Replies follow the coordinator or source confirmation boundary.
+  `XXH3-64(name, topic seed) % coordinating partitions`, whose journal holds
+  membership and plans. Replies follow the coordinator or source confirmation
+  boundary.
+- A group reads the partitions its topic got after the group was created from
+  their first record, whatever its start selector says. Their targets are marked
+  added. A member that does not know one of them yet looks the topic up again and
+  sends heartbeats meanwhile.
 - Members join on the coordinator leader, then relay each committed target to
   its source leader with GROUP_ASSIGN. The source allocates the epoch,
   captures the resume cursor, and fences older revisions.
@@ -764,6 +781,7 @@ UTF-8; a list is a `u32` count plus items.
 | 16 | Move leader: group ID and the ID of the broker to lead it, asked of the leader | empty, as the move starts |
 | 17 | Set retention: topic ID, then the seconds and the bytes to keep, each a `u8` and, when it is 1, a `u64`: 0 for no limit. A limit without a value stays as it is | empty |
 | 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
+| 19 | Add partitions: topic ID, then the partition count `u32` it has from then on | empty |
 | 255 | none | [refusal](#refusals): kind `u8`, message |
 
 A principal is:

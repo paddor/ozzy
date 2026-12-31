@@ -26,7 +26,7 @@ pub struct TopicRow {
     pub id: TopicId,
     /// The topic's name.
     pub name: String,
-    /// Fixed partition count.
+    /// Partition count, which can only grow.
     pub partitions: u32,
     /// Where the topic comes from.
     pub origin: TopicOrigin,
@@ -84,7 +84,7 @@ pub enum TopicState {
 pub struct NewTopic {
     /// The name clients look it up by.
     pub name: String,
-    /// Fixed partition count.
+    /// Partition count. A topic can get more later, never fewer.
     pub partitions: u32,
     /// Its policy.
     pub policy: TopicPolicy,

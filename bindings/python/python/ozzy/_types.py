@@ -47,7 +47,8 @@ class ClientConfig:
     """Finite Rust SDK windows shared by this client's handles.
 
     brokers lists broker identities and endpoints. max_partitions bounds topic
-    metadata; max_producers and max_consumers reserve handle capacity.
+    metadata, with the partitions a topic may get later; max_producers and
+    max_consumers reserve handle capacity.
     max_packet_bytes bounds an envelope payload; max_record_bytes bounds one
     uncompressed record. max_records and max_parts bound outbound batches.
     reader_max_records and reader_max_parts independently bound inbound frames.

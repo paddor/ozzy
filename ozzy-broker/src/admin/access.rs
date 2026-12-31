@@ -64,7 +64,9 @@ impl Caller {
                 manages(topic)
             }
             Request::CreateTopic(topic) => manages(&topic.name),
-            Request::DeleteTopic(_) | Request::SetRetention { .. } => {
+            Request::DeleteTopic(_)
+            | Request::SetRetention { .. }
+            | Request::AddPartitions { .. } => {
                 topic().map_or_else(|| subject.administers(), |name| manages(&name))
             }
             // Admins drain a broker of the brokers' own topics too.

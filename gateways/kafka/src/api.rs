@@ -191,6 +191,8 @@ pub enum Api {
     AlterConfigs,
     /// A token of that mechanism.
     SaslAuthenticate,
+    /// Give topics more partitions.
+    CreatePartitions,
     /// Delete groups without members.
     DeleteGroups,
     /// Change some configs of topics.
@@ -203,7 +205,7 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -225,6 +227,7 @@ impl Api {
         Self::DescribeConfigs,
         Self::AlterConfigs,
         Self::SaslAuthenticate,
+        Self::CreatePartitions,
         Self::DeleteGroups,
         Self::IncrementalAlterConfigs,
         Self::OffsetDelete,
@@ -255,6 +258,7 @@ impl Api {
             Self::DescribeConfigs => 32,
             Self::AlterConfigs => 33,
             Self::SaslAuthenticate => 36,
+            Self::CreatePartitions => 37,
             Self::DeleteGroups => 42,
             Self::IncrementalAlterConfigs => 44,
             Self::OffsetDelete => 47,
@@ -277,7 +281,7 @@ impl Api {
             Self::LeaveGroup | Self::SyncGroup | Self::ListGroups | Self::InitProducerId => (0, 5),
             Self::DescribeGroups | Self::DeleteTopics => (0, 6),
             Self::CreateTopics => (0, 7),
-            Self::ApiVersions => (0, 3),
+            Self::ApiVersions | Self::CreatePartitions => (0, 3),
             Self::SaslHandshake => (1, 1),
             Self::DeleteGroups
             | Self::DescribeCluster
@@ -305,6 +309,7 @@ impl Api {
             Self::InitProducerId
             | Self::DeleteGroups
             | Self::SaslAuthenticate
+            | Self::CreatePartitions
             | Self::AlterConfigs => 2,
             Self::IncrementalAlterConfigs => 1,
             Self::DescribeCluster => 0,

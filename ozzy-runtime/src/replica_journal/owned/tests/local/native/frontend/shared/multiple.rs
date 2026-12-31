@@ -114,6 +114,7 @@ pub(super) fn catalog(
             name: "orders".to_owned(),
             partitioner_seed: 7,
             total: groups.len() as u32,
+            coordinators: groups.len() as u32,
             policy: Policy::LocalDurable,
             max_delay_millis: None,
             brokers: vec![directory::BrokerEndpoint {

@@ -4,7 +4,7 @@
 
 use crate::api::error;
 use ozzy::{BrokerLinkError, BrokerLinks, TopicId, nack, replicated::TopicRoutes};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use tokio::time::Instant;
 
@@ -18,9 +18,9 @@ pub struct Routes {
     /// The topic each name last resolved to, which the SDK holds routes
     /// of. Every request about a topic resolves its name here first.
     ids: RefCell<BTreeMap<String, TopicId>>,
-    /// The name the last sweep checked last. A sweep goes on after it, so
+    /// The topic the last sweep checked last. A sweep goes on after it, so
     /// one cut short by its caller's deadline still makes progress.
-    swept: RefCell<Option<String>>,
+    swept: Cell<Option<TopicId>>,
 }
 
 impl Routes {
@@ -31,7 +31,7 @@ impl Routes {
             cache: RefCell::new(BTreeMap::new()),
             cached,
             ids: RefCell::new(BTreeMap::new()),
-            swept: RefCell::new(None),
+            swept: Cell::new(None),
         }
     }
 
@@ -42,8 +42,8 @@ impl Routes {
         if name == crate::groups::topic::NAME {
             return Err(error::UNKNOWN_TOPIC_OR_PARTITION);
         }
-        if let Some(routes) = self.cache.borrow().get(name) {
-            return Ok(routes.clone());
+        if let Some(routes) = self.cached(name) {
+            return Ok(routes);
         }
         let metadata = self.links.topic(name).await;
         let metadata = metadata.map_err(|failure| code(&failure))?;
@@ -71,10 +71,43 @@ impl Routes {
         Ok(routes)
     }
 
+    /// The cached routes of `name`, with the partitions its topic has by now.
+    fn cached(&self, name: &str) -> Option<TopicRoutes> {
+        let mut cache = self.cache.borrow_mut();
+        let routes = cache.get_mut(name)?;
+        match routes.grown() {
+            Ok(None) => {}
+            Ok(Some(grown)) => *routes = grown,
+            // Topics that are gone still hold the room for them.
+            Err(_) => return cache.remove(name).and(None),
+        }
+        Some(routes.clone())
+    }
+
     /// [`Self::get`], waiting for a broker until `deadline`.
     pub async fn get_by(&self, name: &str, deadline: Instant) -> Result<TopicRoutes, i16> {
         let resolved = tokio::time::timeout_at(deadline, self.get(name));
         resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)?
+    }
+
+    /// [`Self::get_by`], with the number of partition `index`. The topic may
+    /// have got one that is not known here, or another of its name may have
+    /// it: the next request resolves the name again.
+    pub async fn partition(
+        &self,
+        name: &str,
+        index: i32,
+        deadline: Instant,
+    ) -> Result<(TopicRoutes, u32), i16> {
+        let routes = self.get_by(name, deadline).await?;
+        let count = routes.metadata().partition_count();
+        match u32::try_from(index) {
+            Ok(number) if (number as usize) < count => Ok((routes, number)),
+            _ => {
+                self.evict(name);
+                Err(error::UNKNOWN_TOPIC_OR_PARTITION)
+            }
+        }
     }
 
     /// Drop the cached routes of `name`, which may be gone, so the next
@@ -96,15 +129,18 @@ impl Routes {
     }
 
     /// Forget each topic that was deleted or whose name a newer topic
-    /// took, to make room for another, from the name after the last one
-    /// checked. Whether one was forgotten.
+    /// took, to make room for another, from the one after the last
+    /// checked. The room is that of the links, so this takes in topics
+    /// that only other threads looked up. Whether one was forgotten.
     async fn sweep(&self) -> bool {
-        let known = self.ids.borrow().clone();
-        let start = self.swept.borrow().clone();
-        let later = |(name, _): &(String, TopicId)| start.as_ref().is_none_or(|start| name > start);
-        let (later, earlier): (Vec<_>, Vec<_>) = known.into_iter().partition(later);
+        let Ok(mut held) = self.links.routed_topics().await else {
+            return false;
+        };
+        let checked = self.swept.get();
+        let next = held.partition_point(|(id, _)| Some(*id) <= checked);
+        held.rotate_left(next);
         let mut forgotten = false;
-        for (name, id) in later.into_iter().chain(earlier) {
+        for (id, name) in held {
             let gone = match self.links.topic(&name).await {
                 Ok(metadata) => metadata.id() > id,
                 Err(BrokerLinkError::Rejected {
@@ -113,7 +149,7 @@ impl Routes {
                 }) => true,
                 Err(_) => false,
             };
-            self.swept.replace(Some(name.clone()));
+            self.swept.set(Some(id));
             if gone {
                 self.forget(&name, id).await;
                 forgotten = true;

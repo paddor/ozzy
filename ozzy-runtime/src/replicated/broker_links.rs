@@ -123,6 +123,9 @@ struct Shared {
     /// A partition's routing interest was raised or refreshed.
     interests: StateSignal,
     failure: OnceLock<String>,
+    /// Topics a broker has with more partitions than this client knows, to be
+    /// looked up again. At most one entry per count.
+    outgrown: mpsc::UnboundedSender<routing::Behind>,
     request_ids: LinkIds,
     appends: Arc<append::Registry>,
     readers: readers::Admission,
@@ -171,6 +174,7 @@ impl Shared {
         config: &BrokerLinksConfig,
         owner: tokio::runtime::Handle,
         request_ids: LinkIds,
+        outgrown: mpsc::UnboundedSender<routing::Behind>,
     ) -> Result<Self, BrokerLinkError> {
         Ok(Self {
             local: config.local,
@@ -178,6 +182,7 @@ impl Shared {
             changed: StateSignal::default(),
             interests: StateSignal::default(),
             failure: OnceLock::new(),
+            outgrown,
             request_ids,
             appends: Arc::new(append::Registry::new(config.append)),
             readers: readers::Admission::new(config)?,
@@ -206,8 +211,14 @@ impl BrokerLinks {
         request_ids: LinkIds,
     ) -> Result<Self, BrokerLinkError> {
         let slots = validate(&config)?;
-        let lanes = WriterLanes::connect(runtime, &config, slots).await?;
-        Self::connect_owner(runtime, config, slots, [link_ids, request_ids], lanes).await
+        let (behind, outgrown) = mpsc::unbounded_channel();
+        let lanes = WriterLanes::connect(runtime, &config, slots, &behind).await?;
+        let held = startup::Held {
+            behind,
+            lanes,
+            outgrown: Some(outgrown),
+        };
+        Self::connect_owner(runtime, config, slots, [link_ids, request_ids], held).await
     }
 
     /// Start one owner's links on `runtime`'s owner thread.
@@ -215,15 +226,16 @@ impl BrokerLinks {
         runtime: &WriterRuntime,
         config: BrokerLinksConfig,
         slots: usize,
-        [link_ids, request_ids]: [LinkIds; 2],
-        lanes: WriterLanes,
+        ids: [LinkIds; 2],
+        held: startup::Held,
     ) -> Result<Self, BrokerLinkError> {
         let sdk = runtime.clone();
         runtime
             .on_owner(move || async move {
-                let (startup, sessions) = Startup::open(sdk, config, slots, link_ids, request_ids)?;
+                let behind = held.behind.clone();
+                let (startup, sessions) = Startup::open(sdk, config, slots, ids, behind)?;
                 let brokers = startup.connect(slots).await?;
-                startup.spawn(sessions, brokers, lanes)
+                startup.spawn(sessions, brokers, held)
             })
             .await
             .ok_or(BrokerLinkError::Closed)?
@@ -317,24 +329,27 @@ impl BrokerLinks {
         {
             return Err(BrokerLinkError::Configuration);
         }
-        let (reply, received) = oneshot::channel();
-        self.0
-            .registrations
-            .send(driver::Registration::Topic {
-                topic,
-                readers,
-                reply,
-            })
-            .await
-            .map_err(|_| self.closed_error())?;
-        let state = received.await.map_err(|_| self.closed_error())??;
+        let register = |reply| driver::Registration::Topic {
+            topic,
+            readers,
+            reply,
+        };
+        let state = self.owner(register).await??;
         Ok(TopicRoutes::new(self.clone(), state))
+    }
+
+    /// The ID and name of every topic that these links have routes of, ordered
+    /// by ID, whichever thread asked for them. Each takes room until
+    /// [`Self::forget_topic`], also after its deletion.
+    pub async fn routed_topics(&self) -> Result<Vec<(TopicId, String)>, BrokerLinkError> {
+        self.owner(driver::Registration::Topics).await
     }
 
     /// Forget deleted topic `id` on these links and every writer lane: drop
     /// its cached routes and watches and give back their room. Routes of it
-    /// that callers still hold stop changing, so a topic created later under
-    /// its name is looked up again.
+    /// that callers still hold stop changing and say that it is unknown when
+    /// asked for what it has by now, so a topic created later under its name is
+    /// looked up again.
     pub async fn forget_topic(&self, id: TopicId) -> Result<(), BrokerLinkError> {
         self.forget_routes(id).await?;
         self.0.lanes.forget(id).await
@@ -342,12 +357,20 @@ impl BrokerLinks {
 
     /// Forget topic `id` on these links' SDK owner.
     async fn forget_routes(&self, id: TopicId) -> Result<(), BrokerLinkError> {
-        let (reply, received) = oneshot::channel();
-        let forget = driver::Registration::Forget { id, reply };
-        let sent = self.0.registrations.send(forget).await;
-        sent.map_err(|_| self.closed_error())?;
-        received.await.map_err(|_| self.closed_error())?;
+        let forget = |reply| driver::Registration::Forget { id, reply };
+        self.owner(forget).await?;
         Ok(())
+    }
+
+    /// Have the SDK owner of these links do what `ask` makes for its reply.
+    async fn owner<T>(
+        &self,
+        ask: impl FnOnce(oneshot::Sender<T>) -> driver::Registration,
+    ) -> Result<T, BrokerLinkError> {
+        let (reply, received) = oneshot::channel();
+        let sent = self.0.registrations.send(ask(reply)).await;
+        sent.map_err(|_| self.closed_error())?;
+        received.await.map_err(|_| self.closed_error())
     }
 
     pub(super) fn next_request(&self) -> Result<RequestId, BrokerLinkError> {

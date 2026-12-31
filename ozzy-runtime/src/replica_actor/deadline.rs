@@ -105,7 +105,7 @@ impl PartitionActor {
 
     /// While the role suspects stalled storage: whether the storage lane
     /// completed a job since the last visit. `None` otherwise.
-    pub(super) fn storage_moved(&self) -> Option<bool> {
+    pub(crate) fn storage_moved(&self) -> Option<bool> {
         match self {
             Self::Replicated(actor) => actor.storage_moved(),
             Self::Local(_) | Self::Recovering(_) => None,

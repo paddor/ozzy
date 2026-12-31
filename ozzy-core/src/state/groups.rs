@@ -25,6 +25,8 @@ pub struct CoordinatorGroup {
     pub members: Vec<GroupMember>,
     /// Intended source ownership; source replies prove activation separately.
     pub targets: Vec<GroupTarget>,
+    /// How many of `targets`, the first ones, date from the group's creation.
+    pub original: u32,
     /// Last membership transition's retry identity.
     pub operation: OperationId,
 }
@@ -41,6 +43,7 @@ impl CoordinatorGroup {
             initial: self.initial,
             members: self.members.clone(),
             targets: self.targets.clone(),
+            original: self.original,
             operation_id: self.operation,
         }
     }
@@ -61,6 +64,7 @@ impl CoordinatorGroup {
             initial: plan.initial,
             members: plan.members.clone(),
             targets: plan.targets.clone(),
+            original: plan.original,
             operation: plan.operation_id,
         }
     }
@@ -118,7 +122,10 @@ impl CanonicalState {
             return Err(StateError::GroupRevisionMismatch);
         }
         if prior.is_some_and(|g| {
-            g.coordinator != plan.coordinator || g.name != plan.name || g.initial != plan.initial
+            g.coordinator != plan.coordinator
+                || g.name != plan.name
+                || g.initial != plan.initial
+                || g.original != plan.original
         }) || self
             .coordinator_group_by_name(plan.coordinator, plan.name)
             .is_some_and(|g| g.group != plan.group)
@@ -145,7 +152,10 @@ impl CanonicalState {
             return Err(StateError::LimitExceeded("group source partitions"));
         }
         let partitions: Vec<_> = plan.targets.iter().map(|target| target.partition).collect();
-        if group_targets(prior, &plan.members, &partitions, plan.revision)? != plan.targets {
+        let created_with = prior.is_some() || plan.original as usize == plan.targets.len();
+        if !created_with
+            || group_targets(prior, &plan.members, &partitions, plan.revision)? != plan.targets
+        {
             return Err(StateError::InvalidGroupPlan);
         }
         let claims = self.operation_claim(plan.operation_id, op, identities)?;
@@ -218,6 +228,7 @@ pub(super) fn validate_image(plan: &GroupPlan<'_>) -> Result<(), StateError> {
         || plan.name.len() > 255
         || plan.expected_revision.checked_add(1) != Some(plan.revision)
         || plan.targets.is_empty()
+        || !(1..=plan.targets.len()).contains(&(plan.original as usize))
         || plan.targets.len() > ozzy_journal::operation::GROUP_PLAN_MAX_PARTITIONS
         || plan.members.len() > ozzy_journal::operation::GROUP_PLAN_MAX_MEMBERS
     {

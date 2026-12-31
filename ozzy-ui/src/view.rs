@@ -154,7 +154,7 @@ impl App {
         let here = match self.screen {
             Screen::Overview if single => "  Enter open",
             Screen::Overview => "  Enter open  b broker  m move leaders off",
-            Screen::Topics => "  Enter partitions  n new  e retention  d delete",
+            Screen::Topics => "  Enter partitions  n new  e retention  p more partitions  d delete",
             Screen::Partitions if single => "  Enter records",
             Screen::Partitions => "  Enter records  m move leader  M spread leaders",
             Screen::Records => "  Left older  Right newer  o offset  Enter whole record  Esc back",

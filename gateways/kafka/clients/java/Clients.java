@@ -21,6 +21,7 @@ import org.apache.kafka.clients.admin.CreateTopicsResult;
 import org.apache.kafka.clients.admin.DescribeClusterResult;
 import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.admin.TopicDescription;
@@ -250,14 +251,29 @@ public class Clients {
             }
         }
         awaitListed(admin, name, true);
-        TopicDescription described = admin.describeTopics(List.of(name)).allTopicNames()
-            .get(30, TimeUnit.SECONDS).get(name);
-        if (described.partitions().size() != 2) {
-            throw new IllegalStateException("described " + described);
-        }
+        awaitPartitions(admin, name, 2);
         changeRetention(admin, name);
+        admin.createPartitions(Map.of(name, NewPartitions.increaseTo(4))).all()
+            .get(30, TimeUnit.SECONDS);
+        awaitPartitions(admin, name, 4);
         admin.deleteTopics(List.of(name)).all().get(30, TimeUnit.SECONDS);
         awaitListed(admin, name, false);
+    }
+
+    /** Wait until any gateway describes a topic with this many partitions. */
+    static void awaitPartitions(Admin admin, String name, int wanted) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            TopicDescription described = admin.describeTopics(List.of(name)).allTopicNames()
+                .get(30, TimeUnit.SECONDS).get(name);
+            if (described.partitions().size() == wanted) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("described " + described);
+            }
+            Thread.sleep(20);
+        }
     }
 
     /** Change a created topic's retention, and wait until any gateway tells so. */

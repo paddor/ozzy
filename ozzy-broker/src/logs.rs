@@ -148,17 +148,21 @@ impl DeleteError {
     }
 }
 
-/// Why a broker did not change the retention targets of a topic.
+/// Why a broker did not change the retention targets of a topic or give it
+/// more partitions.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum RetentionError {
-    /// No topic created at run time has this ID. The configuration sets the
-    /// targets of its own topics.
+pub enum ChangeError {
+    /// No topic created at run time has this ID. The configuration fixes its
+    /// own topics.
     #[error("no topic created at run time has this ID")]
     Unknown,
-    /// The topic cannot have these targets.
-    #[error("invalid retention: {0}")]
+    /// The topic cannot have these targets or this many partitions.
+    #[error("invalid change: {0}")]
     Invalid(String),
+    /// The brokers have no room for that many partitions.
+    #[error("the broker holds its configured number of partitions")]
+    Full,
     /// Other requests take all the room. Try again.
     #[error("the broker is busy")]
     Busy,
@@ -170,23 +174,25 @@ pub enum RetentionError {
     Stopped,
 }
 
-impl RetentionError {
+impl ChangeError {
     /// What an admin is told that it is.
     pub(crate) const fn kind(&self) -> RefusalKind {
         match self {
             Self::Unknown => RefusalKind::Unknown,
             Self::Invalid(_) => RefusalKind::Invalid,
+            Self::Full => RefusalKind::Full,
             Self::Busy => RefusalKind::Busy,
             Self::Failed(_) | Self::Stopped => RefusalKind::Failed,
         }
     }
 }
 
-impl From<CreateError> for RetentionError {
-    /// What kept this broker from holding the topic with its new targets.
+impl From<CreateError> for ChangeError {
+    /// What kept this broker from holding the topic as it is to be.
     fn from(error: CreateError) -> Self {
         match error {
             CreateError::Invalid(reason) => Self::Invalid(reason),
+            CreateError::Full => Self::Full,
             CreateError::Busy => Self::Busy,
             CreateError::Stopped => Self::Stopped,
             CreateError::Failed(reason) => Self::Failed(reason),

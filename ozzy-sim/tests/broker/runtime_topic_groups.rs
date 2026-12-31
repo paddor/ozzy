@@ -1,24 +1,30 @@
 //! Consumer groups on created topics: they work as on a configured topic
 //! and end with the topic.
 
-use super::runtime_topics::{cluster, links, settled, spec, status, write};
+use super::runtime_topics::{cluster, links, links_config, settled, spec, status, write};
 use super::*;
 use ozzy_broker::LogState;
 use ozzy_proto::{ConsumerMemberId, NodeId, handshake};
-use ozzy_runtime::replicated::{BrokerLinks, GroupReader, GroupReaderConfig};
+use ozzy_runtime::replicated::{BrokerLinks, BrokerLinksConfig, GroupReader, GroupReaderConfig};
 
 /// Links for one consumer-group member.
 pub(super) async fn member_links(cluster: &broker::Cluster) -> BrokerLinks {
-    let limits = ozzy_sim::client::DATA_LIMITS;
-    let checked = &cluster.configs[0].0;
-    let mut config = ozzy_sim::client::links_config(checked, 12, SdkClock::default(), limits);
-    config.local = NodeId::from_bytes(*uuid::Uuid::now_v7().as_bytes());
-    config.parameters = handshake::Parameters::group(limits, handshake::CONSUMER).unwrap();
-    config.parameters.capabilities |= handshake::OWNER_ROUTING;
-    config.append = None;
+    let config = member_config(cluster, 12);
     BrokerLinks::connect(&cluster.runtime, config)
         .await
         .unwrap()
+}
+
+/// The configuration of [`member_links`], with room for a topic with this many
+/// `partitions`.
+pub(super) fn member_config(cluster: &broker::Cluster, partitions: usize) -> BrokerLinksConfig {
+    let mut config = links_config(cluster, partitions);
+    config.local = NodeId::from_bytes(*uuid::Uuid::now_v7().as_bytes());
+    let limits = ozzy_sim::client::DATA_LIMITS;
+    config.parameters = handshake::Parameters::group(limits, handshake::CONSUMER).unwrap();
+    config.parameters.capabilities |= handshake::OWNER_ROUTING;
+    config.append = None;
+    config
 }
 
 /// Read and acknowledge `count` records of `topic` as a member of group

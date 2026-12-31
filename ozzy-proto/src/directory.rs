@@ -12,6 +12,10 @@ use crate::{
 
 const WATCH_TAG: u8 = 1;
 const ROUTE_BASE: usize = 65;
+/// An update without its route.
+const UPDATE_BASE: usize = 21;
+/// A snapshot without its routes.
+const SNAPSHOT_BASE: usize = 23;
 
 mod endpoint;
 mod topic;
@@ -53,7 +57,7 @@ impl Limits {
         }
         interests
             .checked_mul(ROUTE_BASE.checked_add(self.members.checked_mul(16)?)?)?
-            .checked_add(19)
+            .checked_add(SNAPSHOT_BASE)
     }
 }
 
@@ -180,6 +184,10 @@ pub struct SnapshotRequest {
 pub struct Snapshot {
     /// Matching registration.
     pub watch: RequestId,
+    /// How many partitions the topic of these groups has on this broker, or
+    /// the largest of their topics. A client that knows of fewer looks the
+    /// topic up again.
+    pub partitions: u32,
     /// Exactly the requested groups, sorted only by the sender's local choice.
     pub routes: Vec<RouteState>,
 }
@@ -188,7 +196,7 @@ impl Snapshot {
     /// Exact metadata bytes before caller allocation. Encoding still validates
     /// identity, count, and negotiated envelope limits.
     pub fn metadata_bytes(&self) -> Result<usize, CodecError> {
-        self.routes.iter().try_fold(19_usize, |total, route| {
+        self.routes.iter().try_fold(SNAPSHOT_BASE, |total, route| {
             total.checked_add(route.size()?).ok_or(CodecError::Length)
         })
     }
@@ -199,14 +207,18 @@ impl Snapshot {
 pub struct Update {
     /// Matching registration.
     pub watch: RequestId,
-    /// One partition's newer observation.
+    /// How many partitions the topic has on this broker, as in a
+    /// [`Snapshot`].
+    pub partitions: u32,
+    /// One partition's newer observation, or the same one for a topic that got
+    /// more partitions.
     pub route: RouteState,
 }
 
 impl Update {
     /// Exact metadata bytes before caller allocation.
     pub fn metadata_bytes(&self) -> Result<usize, CodecError> {
-        17_usize
+        UPDATE_BASE
             .checked_add(self.route.size()?)
             .ok_or(CodecError::Length)
     }
@@ -290,7 +302,7 @@ pub fn encode_snapshot(
     }
     let mut groups = BTreeSet::new();
     let mut partitions = BTreeSet::new();
-    let mut size = 19_usize;
+    let mut size = SNAPSHOT_BASE;
     for route in &snapshot.routes {
         if !route.valid()
             || route.members.len() > limits.members
@@ -303,6 +315,7 @@ pub fn encode_snapshot(
     }
     let header = prepare(envelope, Opcode::StateSnapshot, size, out, frame)?;
     prefix(out, snapshot.watch);
+    out.extend_from_slice(&snapshot.partitions.to_be_bytes());
     out.extend_from_slice(&(snapshot.routes.len() as u16).to_be_bytes());
     for route in &snapshot.routes {
         route.encode(out);
@@ -318,16 +331,17 @@ pub fn decode_snapshot(
 ) -> Result<Snapshot, CodecError> {
     let mut cursor = control(packet, Opcode::StateSnapshot, frame, limits)?;
     let watch = read_prefix(&mut cursor)?;
+    let partitions = cursor.u32()?;
     let count = usize::from(u16::from_be_bytes(cursor.array()?));
     if count == 0 || count > limits.partitions || cursor.rest().len() < ROUTE_BASE * count {
         return Err(CodecError::Length);
     }
     let mut routes = Vec::with_capacity(count);
     let mut groups = BTreeSet::new();
-    let mut partitions = BTreeSet::new();
+    let mut incarnations = BTreeSet::new();
     for _ in 0..count {
         let route = RouteState::decode(&mut cursor, limits)?;
-        if !groups.insert(route.group) || !partitions.insert(route.partition) {
+        if !groups.insert(route.group) || !incarnations.insert(route.partition) {
             return Err(CodecError::Profile);
         }
         routes.push(route);
@@ -335,7 +349,11 @@ pub fn decode_snapshot(
     if !cursor.rest().is_empty() {
         return Err(CodecError::Length);
     }
-    Ok(Snapshot { watch, routes })
+    Ok(Snapshot {
+        watch,
+        partitions,
+        routes,
+    })
 }
 
 /// Encode one uncorrelated, session-fenced route update.
@@ -353,11 +371,10 @@ pub fn encode_update(
     {
         return Err(CodecError::Profile);
     }
-    let size = 17_usize
-        .checked_add(update.route.size()?)
-        .ok_or(CodecError::Length)?;
+    let size = update.metadata_bytes()?;
     let header = prepare(envelope, Opcode::StateUpdate, size, out, frame)?;
     prefix(out, update.watch);
+    out.extend_from_slice(&update.partitions.to_be_bytes());
     update.route.encode(out);
     Ok(header)
 }
@@ -370,11 +387,16 @@ pub fn decode_update(
 ) -> Result<Update, CodecError> {
     let mut cursor = control(packet, Opcode::StateUpdate, frame, limits)?;
     let watch = read_prefix(&mut cursor)?;
+    let partitions = cursor.u32()?;
     let route = RouteState::decode(&mut cursor, limits)?;
     if !cursor.rest().is_empty() {
         return Err(CodecError::Length);
     }
-    Ok(Update { watch, route })
+    Ok(Update {
+        watch,
+        partitions,
+        route,
+    })
 }
 
 /// Encode a notice that the receiver must register for a new snapshot.

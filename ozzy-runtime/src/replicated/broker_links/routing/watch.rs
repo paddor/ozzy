@@ -159,7 +159,7 @@ impl Watcher {
                 break;
             };
             let registered = routing.groups.get(&group);
-            if !registered.is_some_and(|state| Arc::ptr_eq(state, &entry.state)) {
+            if !registered.is_some_and(|state| state.same_topic(&entry.state)) {
                 let (watch, retry_at) = (entry.watch, entry.retry_at);
                 self.entries.remove(&group);
                 self.ids.remove(&watch);
@@ -278,7 +278,7 @@ impl Watcher {
         if self
             .entries
             .get(&group)
-            .is_some_and(|entry| entry.session == session && Arc::ptr_eq(&entry.state, state))
+            .is_some_and(|entry| entry.session == session && entry.state.same_topic(state))
         {
             return Ok(());
         }

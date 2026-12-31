@@ -17,14 +17,24 @@ pub(super) fn create(topics: Option<&Topics>) -> Result<Form, Command> {
 
 /// The form for the retention of `topic`, or why it has none.
 pub(super) fn retain(topic: Option<&TopicRow>) -> Result<Form, Command> {
+    changed(topic, "retention").map(Form::retention)
+}
+
+/// The form for the partition count of `topic`, or why it has none.
+pub(super) fn grow(topic: Option<&TopicRow>) -> Result<Form, Command> {
+    changed(topic, "partition count").map(Form::partitions)
+}
+
+/// `topic`, if a console can change its `what`.
+fn changed<'t>(topic: Option<&'t TopicRow>, what: &str) -> Result<&'t TopicRow, Command> {
     let failed = |why| Err(Command::Failed(why));
     match topic {
         None => failed("no topic to change".into()),
         Some(topic) if topic.origin == TopicOrigin::Configured => failed(format!(
-            "the configuration sets the retention of topic {}",
+            "the configuration sets the {what} of topic {}",
             topic.name
         )),
-        Some(topic) => Ok(Form::retention(topic)),
+        Some(topic) => Ok(topic),
     }
 }
 

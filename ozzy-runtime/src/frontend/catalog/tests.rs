@@ -8,6 +8,7 @@ fn page(first: u32, count: u32) -> directory::TopicPage {
         name: "orders".to_owned(),
         partitioner_seed: 3,
         total: 4,
+        coordinators: 4,
         policy: Policy::LocalDurable,
         max_delay_millis: None,
         brokers: vec![BrokerEndpoint {
@@ -76,6 +77,49 @@ fn rejects_gaps_duplicate_groups_and_changed_topic_header() {
     ));
 }
 
+/// A topic that gets more partitions is served with those it had until all the
+/// new ones are present. It is not served with fewer once it loses one.
+#[test]
+fn a_growing_topic_is_served_with_what_it_had_until_all_is_there() {
+    let part = |total: u32, first: u32, count: u32| directory::TopicPage {
+        total,
+        coordinators: 2,
+        ..page(first, count)
+    };
+    let mut catalog = TopicCatalog::empty(1, 4).unwrap();
+    let request = directory::TopicRequest {
+        name: "orders".to_owned(),
+        first: 0,
+        maximum: 8,
+    };
+    let group = page(0, 1).partitions[0].group;
+    assert_eq!(catalog.insert(&part(2, 0, 2)), Ok(false));
+    assert_eq!(catalog.insert(&part(4, 3, 1)), Ok(false));
+    assert_eq!(catalog.partitions(group), Some(2));
+    let served = catalog.page(&request, 4096).unwrap();
+    assert_eq!((served.total, served.partitions.len()), (2, 2));
+    let beyond = directory::TopicRequest {
+        first: 2,
+        ..request.clone()
+    };
+    assert_eq!(catalog.page(&beyond, 4096), Err(CatalogError::Unknown));
+
+    assert_eq!(catalog.insert(&part(4, 2, 1)), Ok(true));
+    assert_eq!(catalog.partitions(group), Some(4));
+    let served = catalog.page(&request, 4096).unwrap();
+    assert_eq!((served.total, served.partitions.len()), (4, 4));
+
+    assert!(catalog.remove(page(3, 1).partitions[0].group));
+    assert_eq!(catalog.partitions(group), None);
+    assert_eq!(catalog.page(&request, 4096), Err(CatalogError::Unknown));
+    // A page with other coordinators is not of this topic.
+    let other = directory::TopicPage {
+        coordinators: 3,
+        ..part(4, 3, 1)
+    };
+    assert_eq!(catalog.insert(&other), Err(CatalogError::Invalid));
+}
+
 /// Partitions join one page at a time in any order. The topic is served
 /// once all are present, hidden when one leaves, and forgotten with its
 /// last one. Bounds and identities hold across topics.
@@ -102,7 +146,7 @@ fn partitions_join_and_leave_within_fixed_bounds() {
     let mut other = page(0, 1);
     other.name = "payments".to_owned();
     other.id = TopicId::from_bytes([9; 16]);
-    other.total = 1;
+    (other.total, other.coordinators) = (1, 1);
     other.partitions[0].group = GroupId::from_bytes([90; 16]);
     other.partitions[0].incarnation = PartitionIncarnation::from_bytes([91; 16]);
     assert_eq!(catalog.insert(&other), Err(CatalogError::Full));

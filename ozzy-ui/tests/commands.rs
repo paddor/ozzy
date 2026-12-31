@@ -216,6 +216,28 @@ async fn status_reports_a_broker_that_is_gone() {
     brokers.close().await;
 }
 
+/// Topic `events` of three partitions gets a fourth.
+async fn partitions(brokers: &Brokers) {
+    let grown = run(brokers, "set-partitions events --partitions 4").await;
+    assert_eq!(grown.unwrap(), "topic events has 4 partitions\n");
+    let topics = run(brokers, "topics").await.unwrap();
+    assert_eq!(row(&topics, "events")[1..4], ["4", "created", "ready"]);
+    for (line, why) in [
+        (
+            "set-partitions events --partitions 3",
+            "no partition ever goes",
+        ),
+        (
+            "set-partitions orders --partitions 9",
+            "the configuration sets",
+        ),
+        ("set-partitions none --partitions 9", "no topic none"),
+    ] {
+        let refused = run(brokers, line).await.unwrap_err();
+        assert!(refused.contains(why), "{line}: {refused}");
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn commands_change_topics_and_principals() {
     let checked = async {
@@ -239,6 +261,7 @@ async fn commands_change_topics_and_principals() {
         assert!(refused.contains("a byte target is between"), "{refused}");
         let refused = run(&brokers, "set-retention orders --age 7d").await;
         assert!(refused.unwrap_err().contains("the configuration sets"));
+        partitions(&brokers).await;
         let twice = run(&brokers, "create-topic events --partitions 3").await;
         assert!(twice.unwrap_err().contains("events"));
         let gone = run(&brokers, "delete-topic events").await.unwrap();

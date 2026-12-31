@@ -37,12 +37,12 @@ impl TopicRef {
     }
 
     /// Whether `other` is the same topic, whatever its retention targets are
-    /// now.
+    /// and however many partitions it has now.
     fn same_topic(&self, other: &Self) -> bool {
-        let retention = other.retention;
         *other
             == Self {
-                retention,
+                partitions: other.partitions,
+                retention: other.retention,
                 ..self.clone()
             }
     }
@@ -142,12 +142,11 @@ impl LogTable {
         });
     }
 
-    /// Partition `id` has other retention targets now.
-    pub(crate) fn retain(&self, id: GroupId, retention: TopicRetention) {
+    /// The topic of partition `id` is `topic` now.
+    pub(crate) fn change_topic(&self, id: GroupId, topic: TopicRef) {
         self.change(|table| {
-            let topic = table.rows.get_mut(&id).and_then(|row| row.topic.as_mut());
-            if let Some(topic) = topic {
-                topic.retention = retention;
+            if let Some(row) = table.rows.get_mut(&id) {
+                row.topic = Some(topic);
             }
         });
     }
@@ -186,21 +185,22 @@ impl LogTable {
         })
     }
 
-    /// Reserve the partitions `groups` of `topic`, all or none. A topic
-    /// that is already there with the same name and count keeps its rows
-    /// and gets the missing ones. The catalog topic takes no room of the
-    /// class.
+    /// Reserve the partitions `groups` of `topic`, all or none, and tell which
+    /// of them serve already. A topic that is already there with the same name
+    /// keeps its rows and gets the missing ones. The catalog topic takes no
+    /// room of the class.
     pub(crate) fn admit_topic(
         &self,
         class: &TopicClass,
         topic: &TopicRef,
         groups: &[GroupId],
-    ) -> Result<(), CreateError> {
+    ) -> Result<BTreeSet<GroupId>, CreateError> {
         self.with(|table| {
             if table.loading > 0 {
                 return Err(CreateError::Busy);
             }
             let mut missing = Vec::new();
+            let mut ready = BTreeSet::new();
             for group in groups {
                 match table.rows.get(group) {
                     Some(row)
@@ -214,6 +214,7 @@ impl LogTable {
                     Some(row) if matches!(row.state, LogState::Deleting | LogState::Deleted) => {
                         return Err(CreateError::Deleted);
                     }
+                    Some(row) if row.state == LogState::Ready => drop(ready.insert(*group)),
                     Some(_) => {}
                     None => missing.push(*group),
                 }
@@ -244,7 +245,7 @@ impl LogTable {
                 };
                 table.rows.insert(group, row);
             }
-            Ok(())
+            Ok(ready)
         })
     }
 
@@ -288,32 +289,78 @@ impl LogTable {
     }
 
     /// Every topic this broker records with what it holds of it, by ID:
-    /// `Ready` once every partition serves. The catalog topic is among them.
+    /// `Ready` once every partition serves. One that gets more partitions is
+    /// listed with those it had until all of them serve. The catalog topic is
+    /// among them.
     pub(crate) fn topic_rows(&self) -> Vec<(TopicRef, LogState)> {
         self.with(|table| {
-            let mut topics = BTreeMap::<Uuid, (TopicRef, Vec<LogState>)>::new();
+            let mut topics = BTreeMap::<Uuid, Vec<(&TopicRef, LogState)>>::new();
             for row in table.rows.values() {
                 if let Some(topic) = &row.topic {
-                    let entry = topics.entry(topic.id);
-                    entry
-                        .or_insert_with(|| (topic.clone(), Vec::new()))
-                        .1
-                        .push(row.state);
+                    topics.entry(topic.id).or_default().push((topic, row.state));
                 }
             }
-            let status = |(topic, states): (TopicRef, Vec<LogState>)| {
-                let all = |state| states.iter().all(|held| *held == state);
-                let complete = states.len() == topic.partitions as usize;
-                let state = if states.iter().any(|state| *state >= LogState::Deleting) {
-                    LogState::Deleting
-                } else if complete && all(LogState::Ready) {
-                    LogState::Ready
-                } else {
-                    LogState::Creating
-                };
-                (topic, state)
-            };
-            topics.into_values().map(status).collect()
+            topics.into_values().filter_map(held).collect()
         })
+    }
+}
+
+/// What a broker holds of the topic with the partitions `rows`. Each names the
+/// topic as it was when the partition last changed.
+fn held(mut rows: Vec<(&TopicRef, LogState)>) -> Option<(TopicRef, LogState)> {
+    rows.sort_by_key(|(topic, _)| topic.partitions);
+    let (latest, _) = *rows.last()?;
+    if rows.iter().any(|(_, state)| *state >= LogState::Deleting) {
+        return Some((latest.clone(), LogState::Deleting));
+    }
+    let serving = |row: &&(_, LogState)| row.1 == LogState::Ready;
+    let ready = rows.iter().take_while(serving).count();
+    // Every partition below a count is there once that many rows name it or a
+    // smaller one.
+    let complete = |index: &usize| rows[*index].0.partitions as usize == index + 1;
+    let served = (0..ready).rev().find(complete);
+    Some(served.map_or_else(
+        || (latest.clone(), LogState::Creating),
+        |index| (rows[index].0.clone(), LogState::Ready),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn topic(partitions: u32) -> TopicRef {
+        TopicRef {
+            id: Uuid::from_bytes([1; 16]),
+            name: "orders".into(),
+            partitions,
+            retention: TopicRetention::default(),
+            deduplication: None,
+            delay: None,
+        }
+    }
+
+    /// Partition counts that rows name, with the state of each row.
+    fn listed(rows: &[(u32, LogState)]) -> (u32, LogState) {
+        let topics: Vec<_> = rows.iter().map(|(count, _)| topic(*count)).collect();
+        let rows = topics.iter().zip(rows).map(|(topic, row)| (topic, row.1));
+        let (topic, state) = held(rows.collect()).unwrap();
+        (topic.partitions, state)
+    }
+
+    #[test]
+    fn a_topic_that_gets_partitions_is_ready_with_those_it_had() {
+        use LogState::{Creating, Deleting, Ready};
+        assert_eq!(listed(&[(2, Ready)]), (2, Creating));
+        assert_eq!(listed(&[(2, Ready), (2, Creating)]), (2, Creating));
+        assert_eq!(listed(&[(2, Ready), (2, Ready)]), (2, Ready));
+        // Two more: they come first, then the others learn of them.
+        let (old, new) = ((2, Ready), (4, Creating));
+        assert_eq!(listed(&[old, new, old]), (2, Ready));
+        assert_eq!(listed(&[old, new, old, new]), (2, Ready));
+        assert_eq!(listed(&[old, (4, Ready), old, new]), (2, Ready));
+        assert_eq!(listed(&[old, (4, Ready), old, (4, Ready)]), (4, Ready));
+        assert_eq!(listed(&[(4, Ready); 4]), (4, Ready));
+        assert_eq!(listed(&[old, old, (4, Deleting)]), (4, Deleting));
     }
 }

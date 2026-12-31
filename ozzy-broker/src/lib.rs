@@ -61,9 +61,7 @@ pub use journals::{
     Expansion, JournalConfig, JournalPlan, OpenedPartition, PartitionAuthority, PartitionJournal,
     RecoveryIntent, RecoverySelection, check_partition_limits,
 };
-pub use logs::{
-    CreateError, DeleteError, LogSpec, LogState, RetentionError, TopicSpec, TopicStatus,
-};
+pub use logs::{ChangeError, CreateError, DeleteError, LogSpec, LogState, TopicSpec, TopicStatus};
 pub use ozzy_runtime::log;
 pub use provision::{provision, provision_replacement};
 pub use replacement::replace_broker;

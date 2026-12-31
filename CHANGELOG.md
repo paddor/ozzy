@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- Topic lookups, routing watches, and `GROUP_JOINED` have new fields. SDKs, brokers,
+  consoles, and Kafka gateways must be of one version.
+- `ozzy_proto::directory::TopicPage` has a new field `coordinators`, `Snapshot` and
+  `Update` have `partitions`, and `ozzy_proto::group::Target` has `added`.
+  `ozzy_config::RecordedTopic` has `first_partitions`.
+- A reader's checkpoint may name fewer partitions than its topic has. It then goes
+  on with the others from their first record, where it was refused before.
+
+### Added
+
+- A topic that was created at run time can get more partitions while brokers and
+  clients run: with `ozzy-admin set-partitions`, `p` on the Topics screen of
+  `ozzy-tui`, `Broker::add_partitions`, or a Kafka client's `CreatePartitions`.
+  Open writers, readers, and consumer groups use the new partitions within moments
+  and read them from their first record. A topic never has fewer partitions again,
+  and keys go to other partitions from then on, so the records of one key from
+  before and after are in no order.
+- `BrokerLinks::routed_topics` names the topics whose routes take room.
+
+### Fixed
+
+- A Kafka gateway with several threads frees the room of every deleted topic for
+  new ones. A thread only freed that of topics it had looked up itself, and
+  otherwise answered `INVALID_TOPIC_EXCEPTION` for a new topic.
+
 ## [0.17.1] - 2026-12-31
 
 ### Changed

@@ -1,6 +1,6 @@
-//! Topic administration on the wire: `CreateTopics` 0 to 7 and
-//! `DeleteTopics` 0 to 6. Layouts follow Kafka's message schemas;
-//! [`crate::catalog`] checks and carries out what a request asks.
+//! Topic administration on the wire: `CreateTopics` 0 to 7, `DeleteTopics`
+//! 0 to 6, and `CreatePartitions` 0 to 3. Layouts follow Kafka's message
+//! schemas; [`crate::catalog`] checks and carries out what a request asks.
 
 use crate::api::{Api, sentinel};
 use crate::configs::Entry;
@@ -229,6 +229,92 @@ pub fn write_delete(writer: &mut Writer<'_>, version: i16, deleted: &[Deleted]) 
         if version >= 5 {
             writer.nullable_string(topic.message.as_deref(), flexible);
         }
+        writer.tags(flexible);
+    }
+    writer.tags(flexible);
+}
+
+/// One topic a `CreatePartitions` request names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Growable<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// How many partitions it has from then on.
+    pub partitions: i32,
+    /// Whether the request places the new ones on brokers itself.
+    pub assigned: bool,
+}
+
+/// A `CreatePartitions` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grow<'a> {
+    /// The topics that get more partitions.
+    pub topics: Vec<Growable<'a>>,
+    /// How long the client waits for them.
+    pub timeout_ms: i32,
+    /// Check the topics without changing them.
+    pub validate_only: bool,
+}
+
+impl<'a> Grow<'a> {
+    /// Read a request body that names at most `most` topics, and at most
+    /// `most` replica assignments in all.
+    pub fn read(reader: &mut Reader<'a>, version: i16, mut most: usize) -> Result<Self, Malformed> {
+        let flexible = Api::CreatePartitions.flexible(version);
+        let mut room = most;
+        let count = reader.array_within(flexible, 6, &mut most)?;
+        let mut topics = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = reader.string(flexible)?;
+            let partitions = reader.i32()?;
+            let assignments = reader.count(flexible, 1)?.unwrap_or(0);
+            room = room.checked_sub(assignments).ok_or(Malformed)?;
+            for _ in 0..assignments {
+                let brokers = reader.array(flexible, 4)?;
+                for _ in 0..brokers {
+                    reader.i32()?;
+                }
+                reader.tags(flexible)?;
+            }
+            reader.tags(flexible)?;
+            topics.push(Growable {
+                name,
+                partitions,
+                assigned: assignments > 0,
+            });
+        }
+        let timeout_ms = reader.i32()?;
+        let validate_only = reader.bool()?;
+        reader.tags(flexible)?;
+        Ok(Self {
+            topics,
+            timeout_ms,
+            validate_only,
+        })
+    }
+}
+
+/// One topic's answer to `CreatePartitions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grown<'a> {
+    /// The name asked for.
+    pub name: &'a str,
+    /// Its code.
+    pub error: i16,
+    /// Why, for a code other than 0.
+    pub message: Option<String>,
+}
+
+/// Write the answer to `CreatePartitions`.
+pub fn write_grow(writer: &mut Writer<'_>, version: i16, grown: &[Grown<'_>]) {
+    let flexible = Api::CreatePartitions.flexible(version);
+    // Throttle time: the gateway never throttles.
+    writer.i32(0);
+    writer.count(Some(grown.len()), flexible);
+    for topic in grown {
+        writer.string(topic.name, flexible);
+        writer.i16(topic.error);
+        writer.nullable_string(topic.message.as_deref(), flexible);
         writer.tags(flexible);
     }
     writer.tags(flexible);

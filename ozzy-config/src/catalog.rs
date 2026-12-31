@@ -75,6 +75,19 @@ pub enum CatalogEntry {
         /// What changes per partition.
         retention: RetentionChange,
     },
+    /// Give a topic more partitions. It has no effect on a topic that has as
+    /// many or more by then.
+    AddPartitions {
+        /// The topic's ID.
+        topic: Uuid,
+        /// How many it has from then on.
+        partitions: u32,
+        /// Added while the deployment was a single broker, as for `Create`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        single: bool,
+        /// What decides whether there is room for them.
+        room: TopicRoom,
+    },
     /// Give a principal these keys and rights, in place of all it had.
     SetPrincipal {
         /// The offset of the entry that set it last, or `None` for a new

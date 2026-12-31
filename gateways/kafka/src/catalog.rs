@@ -1,22 +1,25 @@
 //! The topics a gateway tells Kafka clients about: the deployment TOML's,
 //! and those created at run time, which the admin endpoint of its broker
-//! lists. `CreateTopics`, `DeleteTopics`, and changes of configs go there
-//! too; the brokers' catalog orders them across the brokers.
+//! lists. `CreateTopics`, `DeleteTopics`, `CreatePartitions`, and changes of
+//! configs go there too; the brokers' catalog orders them across the brokers.
 
 use crate::altering::{Alter, Alterable, Altered};
 use crate::api::{error, sentinel};
 use crate::configs;
 use crate::rights::Rights;
-use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
+use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted, Grow, Grown};
 use ozzy::admin::{self, Admin, Error, RefusalKind, Unanswered};
 use ozzy_proto::access::TopicRight;
-use ozzy_proto::admin::{NewTopic, Reply, Request, TopicOrigin, TopicRow, TopicState, Topics};
+use ozzy_proto::admin::{NewTopic, Reply, Request, TopicOrigin, TopicRow, Topics};
+use ozzy_proto::group::MAX_PARTITIONS;
 use std::{cell::RefCell, time::Duration};
 use tokio::time::Instant;
 
 mod class;
+mod rows;
 pub use class::Class;
 use class::Limits;
+use rows::{created, find, growing, live, made, not_managed, room, uncountable, unknown};
 
 /// How long a request that only lists topics waits for the broker.
 const LIST_WAIT: Duration = Duration::from_secs(2);
@@ -73,12 +76,9 @@ impl Catalog {
     pub async fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.listed.iter().map(|(name, _)| name.clone()).collect();
         if let Ok(topics) = self.topics(Instant::now() + LIST_WAIT).await {
-            let created = topics
-                .rows
-                .iter()
-                .filter(|row| row.origin == TopicOrigin::Created);
-            let created = created.filter(|row| live(row)).map(|row| row.name.clone());
-            self.known.replace(created.collect());
+            let created = created(&topics).filter(|row| live(row));
+            self.known
+                .replace(created.map(|row| row.name.clone()).collect());
         }
         names.extend(self.known.borrow().iter().cloned());
         names
@@ -214,6 +214,55 @@ impl Catalog {
         removed.map_err(failed)
     }
 
+    /// Give each topic `asked` names more partitions, in order. Only topics
+    /// created at run time can get some.
+    pub async fn grow<'a>(&self, asked: &Grow<'a>, rights: &Rights) -> Vec<Grown<'a>> {
+        let deadline = deadline(asked.timeout_ms);
+        let mut topics = self.topics(deadline).await;
+        let mut answers = Vec::with_capacity(asked.topics.len());
+        for topic in &asked.topics {
+            let named = asked.topics.iter().filter(|other| other.name == topic.name);
+            let checked = if named.count() > 1 {
+                let message = "the request names the topic twice";
+                Err((error::INVALID_REQUEST, message.to_owned()))
+            } else {
+                let topics = topics.as_ref().map_err(Clone::clone);
+                topics.and_then(|topics| growing(topic, topics, rights))
+            };
+            let grown = match checked {
+                Ok((id, partitions)) if !asked.validate_only => {
+                    let request = Request::AddPartitions {
+                        topic: id,
+                        partitions,
+                    };
+                    let changed = self.change(&request, Reply::PartitionsAdded, deadline);
+                    // The count is all that can be invalid.
+                    let changed = changed.await.map_err(|(code, message)| match code {
+                        error::INVALID_CONFIG => (error::INVALID_PARTITIONS, message),
+                        code => (code, message),
+                    });
+                    let mut rows = topics.iter_mut().flat_map(|topics| &mut topics.rows);
+                    if let Some(row) = rows.find(|row| row.id == id && changed.is_ok()) {
+                        // They take room from the topics after it.
+                        row.partitions = partitions;
+                    }
+                    changed
+                }
+                checked => checked.map(drop),
+            };
+            let (error, message) = match grown {
+                Ok(()) => (error::NONE, None),
+                Err((code, message)) => (code, Some(message)),
+            };
+            answers.push(Grown {
+                name: topic.name,
+                error,
+                message,
+            });
+        }
+        answers
+    }
+
     /// Change the configs of each topic `asked` names, in order. Only the
     /// retention of topics created at run time changes.
     pub async fn alter<'a>(&self, asked: &Alter<'a>, rights: &Rights) -> Vec<Altered<'a>> {
@@ -230,7 +279,9 @@ impl Catalog {
                 topics.and_then(|topics| self.altering(one, asked.replaces, topics, rights))
             };
             let changed = match checked {
-                Ok(Some(request)) if !asked.validate_only => self.retain(&request, deadline).await,
+                Ok(Some(request)) if !asked.validate_only => {
+                    self.change(&request, Reply::RetentionSet, deadline).await
+                }
                 // The broker checks a change that is made. It knows topics with
                 // segments of their own size.
                 Ok(Some(Request::SetRetention { bytes, .. })) => {
@@ -291,11 +342,17 @@ impl Catalog {
         Ok((limits != Limits::default()).then(|| request(limits)))
     }
 
-    /// Have the broker carry out `request`, a change of a topic's retention.
-    async fn retain(&self, request: &Request, deadline: Instant) -> Result<(), Refusal> {
+    /// Have the broker carry out `request`, a change of a topic, which it
+    /// answers with `done`.
+    async fn change(
+        &self,
+        request: &Request,
+        done: Reply,
+        deadline: Instant,
+    ) -> Result<(), Refusal> {
         let admin = self.admin.as_ref().ok_or_else(no_admin)?;
         match admin.request(request, deadline).await {
-            Ok(Reply::RetentionSet) => Ok(()),
+            Ok(reply) if reply == done => Ok(()),
             Ok(_) => Err(failed(Error::Unexpected)),
             Err(error) => Err(failed(error)),
         }
@@ -333,8 +390,8 @@ impl Catalog {
         let partitions = match topic.partitions {
             sentinel::NO_PARTITIONS => DEFAULT_PARTITIONS,
             count => match u32::try_from(count) {
-                Ok(count) if count > 0 => count,
-                _ => return invalid(error::INVALID_PARTITIONS, "a topic has a partition or more"),
+                Ok(count) if (1..=MAX_PARTITIONS as u32).contains(&count) => count,
+                _ => return Err(uncountable()),
             },
         };
         let replicas = self.class.replicas;
@@ -391,99 +448,6 @@ const fn code(refused: RefusalKind) -> i16 {
         RefusalKind::Exists => error::TOPIC_ALREADY_EXISTS,
         RefusalKind::Full => error::POLICY_VIOLATION,
     }
-}
-
-/// A topic that is served or on its way: not being deleted, nor deleted.
-fn live(row: &TopicRow) -> bool {
-    matches!(row.state, TopicState::Creating | TopicState::Ready)
-}
-
-/// Whether the deployment has room for one more created topic with
-/// `partitions`, besides `topics`.
-fn room(topics: &Topics, partitions: u32) -> Result<(), Refusal> {
-    let (max_topics, max_partitions) = (topics.max_topics, u64::from(topics.max_partitions));
-    let refused = |message: String| Err((error::POLICY_VIOLATION, message));
-    if max_topics == 0 {
-        return refused("the deployment creates no topics at run time".into());
-    }
-    let created = topics
-        .rows
-        .iter()
-        .filter(|row| row.origin == TopicOrigin::Created);
-    let created: Vec<_> = created.collect();
-    if created.len() >= max_topics as usize {
-        return refused(format!(
-            "the deployment holds its {max_topics} created topics"
-        ));
-    }
-    let used: u64 = created.iter().map(|row| u64::from(row.partitions)).sum();
-    if used + u64::from(partitions) > max_partitions {
-        let free = max_partitions.saturating_sub(used);
-        return refused(format!(
-            "{free} of {max_partitions} partitions for created topics are free"
-        ));
-    }
-    Ok(())
-}
-
-/// The row of a topic just created, until the broker is asked again.
-fn made(id: [u8; 16], new: &NewTopic) -> TopicRow {
-    TopicRow {
-        id: ozzy::TopicId::from_bytes(id),
-        name: new.name.clone(),
-        partitions: new.partitions,
-        origin: TopicOrigin::Created,
-        state: TopicState::Creating,
-        policy: new.policy,
-    }
-}
-
-/// Why a client without the right to does not manage topic `name`.
-fn not_managed(name: &str) -> Refusal {
-    let message = format!("no right to manage topic {name}");
-    (error::TOPIC_AUTHORIZATION_FAILED, message)
-}
-
-/// Why nothing is done to a topic `name` that there is not.
-fn unknown(name: &str) -> Refusal {
-    let message = format!("no topic {name}");
-    (error::UNKNOWN_TOPIC_OR_PARTITION, message)
-}
-
-/// The topic `topic` names among `rows`, by ID if it gives one, if a client
-/// with `rights` may manage it. The ID of a topic it has no right on counts
-/// as no topic's.
-fn find<'r>(
-    rows: &'r [TopicRow],
-    topic: &Deletable<'_>,
-    rights: &Rights,
-) -> Result<&'r TopicRow, Refusal> {
-    let refused = |name: &&str| !rights.allows(TopicRight::Manage, name);
-    if let Some(name) = topic.name.filter(refused) {
-        return Err(not_managed(name));
-    }
-    let named = |row: &&TopicRow| {
-        let named = topic.id == [0; 16] && topic.name.is_some_and(|name| row.name == name);
-        named || (*row.id.as_bytes() == topic.id && rights.knows(&row.name))
-    };
-    // A deleted topic may have had the name before.
-    let row = rows.iter().filter(named).max_by_key(|row| live(row));
-    let row = row.ok_or_else(|| match topic.name {
-        _ if topic.id != [0; 16] => (error::UNKNOWN_TOPIC_ID, "no topic has that ID".into()),
-        Some(name) => unknown(name),
-        None => (error::INVALID_REQUEST, "the request names no topic".into()),
-    })?;
-    if refused(&&*row.name) {
-        return Err(not_managed(&row.name));
-    }
-    if row.origin == TopicOrigin::Configured {
-        let message = format!(
-            "topic {} is the deployment's; only created topics change or go",
-            row.name
-        );
-        return Err((error::POLICY_VIOLATION, message));
-    }
-    Ok(row)
 }
 
 /// Whether `name` is a topic name both Kafka and the brokers take.

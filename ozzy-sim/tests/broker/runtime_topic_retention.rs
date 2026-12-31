@@ -7,7 +7,7 @@ use super::runtime_topics::{
 use super::*;
 use ozzy::BrokerLinks;
 use ozzy::admin::{Admin, PartitionLog, PartitionState, PartitionStatus, Reply, Request};
-use ozzy_broker::{LogState, RetentionError, TopicSpec};
+use ozzy_broker::{ChangeError, LogState, TopicSpec};
 use ozzy_config::TopicRetention;
 use ozzy_proto::{GroupId, TopicId};
 
@@ -142,13 +142,13 @@ async fn retention_outlasts_a_restart_and_refuses_what_it_cannot_change() {
             let broker = &cluster.brokers[0];
             let refused_bytes = broker.set_retention(created.id, tiny.into()).await;
             assert!(
-                matches!(refused_bytes, Err(RetentionError::Invalid(_))),
+                matches!(refused_bytes, Err(ChangeError::Invalid(_))),
                 "{refused_bytes:?}"
             );
             let unknown = TopicId::from_bytes([9; 16]);
             assert_eq!(
                 broker.set_retention(unknown, age(60).into()).await,
-                Err(RetentionError::Unknown)
+                Err(ChangeError::Unknown)
             );
             let consoles = admins(&cluster).await;
             let Reply::Topics(topics) = ask(&consoles[0], Request::Topics).await else {
@@ -358,10 +358,7 @@ async fn a_change_that_failed_on_a_broker_is_made_once_it_can() {
             cluster.controls[0].limit_free_space(Some(0));
             let failed = cluster.brokers[0].set_retention(created.id, age(secs).into());
             let failed = failed.await;
-            assert!(
-                matches!(failed, Err(RetentionError::Failed(_))),
-                "{failed:?}"
-            );
+            assert!(matches!(failed, Err(ChangeError::Failed(_))), "{failed:?}");
             cluster.controls[0].limit_free_space(None);
         };
         full(60).await;

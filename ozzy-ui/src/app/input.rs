@@ -19,8 +19,8 @@ use ratatui::layout::Position;
 
 impl App {
     /// Start what `key` does on this screen: `n` makes something new, `e`
-    /// changes the selection, `d` deletes it, `m` moves its leader, `M` those
-    /// of all. Nothing while a command runs.
+    /// changes the selection, `p` gives it more partitions, `d` deletes it, `m`
+    /// moves its leader, `M` those of all. Nothing while a command runs.
     fn start(&mut self, key: char) {
         if matches!(self.command, Some(Command::Running(_))) {
             return;
@@ -33,6 +33,7 @@ impl App {
             }
             (Screen::Topics, 'n') => self.open(topics::create(self.cluster.topics())),
             (Screen::Topics, 'e') => self.open(topics::retain(self.selected_topic())),
+            (Screen::Topics, 'p') => self.open(topics::grow(self.selected_topic())),
             (Screen::Topics, 'd') => {
                 self.command = Some(topics::ask_delete(self.selected_topic()));
             }
@@ -177,7 +178,7 @@ impl App {
                     sort.reversed = !sort.reversed;
                 }
             }
-            Key::Char(key @ ('n' | 'e' | 'd' | 'm' | 'M')) => self.start(key),
+            Key::Char(key @ ('n' | 'e' | 'p' | 'd' | 'm' | 'M')) => self.start(key),
             Key::Left | Key::Char('h') => self.focus = Pane::First,
             Key::Right | Key::Char('l') => self.focus = Pane::Second,
             key => {

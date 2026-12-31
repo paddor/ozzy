@@ -93,12 +93,15 @@ pub(super) struct Reaches {
 }
 
 impl Reaches {
-    /// The shape of `topic`, shared by its partitions on this shard.
+    /// The shape of `topic`, shared by its partitions on this shard. Those that
+    /// know of fewer partitions keep the shape they have.
     pub(super) fn topology(&mut self, topic: &RecordedTopic) -> Arc<TopicTopology> {
-        let shape = self.topologies.entry(topic.id);
-        shape
-            .or_insert_with(|| Arc::new(crate::logs::topology(topic)))
-            .clone()
+        let made = || Arc::new(crate::logs::topology(topic));
+        let shape = self.topologies.entry(topic.id).or_insert_with(made);
+        if shape.partitions.len() < topic.partitions as usize {
+            *shape = made();
+        }
+        shape.clone()
     }
 
     /// Forget the shape of topic `id` once no partition here uses it.

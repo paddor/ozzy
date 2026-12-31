@@ -6,7 +6,7 @@
 use super::{access::Asker, send};
 use crate::{
     CheckedConfig,
-    logs::{TopicRef, TopicSpec},
+    logs::{ChangeError, TopicRef, TopicSpec},
     serving::LogRuntime,
 };
 use omq_tokio::IdentitySocket;
@@ -29,6 +29,15 @@ pub(super) struct TopicAdmin {
     configured: Vec<TopicRow>,
     /// The admin endpoint, to reply when a request ends.
     replies: IdentitySocket,
+}
+
+/// One change of a topic that is made at run time.
+struct Change {
+    topic: TopicId,
+    /// What it changes, for the log and for refusals.
+    what: &'static str,
+    /// The reply once it is through on this broker.
+    done: Reply,
 }
 
 impl TopicAdmin {
@@ -136,33 +145,49 @@ impl TopicAdmin {
                     max_age_secs: age_secs,
                     max_bytes: bytes,
                 };
-                self.retain(asker, topic, change);
+                let changed = self.runtime.set_retention(topic, change);
+                let change = Change {
+                    topic,
+                    what: "the retention",
+                    done: Reply::RetentionSet,
+                };
+                self.alter(asker, change, changed);
+            }
+            Request::AddPartitions { topic, partitions } => {
+                let changed = self.runtime.add_partitions(topic, partitions);
+                let change = Change {
+                    topic,
+                    what: "the partition count",
+                    done: Reply::PartitionsAdded,
+                };
+                self.alter(asker, change, changed);
             }
             _ => {}
         }
     }
 
-    /// Start changing the retention of topic `topic`.
-    fn retain(&self, asker: Asker, topic: TopicId, retention: RetentionChange) {
-        if self
-            .configured
-            .iter()
-            .any(|configured| configured.id == topic)
-        {
-            let why = "the configuration sets the retention of this topic";
+    /// Have `changed` make the `change`, unless the configuration sets that.
+    fn alter(
+        &self,
+        asker: Asker,
+        Change { topic, what, done }: Change,
+        changed: impl Future<Output = Result<(), ChangeError>> + Send + 'static,
+    ) {
+        let mut configured = self.configured.iter();
+        if configured.any(|configured| configured.id == topic) {
+            let why = format!("the configuration sets {what} of this topic");
             let reply = Reply::refused(RefusalKind::Invalid, why);
             return send(&self.replies, &asker, &reply);
         }
-        let changed = self.runtime.set_retention(topic, retention);
         let replies = self.replies.clone();
         tokio::spawn(async move {
             let reply = match changed.await {
                 Ok(()) => {
-                    let message = format!("{} set the retention of topic {topic}", asker.caller);
+                    let message = format!("{} set {what} of topic {topic}", asker.caller);
                     profiling::log(profiling::Level::Info, &message);
-                    Reply::RetentionSet
+                    done
                 }
-                Err(error) => Reply::refused(error.kind(), format!("set retention: {error}")),
+                Err(error) => Reply::refused(error.kind(), format!("set {what}: {error}")),
             };
             send(&replies, &asker, &reply);
         });

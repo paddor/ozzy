@@ -37,6 +37,7 @@ fn plan(
         expected_revision: revision - 1,
         revision,
         initial: Start::Earliest,
+        original: prior.map_or(count as u32, |g| g.original),
         members,
         targets,
         operation_id: operation(100 + revision as u8),
@@ -164,6 +165,60 @@ fn group_membership_and_plan_are_atomic_durable_and_rollback_with_the_suffix() {
             .count(),
         3
     );
+}
+
+/// The topic of a group gets more partitions: the plan after that shares them
+/// out too, and still knows which ones the group began with.
+#[test]
+fn a_plan_takes_added_partitions_and_keeps_the_original_count() {
+    let mut images = initialized(StateLimits::default());
+    let next = |images: &CanonicalImages| images.speculative().revision() + 1;
+    let members = vec![member(1, 1), member(2, 2)];
+    images
+        .admit(next(&images), &plan(None, members.clone(), 2))
+        .unwrap();
+    let grown = plan(Some(image(&images)), members.clone(), 5);
+    let OperationBody::GroupPlan(mut wrong) = grown.clone() else {
+        unreachable!()
+    };
+    // It cannot take the added ones as if they had always been there.
+    wrong.original = 5;
+    assert!(
+        images
+            .admit(next(&images), &OperationBody::GroupPlan(wrong))
+            .is_err()
+    );
+    images.admit(next(&images), &grown).unwrap();
+    images
+        .commit_through(images.speculative().revision())
+        .unwrap();
+    let held = image(&images);
+    assert_eq!((held.original, held.targets.len()), (2, 5));
+    let owned = |id| {
+        let targets = held.targets.iter();
+        targets.filter(|t| t.member == Some(member(id, id))).count()
+    };
+    let mut shares = [owned(1), owned(2)];
+    shares.sort_unstable();
+    assert_eq!(shares, [2, 3]);
+    let kept = held.targets[..2].iter().all(|t| t.plan_revision == 1);
+    assert!(kept, "nobody has to hand a source over");
+
+    let bytes = images
+        .committed()
+        .encode_snapshot(StateSnapshotLimits::default())
+        .unwrap();
+    let restored = CanonicalState::decode_snapshot(
+        &bytes,
+        StateLimits::default(),
+        StateSnapshotLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(&restored, images.committed());
+
+    // No plan leaves a partition out again.
+    let targets = group_targets(Some(image(&images)), &members, &topology(4), 3);
+    assert!(targets.is_err());
 }
 
 #[test]
@@ -473,6 +528,7 @@ fn group_deletion_retires_the_incarnation_and_frees_its_name_and_counts() {
         expected_revision: 0,
         revision: 1,
         initial: Start::Latest,
+        original: 4,
         targets: group_targets(None, &members, &topology(4), 1).unwrap(),
         members,
         operation_id: operation(202),

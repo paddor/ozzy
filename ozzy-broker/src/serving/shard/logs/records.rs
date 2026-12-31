@@ -3,7 +3,7 @@
 
 use super::super::install::Reopened;
 use crate::logs::{CreateError, Creation, LogSetup, LogTable, TopicRef, group};
-use ozzy_config::{LogRecord, LogState, TopicRetention};
+use ozzy_config::{LogRecord, LogState};
 use ozzy_proto::GroupId;
 use ozzy_runtime::log::Log;
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,15 +72,17 @@ impl Records {
         opened
     }
 
-    /// Partition `record` has the targets `retention` now.
-    pub(super) fn retain(&mut self, record: LogRecord, retention: TopicRetention) {
+    /// The topic partition of `record` is as that says now.
+    pub(super) fn change(&mut self, record: LogRecord) {
         let id = group(&record);
-        self.table.retain(id, retention);
+        if let Some(topic) = &record.topic {
+            self.table.change_topic(id, TopicRef::of(topic));
+        }
         self.logs.insert(id, record);
     }
 
     /// The record to make for `creation`: that of a new log, or that of a
-    /// ready one with newer retention targets. `Err` holds the answer when
+    /// ready one with its topic as it is now. `Err` holds the answer when
     /// there is nothing to do or the creation is refused.
     pub(super) fn admit(
         &self,
@@ -111,7 +113,7 @@ impl Records {
             return Err(Err(CreateError::Exists));
         }
         match known.state {
-            LogState::Ready => known.with_newer_retention(&record).ok_or(Ok(())),
+            LogState::Ready => known.with_newer_topic(&record).ok_or(Ok(())),
             LogState::Creating if self.remains(id) => Ok(record),
             LogState::Creating => Err(Err(CreateError::Busy)),
             LogState::Deleting | LogState::Deleted => Err(Err(CreateError::Deleted)),

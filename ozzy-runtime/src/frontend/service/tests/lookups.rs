@@ -12,6 +12,7 @@ fn topic_catalog() -> TopicCatalog {
             name: "orders".to_owned(),
             partitioner_seed: 7,
             total: 2,
+            coordinators: 2,
             policy: ozzy_proto::append::Policy::LocalDurable,
             max_delay_millis: None,
             brokers: vec![directory::BrokerEndpoint {
@@ -332,6 +333,8 @@ fn watch_registration_returns_current_snapshot_and_old_session_cannot_reuse_it()
         .unwrap(),
         directory::Snapshot {
             watch,
+            // This broker has no catalog that tells.
+            partitions: 0,
             routes: vec![route.clone()]
         }
     );
@@ -371,6 +374,7 @@ fn watch_registration_returns_current_snapshot_and_old_session_cannot_reuse_it()
         .unwrap(),
         directory::Update {
             watch,
+            partitions: 0,
             route: newer
         }
     );

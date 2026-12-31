@@ -1,5 +1,5 @@
-//! `CreateTopics` and `DeleteTopics` against hand-written bytes from
-//! Kafka's schemas.
+//! `CreateTopics`, `DeleteTopics`, and `CreatePartitions` against hand-written
+//! bytes from Kafka's schemas.
 
 use super::*;
 use crate::api::error;
@@ -261,4 +261,97 @@ fn delete_topics_answers_have_kafkas_layout() {
         &[0, 0],
     ]);
     assert_eq!(delete_answer(6), v6);
+}
+
+/// Topic "t" to 5 partitions and "uu" to 6, both added ones of the second
+/// placed on broker 1; a 1 s timeout, and validation only.
+fn grow_request(version: i16) -> Vec<u8> {
+    let end: &[u8] = &[0, 0, 3, 0xe8, 1];
+    let broker: &[u8] = &[0, 0, 0, 1];
+    if version >= 2 {
+        let placed = joined(&[&[2], broker, &[0]]);
+        joined(&[
+            &[3, 2, b't', 0, 0, 0, 5, 0, 0],
+            &[3, b'u', b'u', 0, 0, 0, 6, 3],
+            &placed,
+            &placed,
+            &[0],
+            end,
+            &[0],
+        ])
+    } else {
+        let placed = joined(&[&[0, 0, 0, 1], broker]);
+        joined(&[
+            &[0, 0, 0, 2, 0, 1, b't', 0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff],
+            &[0, 2, b'u', b'u', 0, 0, 0, 6, 0, 0, 0, 2],
+            &placed,
+            &placed,
+            end,
+        ])
+    }
+}
+
+#[test]
+fn create_partitions_requests_are_read_in_every_version() {
+    for version in 0..=3 {
+        let bytes = grow_request(version);
+        let mut reader = Reader::new(&bytes);
+        let read = Grow::read(&mut reader, version, 2).unwrap();
+        let topic = |name, partitions, assigned| Growable {
+            name,
+            partitions,
+            assigned,
+        };
+        let expected = Grow {
+            topics: vec![topic("t", 5, false), topic("uu", 6, true)],
+            timeout_ms: 1000,
+            validate_only: true,
+        };
+        assert_eq!(read, expected, "version {version}");
+        assert_eq!(reader.remaining(), 0, "version {version}");
+        let over = Grow::read(&mut Reader::new(&bytes), version, 1);
+        assert_eq!(over, Err(Malformed), "over the bound");
+        for cut in 0..bytes.len() {
+            let read = Grow::read(&mut Reader::new(&bytes[..cut]), version, 2);
+            assert_eq!(read, Err(Malformed), "version {version} cut at {cut}");
+        }
+    }
+}
+
+#[test]
+fn create_partitions_answers_have_kafkas_layout() {
+    let grown = [
+        Grown {
+            name: "t",
+            error: error::NONE,
+            message: None,
+        },
+        Grown {
+            name: "uu",
+            error: error::INVALID_PARTITIONS,
+            message: Some("fewer".to_owned()),
+        },
+    ];
+    let answer = |version| {
+        let mut out = Vec::new();
+        write_grow(&mut Writer::new(&mut out), version, &grown);
+        out
+    };
+    let v0 = joined(&[
+        &[0, 0, 0, 0, 0, 0, 0, 2],
+        &[0, 1, b't', 0, 0, 0xff, 0xff],
+        &[0, 2, b'u', b'u', 0, 37, 0, 5],
+        b"fewer",
+    ]);
+    assert_eq!(answer(0), v0);
+    assert_eq!(answer(1), v0);
+    let v2 = joined(&[
+        &[0, 0, 0, 0, 3],
+        &[2, b't', 0, 0, 0, 0],
+        &[3, b'u', b'u', 0, 37, 6],
+        b"fewer",
+        &[0, 0],
+    ]);
+    assert_eq!(answer(2), v2);
+    assert_eq!(answer(3), v2);
 }

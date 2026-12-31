@@ -30,7 +30,7 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Number of topic partitions.
+     * Number of topic partitions. It grows when the topic gets more.
      *
      * @return the topic's partition count
      */

@@ -29,7 +29,7 @@ The gateway reads the deployment TOML and the shared identity file:
 | `kafka` | `tcp://` address the gateway beside this broker listens on. A wildcard address needs `kafka_advertised` |
 | `kafka_advertised` | `tcp://` address Kafka clients reach that gateway at, when it differs |
 | `[brokers.NAME.endpoints.local]` | The broker's endpoints for clients on its host |
-| `admin` | The broker's admin endpoint. With it, Kafka clients create and delete topics in the room `[runtime_topics]` gives |
+| `admin` | The broker's admin endpoint. With it, Kafka clients create, change, and delete topics in the room `[runtime_topics]` gives |
 
 Every broker sets `kafka`, or none does.
 
@@ -105,7 +105,7 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 | --- | --- |
 | `write` | Produce |
 | `read` | Fetch, `ListOffsets`, and the topics of `OffsetCommit`, `OffsetFetch`, and `OffsetDelete` |
-| `manage` | `CreateTopics`, `DeleteTopics`, `AlterConfigs`, `IncrementalAlterConfigs` |
+| `manage` | `CreateTopics`, `CreatePartitions`, `DeleteTopics`, `AlterConfigs`, `IncrementalAlterConfigs` |
 | any of these on a topic | Metadata, `DescribeConfigs` |
 | a `--group` pattern that covers the group | Every request about a consumer group |
 | none | `ApiVersions`, `InitProducerId`, `DescribeCluster` |
@@ -192,6 +192,7 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 | `DescribeConfigs` (32) | 0 to 4 |
 | `AlterConfigs` (33) | 0 to 2 |
 | `SaslAuthenticate` (36) | 0 to 2, with users |
+| `CreatePartitions` (37) | 0 to 3 |
 | `DeleteGroups` (42) | 0 to 2, with groups |
 | `IncrementalAlterConfigs` (44) | 0 to 1 |
 | `OffsetDelete` (47) | 0, with groups |
@@ -332,16 +333,16 @@ A topic of the deployment TOML answers with what it sets, read-only:
 
 ## Topic administration
 
-`CreateTopics`, `DeleteTopics`, `AlterConfigs`, and `IncrementalAlterConfigs`
-go to the broker's admin endpoint, and the brokers' catalog orders them across
-the brokers. They need the
-broker's `admin` endpoint and room in `[runtime_topics]`; without the
-endpoint every topic answers error 44 (`POLICY_VIOLATION`).
+`CreateTopics`, `CreatePartitions`, `DeleteTopics`, `AlterConfigs`, and
+`IncrementalAlterConfigs` go to the broker's admin endpoint, and the brokers'
+catalog orders them across the brokers. They need the broker's `admin` endpoint and
+room in `[runtime_topics]`; without the endpoint every topic answers error 44
+(`POLICY_VIOLATION`).
 
 | A new topic's | Rule |
 | --- | --- |
 | Name | 1 to 128 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with a letter or digit. Kafka also takes capitals and a leading `_`; here they answer error 17 |
-| Partitions | -1 means 1. At most 1,024, fewer with a `max_append_bytes` of `[runtime_topics]` below 123 KiB. The count is fixed: there is no `CreatePartitions` |
+| Partitions | -1 means 1. At most 1,024, fewer with a `max_append_bytes` of `[runtime_topics]` below 123 KiB |
 | Replication factor | -1, or the broker count: every broker holds every partition. Else error 38 |
 | Replica assignment | Refused with error 39: the brokers place partitions |
 | Room | `max_topics` and `max_partitions` of `[runtime_topics]`. Beyond them error 44 |
@@ -380,6 +381,12 @@ endpoint every topic answers error 44 (`POLICY_VIOLATION`).
   the incremental one.
 - Records beyond a shorter retention are removed for good.
 - The configs of a topic of the TOML and of a broker answer error 44.
+- `CreatePartitions` gives a created topic more partitions, within
+  `max_partitions`. As in Kafka, a count that is not higher answers error 37, as
+  does one above 1,024, and keys then go to other partitions. An assignment to
+  brokers answers error 39, a topic of the TOML error 44. The other gateways serve
+  the added partitions once their brokers do. Until then they answer error 3 or 5,
+  and clients ask again.
 - `DeleteTopics` finds a topic by name or, from version 6, by ID. The ID
   is the one `CreateTopics` 7 gives. Only created topics are deleted; one
   of the TOML answers error 44. An unknown name answers 3, an unknown ID
@@ -488,8 +495,8 @@ one:
   `DescribeConfigs`
 - creates a topic of two partitions with `retention.ms`, checks that a
   second create answers error 36 and that Metadata lists it, changes its
-  retention, then deletes it. franz-go also produces to it, reads it back, and deletes it by ID;
-  Java also describes it
+  retention, gives it two more partitions (all but franz-go), then deletes it.
+  franz-go also produces to it, reads it back, and deletes it by ID
 - through `DescribeCluster`, franz-go checks the gateways and cluster ID
   against Metadata, and franz-go and Java check that the controller is
   one of the gateways (librdkafka answers its cluster call from Metadata)
@@ -544,7 +551,7 @@ the new gateway.
 | Connections served at once | 1,024. Further clients wait in the listen queue |
 | Request bytes | 4 MiB, checked before the request is read |
 | Request bytes held by all connections | 64 MiB. A request beyond that waits unread |
-| Topics or resources named by one Metadata, `CreateTopics`, `DeleteTopics`, or configs request | 1,024 |
+| Topics or resources named by one Metadata, `CreateTopics`, `CreatePartitions`, `DeleteTopics`, or configs request | 1,024 |
 | Admin requests waiting at once | 64. One beyond that answers error 7 |
 | Partitions of created topics one gateway routes | `max_partitions` of `[runtime_topics]` at once. A deleted topic gives its room back, and so does one whose name another topic took |
 | Partitions named by one Produce, Fetch, or `ListOffsets` request | 1,024 |

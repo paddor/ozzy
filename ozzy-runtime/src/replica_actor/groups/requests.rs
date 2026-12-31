@@ -1,7 +1,7 @@
 //! Membership, inspection, and deletion requests answered from the committed
 //! image, and the replies they queue.
 
-use super::state::{Disposition, Observation, Targeting};
+use super::state::{Disposition, Observation};
 use super::{DeleteProposal, GroupCoordinator, Reply};
 use crate::{
     frontend::Link,
@@ -122,16 +122,12 @@ impl GroupCoordinator {
             let reply = self.joined(requester.hint, None, Status::Deleted, Vec::new());
             return self.reply_joined(requester, &reply);
         }
-        let topology = self.config.topology.clone();
+        let partitions = self.config.topology.partitions.len();
         // A member may own every partition, also after the others left. One
         // that cannot take a reply that long never becomes a member.
-        if group::joined_bytes(topology.partitions.len())? > requester.send.max_metadata_bytes {
+        if group::joined_bytes(partitions)? > requester.send.max_metadata_bytes {
             return self.reject(requester, (code::MALFORMED, RetryClass::Permanent));
         }
-        let targeting = Targeting {
-            number: &|partition| topology.number(partition),
-            drain_deadline: self.config.drain_deadline,
-        };
         // Any name creates a group. Without this bound, joins under fresh
         // names would grow the table until their members time out.
         if !self.groups.contains_key(&request.name) && self.groups.len() >= self.config.max_groups {
@@ -153,7 +149,7 @@ impl GroupCoordinator {
             node: requester.envelope.sender,
             now,
         };
-        let disposition = state.observe(image.as_deref(), seen, &targeting);
+        let disposition = state.observe(image.as_deref(), seen, self.config.drain_deadline);
         let (status, targets) = match disposition {
             Disposition::Fenced => {
                 return self.reject(requester, (code::FENCED, RetryClass::Permanent));
@@ -206,12 +202,7 @@ impl GroupCoordinator {
                 (code::STALE_AUTHORITY, RetryClass::AfterAuthorityRefresh),
             );
         }
-        if crate::topic_metadata::coordinator_number(
-            named.name,
-            self.config.topology.seed,
-            self.config.topology.partitions.len(),
-        ) != self.config.number
-        {
+        if self.config.coordinator(named.name) != self.config.number {
             return reject(self, (code::FENCED, RetryClass::Permanent));
         }
         let Some((Some(ticket), journal)) = actor.read_access() else {
@@ -255,12 +246,7 @@ impl GroupCoordinator {
             Committed::Image(image) => image,
             Committed::Answered(receive) => return Ok(receive),
         };
-        let Some(reply) = self.inspection(requester.hint, image.as_deref()) else {
-            return self.reject(
-                requester,
-                (code::AUTHORITY_CHANGED, RetryClass::AfterAuthorityRefresh),
-            );
-        };
+        let reply = self.inspection(requester.hint, image.as_deref());
         if group::inspected_bytes(reply.members.len(), reply.targets.len())?
             > requester.send.max_metadata_bytes
         {
@@ -280,28 +266,20 @@ impl GroupCoordinator {
         Ok(NativeReceive::Accepted)
     }
 
-    /// The inspection reply, or `None` when a target names an unknown partition.
     fn inspection(
         &self,
         hint: AuthorityHint,
         image: Option<&CoordinatorGroup>,
-    ) -> Option<group::Inspection> {
-        let topology = &self.config.topology;
-        let targets = image.map_or(Some(Vec::new()), |image| {
-            image
-                .targets
-                .iter()
-                .map(|target| {
-                    Some(group::InspectedTarget {
-                        partition: target.partition,
-                        number: topology.number(target.partition)?,
-                        plan_revision: target.plan_revision,
-                        member: target.member.map(|member| member.id),
-                    })
-                })
-                .collect()
-        })?;
-        Some(group::Inspection {
+    ) -> group::Inspection {
+        let targets = image.map_or(&[][..], |image| image.targets.as_slice());
+        let targets = (0..).zip(targets);
+        let targets = targets.map(|(number, target)| group::InspectedTarget {
+            partition: target.partition,
+            number,
+            plan_revision: target.plan_revision,
+            member: target.member.map(|member| member.id),
+        });
+        group::Inspection {
             authority: hint.authority,
             coordinator: self.config.partition,
             group: image.map(|image| image.group),
@@ -316,8 +294,8 @@ impl GroupCoordinator {
                     join: member.join,
                 })
                 .collect(),
-            targets,
-        })
+            targets: targets.collect(),
+        }
     }
 
     /// Retire the committed incarnation the request names. Sources must have

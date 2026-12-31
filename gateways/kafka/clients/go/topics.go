@@ -2,9 +2,9 @@ package main
 
 // Topic administration. franz-go creates a topic with raw requests at its
 // newest versions, changes its retention, produces to it and reads it back,
-// and deletes it by ID. Sarama creates, lists, changes, and deletes one
-// through its cluster admin, at the versions its default protocol version
-// takes.
+// and deletes it by ID. Sarama creates, lists, changes, gives more partitions
+// to, and deletes one through its cluster admin, at the versions its default
+// protocol version takes.
 
 import (
 	"context"
@@ -176,6 +176,17 @@ func franzTopics(ctx context.Context, bootstrap string) error {
 	})
 }
 
+// Wait until any gateway lists the topic with this many partitions.
+func saramaListed(admin sarama.ClusterAdmin, name string, partitions int32) error {
+	return settled(func() error {
+		listed, err := admin.ListTopics()
+		if made, ok := listed[name]; err != nil || !ok || made.NumPartitions != partitions {
+			return fmt.Errorf("listed %v (%v) without %d partitions of %s", listed, err, partitions, name)
+		}
+		return nil
+	})
+}
+
 func saramaTopics(admin sarama.ClusterAdmin) error {
 	const name = "sarama-made"
 	brokers, _, err := admin.DescribeCluster()
@@ -194,13 +205,7 @@ func saramaTopics(admin sarama.ClusterAdmin) error {
 	if err := admin.CreateTopic(name, detail, false); !errors.Is(err, sarama.ErrTopicAlreadyExists) {
 		return fmt.Errorf("create again: %v", err)
 	}
-	if err := settled(func() error {
-		listed, err := admin.ListTopics()
-		if made, ok := listed[name]; err != nil || !ok || made.NumPartitions != 2 {
-			return fmt.Errorf("listed %v (%v) without %s", listed, err, name)
-		}
-		return nil
-	}); err != nil {
+	if err := saramaListed(admin, name, 2); err != nil {
 		return err
 	}
 	longer := "120000"
@@ -218,6 +223,12 @@ func saramaTopics(admin sarama.ClusterAdmin) error {
 		}
 		return fmt.Errorf("%s described with %+v (%v)", name, entries, err)
 	}); err != nil {
+		return err
+	}
+	if err := admin.CreatePartitions(name, 4, nil, false); err != nil {
+		return fmt.Errorf("create partitions: %w", err)
+	}
+	if err := saramaListed(admin, name, 4); err != nil {
 		return err
 	}
 	if err := admin.DeleteTopic(name); err != nil {

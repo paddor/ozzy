@@ -84,7 +84,7 @@ fn carried(
             topic: topic.clone(),
             segment_bytes: Some(record.segment_bytes),
             class: record.sizes(),
-            single: true,
+            sourced: topic.partitions,
         }
     };
     let creation = held.creation(topic.number, &three.brokers());

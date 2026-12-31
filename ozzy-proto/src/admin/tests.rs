@@ -215,6 +215,7 @@ fn replies() -> Vec<Reply> {
         Reply::PrincipalsReset,
         Reply::LeaderMoving,
         Reply::RetentionSet,
+        Reply::PartitionsAdded,
         Reply::Logs(vec![
             LogEntry {
                 uptime_ms: 0,
@@ -347,6 +348,10 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             topic: TopicId::from_bytes([9; 16]),
             age_secs: None,
             bytes: Some(0),
+        },
+        Request::AddPartitions {
+            topic: TopicId::from_bytes([9; 16]),
+            partitions: 12,
         },
         reset_group(None, Start::Earliest),
         reset_group(Some(3), Start::Offset(Offset::new(9))),
@@ -501,7 +506,11 @@ fn topic_requests_and_rows_reject_truncation_and_unknown_states() {
         age_secs: Some(60),
         bytes: Some(0),
     };
-    for request in [create, Request::DeleteTopic(topic), retain] {
+    let grow = Request::AddPartitions {
+        topic,
+        partitions: 12,
+    };
+    for request in [create, Request::DeleteTopic(topic), retain, grow] {
         let bytes = encode_request(1, &request).unwrap();
         for end in 0..bytes.len() {
             assert!(decode_request(&bytes[..end]).is_err(), "{end}");

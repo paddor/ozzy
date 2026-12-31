@@ -614,10 +614,10 @@ partition with one writer, reached only through its `Log` handle from
 
 ## Runtime topics
 
-With `[runtime_topics]`, topics are created, given other retention, and deleted
-while the brokers run: by `Broker::create_topic`, `Broker::set_retention`, and
-`Broker::delete_topic`, or over the
-[admin endpoint](PROTOCOL.md#admin-console). A created topic serves SDK
+With `[runtime_topics]`, topics are created, given other retention or more
+partitions, and deleted while the brokers run: by `Broker::create_topic`,
+`Broker::set_retention`, `Broker::add_partitions`, and `Broker::delete_topic`, or
+over the [admin endpoint](PROTOCOL.md#admin-console). A created topic serves SDK
 clients as a configured one does: lookup, writers, readers, consumer
 groups, retention, deduplication, delay.
 
@@ -628,8 +628,8 @@ groups, retention, deduplication, delay.
   one partition that every broker with `[runtime_topics]` or a
   `public_key` creates at start. Its entries are create (the whole topic:
   ID, name, partition count, policies), set retention (the topic ID and the
-  targets that change), delete (the topic ID), and set and remove
-  [principal](#principals).
+  targets that change), add partitions (the topic ID and the new count), delete
+  (the topic ID), and set and remove [principal](#principals).
 - Each broker runs one catalog owner thread (`ozzy/catalog`). It reaches
   the catalog as an SDK client does: it links to every broker, appends
   the requests of its own broker, and reads every entry in offset order.
@@ -650,11 +650,26 @@ groups, retention, deduplication, delay.
   entry leaves out stays as the entries before it made it, so changes of one topic
   through two brokers do not undo each other. The targets of a configured topic
   change with the configuration, at a restart.
+- A topic gets more partitions within `max_partitions` of the class that the asked
+  broker has, never fewer. As many as it has changes nothing. The count of a
+  configured topic comes from the configuration, which a restart does not change.
+- A broker makes the added partitions first, then has the records of the others say
+  the new count. It serves the old count until it has all of them. After a restart
+  between the two it goes on from the catalog.
+- Clients that use a partition of the topic hear of the new count, look the topic
+  up again, and use it: writers for the next record, readers of the whole topic from
+  the first record of an added partition, groups the same. A reader of named
+  partitions stays with those. A client whose own bounds are too small for the added
+  partitions gets an error from the next call.
+- A broker that is behind answers a lookup with the count it has. A client that
+  heard of more, or whose checkpoint or filter names more, waits for the other
+  connected brokers and takes the largest count. Otherwise it starts with what it
+  was told and gets the rest as added partitions, read from their first record.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.
-- A broker whose storage cannot make its copy of a topic, remove that of a
-  deleted one, or record new retention targets, logs it, goes on with other
+- A broker whose storage cannot make its copy of a topic or of an added partition,
+  remove that of a deleted one, or record new retention targets, logs it, goes on with other
   topics, and tries again every 5 seconds. What it made of a new copy is
   discarded first. Until then an existing copy keeps its old targets, and a new
   topic that needs the deleted one's name or room waits there. The copy of the
@@ -741,7 +756,7 @@ principal, admin, or broker that holds the key.
 | --- | --- | --- |
 | `write` | OPEN_PRODUCER, APPEND | |
 | `read` | SUBSCRIBE, ACK, UNSUBSCRIBE, GROUP_JOIN, GROUP_ASSIGN, GROUP_INSPECT, PROGRESS_COMMIT | |
-| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires or resets a group | delete group, reset group, create topic, set retention, delete topic, move leader |
+| `manage` | GROUP_INSPECT, GROUP_DELETE, and the GROUP_ASSIGN that retires or resets a group | delete group, reset group, create topic, set retention, add partitions, delete topic, move leader |
 | `observe` | | broker, counters, partitions, connections, clients, devices, logs, topics |
 | any of the first three | topic lookup, routing watch | |
 | `gateway` | | principals |

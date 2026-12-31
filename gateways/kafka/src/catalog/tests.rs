@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::altering::{Change, Operation};
-use ozzy_proto::admin::TopicPolicy;
+use crate::topics::Growable;
+use ozzy_proto::admin::{TopicPolicy, TopicState};
 
 /// Three brokers, 4 MiB segments, and deduplication.
 fn class() -> Class {
@@ -71,6 +72,33 @@ fn names_are_those_kafka_and_the_brokers_both_take() {
     ] {
         assert!(!valid_name(name), "{name}");
     }
+}
+
+#[test]
+fn a_topic_gets_more_partitions_within_the_room_for_created_topics() {
+    let topics = topics();
+    let grown = |name, partitions, assigned| {
+        let asked = Growable {
+            name,
+            partitions,
+            assigned,
+        };
+        growing(&asked, &topics, &Rights::Trusted).map_err(|(code, _)| code)
+    };
+    let events = topics.rows[1].id;
+    assert_eq!(grown("events", 4, false), Ok((events, 4)));
+    assert_eq!(grown("events", 6, false), Ok((events, 6)));
+    assert_eq!(grown("events", 7, false), Err(error::POLICY_VIOLATION));
+    // Kafka takes neither fewer nor as many as there are.
+    for partitions in [3, 2, 0, -1] {
+        let refused = Err(error::INVALID_PARTITIONS);
+        assert_eq!(grown("events", partitions, false), refused);
+    }
+    let placed = Err(error::INVALID_REPLICA_ASSIGNMENT);
+    assert_eq!(grown("events", 4, true), placed);
+    assert_eq!(grown("orders", 5, false), Err(error::POLICY_VIOLATION));
+    let unknown = Err(error::UNKNOWN_TOPIC_OR_PARTITION);
+    assert_eq!(grown("nothing", 5, false), unknown);
 }
 
 #[test]

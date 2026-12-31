@@ -10,12 +10,13 @@ mod intake;
 mod links;
 mod owner;
 mod principals;
+mod rules;
 mod topics;
 
 pub(crate) use owner::Owner;
 pub(crate) use principals::PrincipalError;
 
-use crate::logs::{CreateError, DeleteError, RetentionError, TopicSpec};
+use crate::logs::{ChangeError, CreateError, DeleteError, TopicSpec};
 use crate::{StartupError, failure};
 use ozzy_config::RetentionChange;
 use ozzy_proto::{TopicId, access::Principal, admin::PrincipalRow};
@@ -55,6 +56,8 @@ pub(crate) struct Request {
 enum Ask {
     Create(Box<TopicSpec>),
     SetRetention(TopicId, RetentionChange),
+    /// Give a topic this many partitions.
+    AddPartitions(TopicId, u32),
     Delete(TopicId),
     /// Set a principal in place of the version it names.
     SetPrincipal(Principal, Option<u64>),
@@ -73,7 +76,8 @@ enum Ask {
 #[derive(Debug)]
 enum Reply {
     Create(oneshot::Sender<Result<(), CreateError>>),
-    Retention(oneshot::Sender<Result<(), RetentionError>>),
+    /// For a topic changed.
+    Change(oneshot::Sender<Result<(), ChangeError>>),
     /// Whether the topic was live until this.
     Delete(oneshot::Sender<Result<bool, DeleteError>>),
     /// For principals set or removed.
@@ -88,8 +92,8 @@ impl Reply {
     fn fail(self, reason: &str) {
         match self {
             Self::Create(reply) => drop(reply.send(Err(CreateError::Failed(reason.into())))),
-            Self::Retention(reply) => {
-                drop(reply.send(Err(RetentionError::Failed(reason.into()))));
+            Self::Change(reply) => {
+                drop(reply.send(Err(ChangeError::Failed(reason.into()))));
             }
             Self::Delete(reply) => drop(reply.send(Err(DeleteError::Failed(reason.into())))),
             Self::Principal(reply) => {
@@ -106,7 +110,7 @@ impl Reply {
     fn abandoned(&self) -> bool {
         match self {
             Self::Create(reply) => reply.is_closed(),
-            Self::Retention(reply) => reply.is_closed(),
+            Self::Change(reply) => reply.is_closed(),
             Self::Delete(reply) => reply.is_closed(),
             Self::Principal(reply) => reply.is_closed(),
             Self::Principals(reply) => reply.is_closed(),
@@ -146,7 +150,7 @@ impl Handle {
     /// has no room for it now, `Err(false)` when the owner is gone.
     fn ask(&self, ask: Ask, reply: Reply) -> Result<(), bool> {
         let room = match &ask {
-            Ask::Create(_) | Ask::SetRetention(..) | Ask::Delete(_) => {
+            Ask::Create(_) | Ask::SetRetention(..) | Ask::AddPartitions(..) | Ask::Delete(_) => {
                 let room = self.topics.clone().try_acquire_owned();
                 Some(room.map_err(|_| true)?)
             }
@@ -178,12 +182,25 @@ impl Handle {
         &self,
         id: TopicId,
         retention: RetentionChange,
-    ) -> Result<Answer<RetentionError>, RetentionError> {
+    ) -> Result<Answer<ChangeError>, ChangeError> {
+        self.change_topic(Ask::SetRetention(id, retention))
+    }
+
+    /// Queue `partitions` partitions for topic `id`.
+    pub(crate) fn add_partitions(
+        &self,
+        id: TopicId,
+        partitions: u32,
+    ) -> Result<Answer<ChangeError>, ChangeError> {
+        self.change_topic(Ask::AddPartitions(id, partitions))
+    }
+
+    fn change_topic(&self, ask: Ask) -> Result<Answer<ChangeError>, ChangeError> {
         let (reply, answer) = oneshot::channel();
-        match self.ask(Ask::SetRetention(id, retention), Reply::Retention(reply)) {
+        match self.ask(ask, Reply::Change(reply)) {
             Ok(()) => Ok(answer),
-            Err(true) => Err(RetentionError::Busy),
-            Err(false) => Err(RetentionError::Stopped),
+            Err(true) => Err(ChangeError::Busy),
+            Err(false) => Err(ChangeError::Stopped),
         }
     }
 

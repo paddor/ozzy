@@ -165,15 +165,18 @@ impl Keeper {
     /// Whether this broker has a copy of every topic it was told to hold.
     fn holds_all(&self) -> bool {
         let mut late = self.late.iter();
-        late.all(|(id, topic)| topic.is_none() || self.handles.serves(*id))
+        late.all(|(id, topic)| {
+            let partitions = topic.as_ref().map_or(0, |held| held.topic.partitions);
+            self.handles.serves(*id) >= partitions
+        })
     }
 
     /// `error` kept this broker from holding `held` as it is now. It tries
     /// again later. Returns what to answer.
     fn missed(&mut self, held: &HeldTopic, error: CreateError) -> CreateError {
         let (id, name) = (held.topic.id, &held.topic.name);
-        if self.handles.serves(id) {
-            let what = format!("topic {name} keeps its old limits here: {error}");
+        if self.handles.serves(id) > 0 {
+            let what = format!("topic {name} stays as it was here: {error}");
             self.postpone(id, Some(held.clone()), &what);
             return error;
         }

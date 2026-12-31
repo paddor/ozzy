@@ -58,6 +58,7 @@ fn joined() -> JoinReply {
                 plan_revision: 2,
                 activatable: true,
                 prior_member: None,
+                added: false,
             },
             Target {
                 partition: PartitionIncarnation::from_bytes([9; 16]),
@@ -65,6 +66,7 @@ fn joined() -> JoinReply {
                 plan_revision: 3,
                 activatable: false,
                 prior_member: Some(ConsumerMemberId::from_bytes([13; 16])),
+                added: true,
             },
         ],
     }

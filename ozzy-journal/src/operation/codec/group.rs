@@ -7,7 +7,10 @@ use ozzy_proto::{
     ConsumerGroupId, ConsumerMemberId, NodeId, OperationId, PartitionIncarnation, group::Start,
 };
 
+/// A plan whose sources all date from the group's creation.
 const FORMAT: u8 = 1;
+/// A plan with sources added since: it ends with how many there were.
+const GROWN_FORMAT: u8 = 2;
 const DELETE_FORMAT: u8 = 1;
 const MEMBER_BYTES: usize = 48;
 const MIN_TARGET_BYTES: usize = 26;
@@ -24,7 +27,8 @@ pub(super) fn encode(
         value.targets.len(),
         partition_limit(limits),
     )?;
-    out.u8(FORMAT)?;
+    let grown = value.original as usize != value.targets.len();
+    out.u8(if grown { GROWN_FORMAT } else { FORMAT })?;
     out.id(value.coordinator.as_bytes())?;
     out.id(value.group.as_bytes())?;
     out.text(value.name)?;
@@ -42,36 +46,47 @@ pub(super) fn encode(
         encode_optional_member(target.member, out)?;
         encode_optional_member(target.prior_member, out)?;
     }
-    out.id(value.operation_id.as_bytes())
+    out.id(value.operation_id.as_bytes())?;
+    if grown {
+        out.u32(value.original)?;
+    }
+    Ok(())
 }
 
 pub(super) fn decode<'a, const MATERIALIZE: bool>(
     input: &mut Reader<'a>,
     limits: OperationLimits,
 ) -> Result<GroupPlan<'a>, OperationCodecError> {
-    if input.u8()? != FORMAT {
-        return Err(OperationCodecError::InvalidGroupPlan);
-    }
+    let grown = match input.u8()? {
+        FORMAT => false,
+        GROWN_FORMAT => true,
+        _ => return Err(OperationCodecError::InvalidGroupPlan),
+    };
     let coordinator = PartitionIncarnation::from_bytes(input.id()?);
     let group = ConsumerGroupId::from_bytes(input.id()?);
     let name = input.text("consumer group", limits.max_name_bytes)?;
     let expected_revision = input.u64()?;
     let revision = input.u64()?;
     let initial = decode_start(input)?;
-    let members = decode_list::<_, MATERIALIZE>(
+    let (_, members) = decode_list::<_, MATERIALIZE>(
         input,
         "group members",
         member_limit(limits),
         MEMBER_BYTES,
         decode_member,
     )?;
-    let targets = decode_list::<_, MATERIALIZE>(
+    let (sources, targets) = decode_list::<_, MATERIALIZE>(
         input,
         "group source partitions",
         partition_limit(limits),
         MIN_TARGET_BYTES,
         decode_target,
     )?;
+    let operation_id = OperationId::from_bytes(input.id()?);
+    let original = if grown { input.u32()? } else { sources };
+    if grown && !(1..sources).contains(&original) {
+        return Err(OperationCodecError::InvalidGroupPlan);
+    }
     Ok(GroupPlan {
         coordinator,
         group,
@@ -81,7 +96,8 @@ pub(super) fn decode<'a, const MATERIALIZE: bool>(
         initial,
         members,
         targets,
-        operation_id: OperationId::from_bytes(input.id()?),
+        original,
+        operation_id,
     })
 }
 
@@ -97,15 +113,16 @@ fn partition_limit(limits: OperationLimits) -> usize {
         .min(crate::operation::GROUP_PLAN_MAX_PARTITIONS)
 }
 
-/// Decode a counted list after checking that the input holds `min_bytes`
-/// per entry, so an untrusted count reserves nothing for missing entries.
+/// Decode a counted list, with its count, after checking that the input holds
+/// `min_bytes` per entry, so an untrusted count reserves nothing for missing
+/// entries.
 fn decode_list<'a, T, const MATERIALIZE: bool>(
     input: &mut Reader<'a>,
     kind: &'static str,
     limit: usize,
     min_bytes: usize,
     mut decode: impl FnMut(&mut Reader<'a>) -> Result<T, OperationCodecError>,
-) -> Result<Vec<T>, OperationCodecError> {
+) -> Result<(u32, Vec<T>), OperationCodecError> {
     let count = input.count(kind, limit)?;
     let mut backing = *input;
     backing.take(
@@ -120,7 +137,8 @@ fn decode_list<'a, T, const MATERIALIZE: bool>(
             entries.push(entry);
         }
     }
-    Ok(entries)
+    let count = u32::try_from(count).map_err(|_| OperationCodecError::LengthOverflow)?;
+    Ok((count, entries))
 }
 
 fn decode_target(input: &mut Reader<'_>) -> Result<GroupTarget, OperationCodecError> {

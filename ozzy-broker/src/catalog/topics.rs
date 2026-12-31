@@ -2,7 +2,7 @@
 //! follows from the entries alone, never from what this broker holds, so
 //! every broker decides each entry alike.
 
-use crate::logs::{CreateError, DeleteError, HeldTopic, RetentionError};
+use crate::logs::{ChangeError, CreateError, DeleteError, HeldTopic};
 use ozzy_config::{RetentionChange, TopicRoom};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,7 +47,11 @@ impl Topics {
         valid: Result<(), CreateError>,
     ) -> Result<HeldTopic, CreateError> {
         let topic = &held.topic;
-        if topic.name.starts_with('_') || topic.number != 0 || topic.retention_revision.get() != 1 {
+        if topic.name.starts_with('_')
+            || topic.number != 0
+            || topic.first_partitions.is_some()
+            || topic.retention_revision.get() != 1
+        {
             return Err(CreateError::Invalid(
                 "not a topic a client may create".into(),
             ));
@@ -67,9 +71,8 @@ impl Topics {
         if live().any(|held| held.topic.name == topic.name) {
             return Err(CreateError::Exists);
         }
-        let partitions: u64 = live().map(|held| u64::from(held.topic.partitions)).sum();
         if self.live.len() >= room.max_topics
-            || partitions + u64::from(topic.partitions) > room.max_partitions as u64
+            || self.partitions() + u64::from(topic.partitions) > room.max_partitions as u64
         {
             return Err(CreateError::Full);
         }
@@ -85,11 +88,46 @@ impl Topics {
         id: Uuid,
         retention: RetentionChange,
         offset: u64,
-    ) -> Result<HeldTopic, RetentionError> {
-        let mut held = self.live.get(&id).cloned().ok_or(RetentionError::Unknown)?;
+    ) -> Result<HeldTopic, ChangeError> {
+        let mut held = self.live.get(&id).cloned().ok_or(ChangeError::Unknown)?;
         held.topic.retention = retention.of(held.topic.retention);
         held.topic.retention_revision = NonZeroU64::MIN.saturating_add(offset);
         Ok(held)
+    }
+
+    /// Topic `id` with `partitions` partitions, if the `room` the entry names
+    /// has those it lacks. The same topic for the count it has. Those that a
+    /// `single` broker added start there after an expansion, as the topic does.
+    pub(super) fn with_partitions(
+        &self,
+        id: Uuid,
+        partitions: u32,
+        single: bool,
+        room: TopicRoom,
+    ) -> Result<HeldTopic, ChangeError> {
+        let mut held = self.live.get(&id).cloned().ok_or(ChangeError::Unknown)?;
+        let now = held.topic.partitions;
+        if partitions < now {
+            let why = format!("the topic has {now} partitions, and no partition ever goes");
+            return Err(ChangeError::Invalid(why));
+        }
+        if partitions > now {
+            let added = u64::from(partitions - now);
+            if self.partitions() + added > room.max_partitions as u64 {
+                return Err(ChangeError::Full);
+            }
+            held.topic = held.topic.grown(partitions);
+            if single {
+                held.sourced = partitions;
+            }
+        }
+        Ok(held)
+    }
+
+    /// The partitions of every live topic.
+    fn partitions(&self) -> u64 {
+        let live = self.live.values();
+        live.map(|held| u64::from(held.topic.partitions)).sum()
     }
 
     /// Replace a live topic with `held`, the same topic changed.
@@ -131,6 +169,7 @@ mod tests {
             id: Uuid::from_bytes([id; 16]),
             name: name.to_owned(),
             partitions,
+            first_partitions: None,
             number: 0,
             partitioner_seed: 7,
             producer_idle_secs: 60,
@@ -143,7 +182,7 @@ mod tests {
             topic,
             segment_bytes: None,
             class: SIZES,
-            single: false,
+            sourced: 0,
         }
     }
 
@@ -152,7 +191,7 @@ mod tests {
     fn a_topic_stays_as_it_was_first_created() {
         let mut topics = Topics::new();
         let first = HeldTopic {
-            single: true,
+            sourced: 3,
             ..topic(1, "orders", 3)
         };
         assert_eq!(topics.create(&first, ROOM, Ok(())), Ok(first.clone()));
@@ -283,7 +322,61 @@ mod tests {
         assert_eq!(topics.delete(orders.topic.id), Ok(true));
         assert_eq!(
             topics.with_retention(orders.topic.id, day.into(), 9),
-            Err(RetentionError::Unknown)
+            Err(ChangeError::Unknown)
+        );
+    }
+
+    /// After an expansion the source holds what it added alone, and nothing
+    /// that came later.
+    #[test]
+    fn partitions_start_at_the_source_only_if_a_single_broker_added_them() {
+        let mut topics = Topics::new();
+        let first = HeldTopic {
+            sourced: 1,
+            ..topic(1, "orders", 1)
+        };
+        assert_eq!(topics.create(&first, ROOM, Ok(())), Ok(first.clone()));
+        let id = first.topic.id;
+        for (partitions, single) in [(2, true), (4, false)] {
+            let grown = topics.with_partitions(id, partitions, single, ROOM);
+            topics.change(grown.unwrap());
+        }
+        let grown = topics.live().next().unwrap();
+        let sourced = (0..4).map(|number| grown.creation(number, &[]).single);
+        assert_eq!(sourced.collect::<Vec<_>>(), [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_topic_only_gets_more_partitions_and_only_those_there_is_room_for() {
+        let mut topics = Topics::new();
+        let orders = topic(1, "orders", 2);
+        assert_eq!(topics.create(&orders, ROOM, Ok(())), Ok(orders.clone()));
+        let id = orders.topic.id;
+        let same = topics.with_partitions(id, 2, false, ROOM);
+        assert_eq!(same, Ok(orders.clone()));
+        assert!(matches!(
+            topics.with_partitions(id, 1, false, ROOM),
+            Err(ChangeError::Invalid(_))
+        ));
+        let most = ROOM.max_partitions as u32;
+        assert_eq!(
+            topics.with_partitions(id, most + 1, false, ROOM),
+            Err(ChangeError::Full)
+        );
+        let grown = topics.with_partitions(id, most, false, ROOM).unwrap();
+        assert_eq!(grown.topic.partitions, most);
+        assert_eq!(grown.topic.coordinators(), 2);
+        assert_eq!(grown.sourced, 0);
+        topics.change(grown);
+        // They take the room of other topics.
+        assert_eq!(
+            topics.create(&topic(2, "events", 1), ROOM, Ok(())),
+            Err(CreateError::Full)
+        );
+        let unknown = Uuid::from_bytes([9; 16]);
+        assert_eq!(
+            topics.with_partitions(unknown, 3, false, ROOM),
+            Err(ChangeError::Unknown)
         );
     }
 }

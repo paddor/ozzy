@@ -290,7 +290,8 @@ def settled(check, failure):
 
 
 def kafka_python_topics(admin):
-    """Create a topic, find it listed, change its retention, and delete it."""
+    """Create a topic, find it listed, change its retention, give it more
+    partitions, and delete it."""
     from kafka.admin import ConfigResource, ConfigResourceType
     from kafka.errors import TopicAlreadyExistsError
 
@@ -319,6 +320,11 @@ def kafka_python_topics(admin):
         if changed != {"topic": {name: "OK"}}:
             raise RuntimeError(f"retention not changed: {changed}")
         settled(lambda: retention() == age, f"{name} keeps its retention")  # noqa: B023
+    admin.create_partitions({name: 4}, timeout_ms=30000)
+    settled(
+        lambda: len(admin.describe_topics([name])[0]["partitions"]) == 4,
+        f"{name} not described with four partitions",
+    )
     admin.delete_topics([name], timeout_ms=30000)
     settled(lambda: name not in admin.list_topics(), f"{name} listed after its deletion")
 
@@ -398,12 +404,14 @@ def confluent_group(bootstrap, topic, want, deadline):
 
 
 def confluent_topics(admin):
-    """Create a topic, find it listed, change its retention, and delete it."""
+    """Create a topic, find it listed, change its retention, give it more
+    partitions, and delete it."""
     from confluent_kafka import KafkaError, KafkaException
     from confluent_kafka.admin import (
         AlterConfigOpType,
         ConfigEntry,
         ConfigResource,
+        NewPartitions,
         NewTopic,
     )
 
@@ -437,6 +445,12 @@ def confluent_topics(admin):
     change = ConfigResource("topic", name, incremental_configs=[entry])
     admin.incremental_alter_configs([change], request_timeout=30)[change].result()
     settled(lambda: retention() == ("120000", True), f"{name} keeps its retention")
+    more = NewPartitions(name, 4)
+    admin.create_partitions([more], request_timeout=30)[name].result()
+    settled(
+        lambda: len(listed()[name].partitions) == 4,
+        f"{name} not listed with four partitions",
+    )
     admin.delete_topics([name], request_timeout=30)[name].result()
     settled(lambda: name not in listed(), f"{name} listed after its deletion")
 

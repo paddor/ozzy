@@ -10,8 +10,8 @@ use ozzy::admin::{PartitionState, PartitionStatus, Reply, Request};
 use ozzy_broker::{Broker, CreateError, DeleteError, LogState, TopicSpec, TopicStatus};
 use ozzy_proto::{MessageId, TopicId};
 use ozzy_runtime::replicated::{
-    BrokerLinks, ReaderStart, RecordInput, RetryPolicy, SharedTopicWriter, SharedTopicWriterConfig,
-    TopicReader, TopicReaderConfig,
+    BrokerLinks, BrokerLinksConfig, ReaderStart, RecordInput, RetryPolicy, SharedTopicWriter,
+    SharedTopicWriterConfig, TopicReader, TopicReaderConfig,
 };
 
 pub(super) const PARTITIONS: u32 = 3;
@@ -34,8 +34,17 @@ pub(super) async fn cluster(mode: DeploymentMode) -> broker::Cluster {
 /// when given `clock`. Every broker has its copy of the catalog, so a test may
 /// limit the room on a device.
 pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) -> broker::Cluster {
+    cluster_with(mode, clock, class()).await
+}
+
+/// [`cluster_on`] with runtime topics of `class`.
+pub(super) async fn cluster_with(
+    mode: DeploymentMode,
+    clock: Option<SdkClock>,
+    class: ozzy_config::TopicClass,
+) -> broker::Cluster {
     let cluster = broker::Cluster::configured(mode, clock, |config| {
-        config.runtime_topics = Some(class());
+        config.runtime_topics = Some(class);
         for (name, broker) in &mut config.brokers {
             broker.endpoints.admin = Some(format!("inproc://admin-{name}"));
         }
@@ -55,15 +64,21 @@ pub(super) async fn cluster_on(mode: DeploymentMode, clock: Option<SdkClock>) ->
 
 /// Links with room for the routes of four created topics.
 pub(super) async fn links(cluster: &broker::Cluster) -> BrokerLinks {
-    let config = ozzy_sim::client::links_config(
-        &cluster.configs[0].0,
-        4 * PARTITIONS as usize,
-        SdkClock::default(),
-        ozzy_sim::client::DATA_LIMITS,
-    );
+    let config = links_config(cluster, 4 * PARTITIONS as usize);
     BrokerLinks::connect(&cluster.runtime, config)
         .await
         .unwrap()
+}
+
+/// The configuration of [`links`], with room for this many `partitions`.
+pub(super) fn links_config(cluster: &broker::Cluster, partitions: usize) -> BrokerLinksConfig {
+    let limits = ozzy_sim::client::DATA_LIMITS;
+    ozzy_sim::client::links_config(
+        &cluster.configs[0].0,
+        partitions,
+        SdkClock::default(),
+        limits,
+    )
 }
 
 pub(super) fn spec(id: u8, name: &str) -> TopicSpec {
