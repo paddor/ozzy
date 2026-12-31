@@ -38,7 +38,10 @@ fi
 # can stall past the test's progress limit.
 check_phase build cargo nextest run --workspace --no-run
 check_phase sync sync
-check_phase tests cargo nextest run --workspace --test-threads 8 \
+# No more tests at once than there are cores. More finish no sooner, and each
+# takes longer, some longer than they may.
+cores=$(nproc)
+check_phase tests cargo nextest run --workspace --test-threads $((cores < 8 ? cores : 8)) \
     --status-level fail --final-status-level "${NEXTEST_FINAL_STATUS_LEVEL:-fail}"
 check_phase doctests cargo test --workspace --doc
 RUSTDOCFLAGS='-D warnings' check_phase docs cargo doc \
