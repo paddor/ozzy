@@ -310,13 +310,13 @@ async fn a_broker_that_was_down_follows_a_topic_that_grew() {
         let mut written = write(&links, "created", 0, 12).await;
         let own = member_links(&cluster).await;
         let mut worker = member(&own, GroupStart::Earliest).await;
-        let mut worked = work(&mut [&mut worker], 12).await;
+        let mut received = work(&mut [&mut worker], 12).await;
 
         let image = cluster.stop(2).await;
         grow(&cluster.brokers[1], &created).await;
         settled(&cluster.brokers[..2], &[ready(&created, GROWN)]).await;
         written.extend(write(&links, "created", 1, 24).await);
-        worked.extend(work(&mut [&mut worker], 24).await);
+        received.extend(work(&mut [&mut worker], 24).await);
 
         cluster.restore_clean(2, image).await;
         cluster.brokers[2].ready().await.unwrap();
@@ -330,9 +330,9 @@ async fn a_broker_that_was_down_follows_a_topic_that_grew() {
             move_leader(&cluster, &consoles, partition.group(number), 2).await;
         }
         written.extend(write(&links, "created", 2, 24).await);
-        worked.extend(work(&mut [&mut worker], 24).await);
+        received.extend(work(&mut [&mut worker], 24).await);
         assert_eq!(read(&links, "created", 60).await, sorted(written.clone()));
-        assert_eq!(sorted(worked), sorted(written));
+        assert_eq!(sorted(received), sorted(written));
         worker.close().await.unwrap();
         for admin in consoles {
             admin.close().await;

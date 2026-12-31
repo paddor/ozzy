@@ -11,16 +11,17 @@ use super::{
     intake::Intake,
     links::{self, LIMITS},
     principals::Principals,
+    rules::Rules,
     topics::Topics,
 };
-use crate::logs::{ChangeError, CreateError, HeldTopic, TopicSpec};
+use crate::logs::{ChangeError, HeldTopic};
 use crate::serving::{Clients, LogHandles};
 use crate::{CheckedConfig, StartupError, checked::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::Context;
-use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange, TopicClass, TopicRoom};
-use ozzy_proto::{MessageId, Offset, access::internal_topic};
+use ozzy_config::{CATALOG_TOPIC, CatalogEntry, RetentionChange, TopicRoom};
+use ozzy_proto::{MessageId, Offset};
 use ozzy_runtime::{
     profiling,
     replicated::{
@@ -53,13 +54,12 @@ pub(crate) struct Owner {
     ids: ClientIds,
     /// The catalog topic of this deployment.
     catalog: HeldTopic,
-    handles: Arc<LogHandles>,
+    /// Which topics the entries may make.
+    rules: Rules,
     copies: Copies,
     /// Taken by the thread that serves.
     keeper: Option<Keeper>,
     topics: Topics,
-    /// This broker's class, for the entries it makes.
-    class: TopicClass,
     principals: Principals,
     /// Whether every entry found at the start is decided.
     decided: bool,
@@ -96,11 +96,10 @@ impl Owner {
             links: links::config(checked, clock, clients.key())?,
             ids: checked.client_ids()?,
             catalog,
-            handles,
+            rules: Rules::new(handles, class),
             copies,
             keeper: Some(keeper),
             topics: Topics::new(),
-            class,
             principals: Principals::new(clients.policy.clone()),
             decided: false,
             next: 0,
@@ -155,7 +154,7 @@ impl Owner {
     async fn run(&mut self, runtime: &WriterRuntime) {
         let catalog = self.catalog.clone();
         loop {
-            let holding = copies::hold(&self.handles, &catalog);
+            let holding = copies::hold(self.rules.handles(), &catalog);
             let held = self.intake.during(holding).await;
             let Err(error) = held else { break };
             let message = format!("catalog: this broker cannot hold the topic: {error}");
@@ -251,7 +250,7 @@ impl Owner {
     fn entry(&self, ask: Ask, reply: Reply) -> Option<(CatalogEntry, Reply)> {
         match (ask, reply) {
             (Ask::Create(spec), Reply::Create(reply)) => {
-                accepted(self.creation(&spec), reply, Reply::Create)
+                accepted(self.rules.creation(&spec), reply, Reply::Create)
             }
             (Ask::SetRetention(id, retention), Reply::Change(reply)) => {
                 let topic = Uuid::from_bytes(*id.as_bytes());
@@ -261,7 +260,7 @@ impl Owner {
             }
             (Ask::AddPartitions(id, partitions), Reply::Change(reply)) => {
                 let topic = Uuid::from_bytes(*id.as_bytes());
-                let room = self.room();
+                let room = self.rules.room();
                 let changed = self.with_partitions(topic, partitions, room);
                 let entry = changed.map(|_| CatalogEntry::AddPartitions {
                     topic,
@@ -300,36 +299,6 @@ impl Owner {
                 reply.fail("the reply is another request's");
                 None
             }
-        }
-    }
-
-    /// The entry that creates the topic `spec` asks for.
-    fn creation(&self, spec: &TopicSpec) -> Result<CatalogEntry, CreateError> {
-        if internal_topic(&spec.name) {
-            return Err(CreateError::Invalid("the brokers keep such names".into()));
-        }
-        let held = HeldTopic::new(spec, self.class.sizes());
-        self.handles.check_topic(&held)?;
-        let HeldTopic {
-            topic,
-            segment_bytes,
-            class,
-            ..
-        } = held;
-        Ok(CatalogEntry::Create {
-            segment_bytes,
-            class,
-            single: self.handles.single(),
-            room: self.room(),
-            topic,
-        })
-    }
-
-    /// The room this broker's class has for topics, for the entries it makes.
-    const fn room(&self) -> TopicRoom {
-        TopicRoom {
-            max_topics: self.class.max_topics,
-            max_partitions: self.class.max_partitions,
         }
     }
 
@@ -452,7 +421,7 @@ impl Owner {
 
     /// Create the topic `held` as entry `id` says, or refuse it.
     async fn create(&mut self, id: MessageId, held: &HeldTopic, room: TopicRoom) {
-        match self.topics.create(held, room, self.valid(held)) {
+        match self.topics.create(held, room, self.rules.valid(held)) {
             Ok(held) => self.carry_out(Work::Hold(id, held)).await,
             Err(refused) => self.answer(Done::Held(id, Err(refused))),
         }
@@ -474,21 +443,6 @@ impl Owner {
         }
     }
 
-    /// Whether every broker takes `held`, new or changed.
-    fn valid(&self, held: &HeldTopic) -> Result<(), CreateError> {
-        // Trouble of this broker alone is no verdict on the entry, and the
-        // entry itself names the room there was.
-        match self.handles.check_topic(held) {
-            Err(
-                CreateError::Failed(_)
-                | CreateError::Full
-                | CreateError::Busy
-                | CreateError::Stopped,
-            ) => Ok(()),
-            valid => valid,
-        }
-    }
-
     /// Topic `id` with the retention targets the entry at `offset` gives it,
     /// if every broker takes them.
     fn with_retention(
@@ -498,7 +452,7 @@ impl Owner {
         offset: u64,
     ) -> Result<HeldTopic, ChangeError> {
         let held = self.topics.with_retention(id, retention, offset)?;
-        self.valid(&held)?;
+        self.rules.valid(&held)?;
         Ok(held)
     }
 
@@ -511,7 +465,7 @@ impl Owner {
         room: TopicRoom,
     ) -> Result<HeldTopic, ChangeError> {
         let held = self.topics.with_partitions(id, partitions, room)?;
-        self.valid(&held)?;
+        self.rules.valid(&held)?;
         Ok(held)
     }
 

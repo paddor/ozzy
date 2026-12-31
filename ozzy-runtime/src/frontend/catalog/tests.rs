@@ -146,7 +146,7 @@ fn partitions_join_and_leave_within_fixed_bounds() {
     let mut other = page(0, 1);
     other.name = "payments".to_owned();
     other.id = TopicId::from_bytes([9; 16]);
-    other.total = 1;
+    (other.total, other.coordinators) = (1, 1);
     other.partitions[0].group = GroupId::from_bytes([90; 16]);
     other.partitions[0].incarnation = PartitionIncarnation::from_bytes([91; 16]);
     assert_eq!(catalog.insert(&other), Err(CatalogError::Full));

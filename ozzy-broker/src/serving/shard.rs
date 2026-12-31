@@ -322,15 +322,14 @@ impl State {
     fn partition_statuses(&self) -> admin::Partitions {
         let rows = self.partitions.reached_by_clients();
         let rows = rows.filter_map(|(group, partition)| {
-            let status = self.actors.status(group)?;
-            let route = self.actors.route_state(group, partition)?;
-            let facts = self.actors.facts(group, partition);
+            let actor = self.actors.actor(group)?;
+            let facts = actor.facts(partition);
             Some(crate::admin::status::partition_status(
                 group,
-                &status,
-                &route,
+                &actor.status(),
+                &actor.route_state(partition),
                 facts.as_ref(),
-                self.actors.reclaimed_bytes(group),
+                actor.reclaimed_bytes(),
             ))
         });
         admin::Partitions {

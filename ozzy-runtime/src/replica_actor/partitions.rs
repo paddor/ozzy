@@ -168,24 +168,12 @@ impl PartitionActors {
 
     /// Inspect one known partition's current state.
     pub fn status(&self, group: GroupId) -> Option<PartitionStatus> {
-        self.index
-            .get(&group)
-            .map(|&slot| self.slots[slot].actor.status())
+        self.actor(group).map(PartitionActor::status)
     }
 
-    /// Whether a known replicated partition's role suspects stalled storage.
-    #[cfg(test)]
-    pub(crate) fn storage_stalled(&self, group: GroupId) -> Option<bool> {
-        let slot = *self.index.get(&group)?;
-        Some(self.slots[slot].actor.storage_moved().is_some())
-    }
-
-    /// Whether a known local partition has no write or durable evidence outstanding.
-    #[cfg(test)]
-    pub(crate) fn storage_idle(&self, group: GroupId) -> Option<bool> {
-        self.index
-            .get(&group)
-            .and_then(|&slot| self.slots[slot].actor.storage_idle())
+    /// The actor of a known partition, to inspect.
+    pub fn actor(&self, group: GroupId) -> Option<&PartitionActor> {
+        self.index.get(&group).map(|&slot| &self.slots[slot].actor)
     }
 
     /// Committed facts of one known partition, for diagnostics.
@@ -194,16 +182,7 @@ impl PartitionActors {
         group: GroupId,
         partition: PartitionIncarnation,
     ) -> Option<crate::replica_journal::PartitionFacts> {
-        self.index
-            .get(&group)
-            .and_then(|&slot| self.slots[slot].actor.facts(partition))
-    }
-
-    /// File bytes that cleanup removed since the partition opened.
-    pub fn reclaimed_bytes(&self, group: GroupId) -> u64 {
-        self.index
-            .get(&group)
-            .map_or(0, |&slot| self.slots[slot].actor.reclaimed_bytes())
+        self.actor(group)?.facts(partition)
     }
 
     /// Initial watch identity. This observation cannot activate write authority.
@@ -212,9 +191,7 @@ impl PartitionActors {
         group: GroupId,
         partition: PartitionIncarnation,
     ) -> Option<RouteState> {
-        self.index
-            .get(&group)
-            .map(|&slot| self.slots[slot].actor.route_state(partition))
+        self.actor(group).map(|actor| actor.route_state(partition))
     }
 
     /// Start handing `group`, which this broker leads, to `target`. The
@@ -231,9 +208,8 @@ impl PartitionActors {
     pub(super) fn observe_route(&self, route: &mut RouteState) -> bool {
         !self.stopped
             && self
-                .index
-                .get(&route.group)
-                .is_some_and(|&slot| self.slots[slot].actor.observe_route(route))
+                .actor(route.group)
+                .is_some_and(|actor| actor.observe_route(route))
     }
 
     /// Visit partitions with input, a wakeup, or a due timer, at most

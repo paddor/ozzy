@@ -10,6 +10,7 @@ mod intake;
 mod links;
 mod owner;
 mod principals;
+mod rules;
 mod topics;
 
 pub(crate) use owner::Owner;
