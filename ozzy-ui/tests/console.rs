@@ -307,15 +307,17 @@ async fn one_console_shows_every_broker() {
 
         brokers.remove(2).shutdown().await.unwrap();
         console.show("Overview");
-        while !screen(&mut console.app).contains("2 of 3 brokers") {
+        // Partitions that it led have no leader at first, a worse problem,
+        // which then shows its hint instead.
+        let expected = ["2 of 3 brokers", "broker-2", "gone", "one copy less"];
+        let shown = |text: String| expected.iter().all(|expected| text.contains(expected));
+        while !shown(screen(&mut console.app)) {
             console.clients.look(&mut console.app).await;
             console.clients.refresh(&mut console.app).await;
             while console.clients.refreshing() {
                 console.clients.update(&mut console.app).await;
             }
         }
-        let expected = ["broker-2", "gone", "one copy less"];
-        assert_shows(&mut console.app, &expected);
         console.clients.close().await;
         for broker in brokers {
             broker.shutdown().await.unwrap();
