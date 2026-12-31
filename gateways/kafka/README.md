@@ -248,6 +248,7 @@ owns how it is stored.
 | --- | --- |
 | Wrong checksum or length | 2 |
 | Unknown topic or partition | 3 |
+| Batch of an idempotent producer behind one that was refused | 5 |
 | A record larger than the gateway's writer takes (1 MiB) | 10 |
 | A batch over 8 MiB decoded, or over 32,768 records | 10 |
 | `acks` other than -1, 0, 1 | 21 |
@@ -266,8 +267,10 @@ owns how it is stored.
   ID, epoch, and sequence. On a topic with deduplication a retried batch
   is stored once, through any gateway. On any other topic a retry can
   store it twice.
-- The gateway does not check sequence numbers. A producer without an ID
-  gets a fresh message ID per record.
+- Behind a refused batch of an idempotent producer the gateway stores no later
+  one of that partition until the refused one comes again. The producer retries
+  on error 5. The gateway does not check sequence numbers beyond that.
+- A producer without an ID gets a fresh message ID per record.
 - The records of one batch get adjacent offsets unless a native producer
   or a scheduled release appends to the partition in between.
 - The gateway holds one Ozzy writer per topic. When that writer holds
@@ -515,6 +518,8 @@ max_bytes = 536_870_912          # 512 MiB: 8 segments
 - Each transactional record is written twice. It becomes visible at the commit,
   not when it was sent, so its offset is not known before: Produce answers with
   offset -1.
+- A transaction that lacks a record its producer numbered can only be aborted:
+  `EndTxn` with a commit answers error 48 then.
 - A commit takes longer the more the transaction sent. Kafka clients wait
   `max.block.ms` (60 s) for it and then ask again.
 - `max_bytes` holds what is sent within transactions, committed or not. One whose
@@ -531,7 +536,8 @@ max_bytes = 536_870_912          # 512 MiB: 8 segments
 - On topics with deduplication each record of a transaction is stored once, also
   when the coordinator moves during the commit. On others some can be stored
   twice then.
-- Topics that were deleted before the commit are left out of it.
+- Topics that were deleted before the commit are left out of it. A topic made
+  again under the same name gets the records.
 - Transactions of KIP-890, where a client leaves out `AddPartitionsToTxn`, are not
   offered. Kafka 4 clients use the older ones then.
 - [doc/KAFKA.md](../../doc/KAFKA.md#transactions-topic) owns the records.

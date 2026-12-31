@@ -38,6 +38,7 @@ pub mod rights;
 pub mod routes;
 pub mod sasl;
 pub mod scram;
+pub mod sequences;
 pub mod server;
 pub mod tls;
 pub mod topics;

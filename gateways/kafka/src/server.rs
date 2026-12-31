@@ -21,7 +21,7 @@ use leaving::Connection;
 use requests::Requests;
 use serving::{Admission, Client, Serving, Shared, respond};
 use signin::{Door, Places, Signing};
-use std::{cell::Cell, convert::Infallible, io, pin::pin, task::Poll, time::Duration};
+use std::{cell::Cell, convert::Infallible, io, pin::pin, rc::Rc, task::Poll, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, SemaphorePermit, mpsc},
@@ -321,11 +321,12 @@ async fn served(
     shared: Shared<'_>,
 ) {
     let (limits, turn) = (shared.limits, shared.turn);
-    let cursors = Cell::new(None);
+    let (cursors, sequences) = (Cell::new(None), Rc::default());
     let serving = Serving {
         shared,
         client,
         cursors: &cursors,
+        sequences: &sequences,
     };
     // Until the last request's records are admitted, or the last Fetch is
     // answered, none is read.

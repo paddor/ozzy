@@ -8,10 +8,11 @@ use crate::cluster::Cluster;
 use crate::cursors::Cursors;
 use crate::groups::asking::Asking;
 use crate::rights::Rights;
+use crate::sequences::Sequences;
 use crate::transactions::{self, producer::By, request, request::InitRequest};
 use crate::wire::Reader;
 use crate::{altering, configs, fetch, metadata, produce, topics};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// Holds back a connection's next request until it is dropped.
@@ -71,6 +72,8 @@ pub(super) struct Serving<'c, 'k> {
     pub(super) client: &'k Client,
     /// The connection's partition readers, taken by the Fetch that runs.
     pub(super) cursors: &'k Cell<Option<Cursors<'c>>>,
+    /// What came of the connection's Produce requests.
+    pub(super) sequences: &'k Rc<Sequences>,
 }
 
 /// The framed answer to `request`, empty if the client wants none, with
@@ -150,7 +153,7 @@ impl<'c> Serving<'c, '_> {
         admitted: &mut Option<Admission<'_>>,
     ) -> Result<Option<Vec<(&'a str, Vec<produce::Appended>)>>, Refused> {
         let produced = (self.shared.cluster)
-            .produce(asked, &self.client.rights)
+            .produce(asked, &self.client.rights, self.sequences)
             .await;
         drop(admitted.take());
         if produced.refused_unanswered() {

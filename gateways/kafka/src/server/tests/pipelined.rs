@@ -2,6 +2,7 @@
 
 use super::produce::{sample, stored};
 use super::*;
+use crate::batch::Producer;
 use crate::batch::tests::{Sent, encode, int, long};
 use crate::produce::tests::{answer as produced, body as produce_body};
 
@@ -167,6 +168,47 @@ async fn a_request_cut_around_an_answer_is_read_whole() {
         let read = fixture.read(expected.len()).await;
         let found: Vec<Sent> = read.into_iter().map(|read| read.record).collect();
         assert_eq!(found, expected);
+    })
+    .await;
+}
+
+/// A producer may take a batch that was stored as proof that those before it
+/// were.
+#[tokio::test(flavor = "current_thread")]
+async fn nothing_is_stored_behind_a_refused_batch_until_that_comes_again() {
+    serving(DeploymentMode::Single, Limits::default(), async |fixture| {
+        let batch = |sequence, records: &[Sent]| {
+            let producer = Producer {
+                id: 7,
+                epoch: 0,
+                sequence,
+            };
+            encode(Some(producer), 0, 1, records)
+        };
+        let large = [Sent::value(&"v".repeat(2000))];
+        let first = [Sent::value("first")];
+        let (second, third) = (batch(1, &sample("second")), batch(4, &sample("third")));
+        let mut client = Client::connect(fixture.address).await;
+        let later = [error::LEADER_NOT_AVAILABLE, error::LEADER_NOT_AVAILABLE];
+        for (first, codes) in [
+            (
+                batch(0, &large),
+                [[error::MESSAGE_TOO_LARGE].as_slice(), &later].concat(),
+            ),
+            (batch(0, &first), vec![error::NONE; 3]),
+        ] {
+            let batches = [&first, &second, &third];
+            let requests = batches.map(|batch| produce(1, sentinel::ACKS_ALL, 0, batch));
+            client.send(&requests.concat()).await;
+            for code in codes {
+                let (_, bytes) = client.answer().await;
+                assert_eq!(appended(&bytes)[0].0, code);
+            }
+        }
+        let expected = [&first[..], &sample("second"), &sample("third")].concat();
+        let read = fixture.read(expected.len()).await;
+        let found: Vec<Sent> = read.into_iter().map(|read| read.record).collect();
+        assert_eq!(found, stored(1, &expected));
     })
     .await;
 }

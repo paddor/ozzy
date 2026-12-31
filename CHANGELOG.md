@@ -30,6 +30,12 @@
 
 ### Fixed
 
+- A Kafka gateway no longer stores a batch of an idempotent producer behind one
+  that it refused, until the refused one comes again. librdkafka takes a later
+  batch that was stored as proof that those before it were, and reported records
+  as delivered that were lost.
+- A Kafka client that asks for a partition that its topic just got, or that a new
+  topic of the same name has, no longer gets `UNKNOWN_TOPIC_OR_PARTITION` once.
 - A Kafka gateway with several threads frees the room of every deleted topic for
   new ones. A thread only freed that of topics it had looked up itself, and
   otherwise answered `INVALID_TOPIC_EXCEPTION` for a new topic.

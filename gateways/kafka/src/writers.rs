@@ -9,6 +9,7 @@
 
 use crate::api::{error, sentinel};
 use crate::batch::{Batch, Codec, Invalid, Producer, Record};
+use crate::sequences::Numbered;
 use crate::transactions::{self, order::after, record::Staged};
 use crate::{record, routes};
 use bytes::Bytes;
@@ -70,8 +71,14 @@ impl Producing {
     }
 }
 
-/// One topic's writer, and the turn to admit to it.
-type Shared = Rc<Mutex<SharedTopicWriter>>;
+/// One topic's writer.
+#[derive(Debug)]
+struct Shared {
+    /// The writer, and the turn to admit to it.
+    turn: Mutex<SharedTopicWriter>,
+    /// No other one of the gateway's thread has it.
+    number: u64,
+}
 
 /// How long a writer that no request uses may take to close.
 const CLOSING: Duration = Duration::from_secs(1);
@@ -130,7 +137,7 @@ impl Staging<'_> {
 /// The writer of one topic.
 #[derive(Debug)]
 struct Open {
-    writer: Shared,
+    writer: Rc<Shared>,
     /// The topic that had the name when it was opened.
     topic: TopicId,
     /// How many partitions the topic had when a batch last asked for it.
@@ -145,8 +152,8 @@ pub struct Writers {
     links: BrokerLinks,
     producing: Producing,
     open: RefCell<BTreeMap<String, Open>>,
-    /// The turn to open a writer, so a topic gets one.
-    opening: Mutex<()>,
+    /// The turn to open a writer, so a topic gets one, and how many were.
+    opening: Mutex<u64>,
     decoded: Arc<Semaphore>,
 }
 
@@ -155,11 +162,13 @@ pub struct Writers {
 #[derive(Debug)]
 pub struct Admitted {
     /// Keeps the writer open while its confirmations are awaited.
-    writer: Shared,
+    writer: Rc<Shared>,
     /// Whether the records wait in the transactions topic. What offsets they
     /// have there is nobody's business.
     staged: bool,
     records: Vec<SharedTopicPendingRecord>,
+    /// The batch, if its producer is idempotent.
+    numbered: Option<Numbered>,
     _charged: Option<OwnedSemaphorePermit>,
 }
 
@@ -169,13 +178,34 @@ impl Admitted {
     pub async fn confirmed(&self) -> Result<i64, WriterError> {
         let mut base = None;
         for record in &self.records {
-            let receipt = record.confirmed().await?;
+            let receipt = record.confirmed().await;
+            let receipt = receipt.inspect_err(|_| self.each_numbered(Numbered::refused))?;
             base.get_or_insert(receipt.record.offset);
         }
+        self.each_numbered(Numbered::confirmed);
         let base = base.filter(|_| !self.staged);
         Ok(base.map_or(sentinel::NO_OFFSET, |offset| {
             i64::try_from(offset).unwrap_or(i64::MAX)
         }))
+    }
+
+    /// This is the batch `numbered`, if its producer is idempotent.
+    #[must_use]
+    pub fn of(self, numbered: Option<Numbered>) -> Self {
+        if let Some(numbered) = &numbered {
+            numbered.taken(self.writer.number);
+        }
+        Self { numbered, ..self }
+    }
+
+    /// Stop waiting for it. The records stay with the writer, and their outcome
+    /// is unknown.
+    pub fn leave(&self) {
+        self.each_numbered(Numbered::unheard);
+    }
+
+    fn each_numbered(&self, tell: impl Fn(&Numbered)) {
+        self.numbered.iter().for_each(tell);
     }
 }
 
@@ -187,7 +217,7 @@ impl Writers {
             decoded: Arc::new(Semaphore::new(producing.decoded_budget())),
             producing,
             open: RefCell::new(BTreeMap::new()),
-            opening: Mutex::new(()),
+            opening: Mutex::new(0),
         }
     }
 
@@ -197,13 +227,15 @@ impl Writers {
         Instant::now() + asked.min(self.producing.wait)
     }
 
-    /// Admit `batch` where `to` says, in order. A batch with a record the
-    /// topic's writer cannot take admits nothing. The error is the partition's
-    /// Kafka code.
+    /// Admit `batch` where `to` says, in order. One of an idempotent producer,
+    /// `numbered`, is refused unless it follows those before it. A batch with a
+    /// record the topic's writer cannot take admits nothing. The error is the
+    /// partition's Kafka code.
     pub async fn admit(
         &self,
         to: Target<'_>,
         batch: &Batch<'_>,
+        numbered: Option<&Numbered>,
         deadline: Instant,
     ) -> Result<Admitted, i16> {
         let (limit, producing) = (self.producing.batch_bytes, &self.producing);
@@ -229,7 +261,13 @@ impl Writers {
             Target::Topic(name, led) => (*name, *led),
             Target::Staged(staging) => (transactions::NAME, staging.led),
         };
-        let admitted = self.append(name, led, inputs, deadline).await?;
+        let writer = self.writer(name, led, deadline).await?;
+        if numbered.is_some_and(|numbered| !numbered.follows(writer.number)) {
+            // Its producer sends it again, behind the others.
+            return Err(error::LEADER_NOT_AVAILABLE);
+        }
+        let admitted = self.send((name, led.number), writer, inputs, deadline);
+        let admitted = admitted.await?;
         Ok(Admitted {
             _charged: Some(charged),
             ..admitted
@@ -246,14 +284,26 @@ impl Writers {
         deadline: Instant,
     ) -> Result<Admitted, i16> {
         let writer = self.writer(name, led, deadline).await?;
+        self.send((name, led.number), writer, inputs, deadline)
+            .await
+    }
+
+    /// Admit `inputs` to partition `number` of topic `name` through its `writer`.
+    async fn send(
+        &self,
+        (name, number): (&str, u32),
+        writer: Rc<Shared>,
+        inputs: Vec<RecordInput>,
+        deadline: Instant,
+    ) -> Result<Admitted, i16> {
         let mut records = Vec::with_capacity(inputs.len());
         {
-            let turn = tokio::time::timeout_at(deadline, writer.lock());
+            let turn = tokio::time::timeout_at(deadline, writer.turn.lock());
             let mut turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
             for input in inputs {
                 // A full writer holds the turn: its topic takes no more
                 // until brokers confirm.
-                let sent = turn.send_to_partition(input, led.number);
+                let sent = turn.send_to_partition(input, number);
                 match tokio::time::timeout_at(deadline, sent).await {
                     Ok(Ok(record)) => records.push(record),
                     Ok(Err(failure)) => {
@@ -268,6 +318,7 @@ impl Writers {
             writer,
             staged: name == transactions::NAME,
             records,
+            numbered: None,
             _charged: None,
         })
     }
@@ -327,7 +378,7 @@ impl Writers {
         self.open.borrow_mut().remove(name);
     }
 
-    fn forget(&self, name: &str, writer: &Shared) {
+    fn forget(&self, name: &str, writer: &Rc<Shared>) {
         let mut open = self.open.borrow_mut();
         if open
             .get(name)
@@ -339,7 +390,7 @@ impl Writers {
 
     /// The Kafka code of a failed send, after closing a writer that
     /// cannot go on.
-    fn failed(&self, name: &str, writer: &Shared, failure: &TopicWriterError) -> i16 {
+    fn failed(&self, name: &str, writer: &Rc<Shared>, failure: &TopicWriterError) -> i16 {
         match failure {
             // The topic just got it, and the writer is not through with
             // opening it.
@@ -360,7 +411,7 @@ impl Writers {
     /// The writer of the topic of partition `led`, which has this `name`, if
     /// it is open. One of a topic that had the name before is closed: another
     /// gateway deleted that.
-    fn opened(&self, name: &str, led: Led) -> Option<Shared> {
+    fn opened(&self, name: &str, led: Led) -> Option<Rc<Shared>> {
         let mut open = self.open.borrow_mut();
         let kept = open.get(name)?;
         if kept.topic != led.topic {
@@ -374,12 +425,12 @@ impl Writers {
 
     /// The writer of the topic of partition `led`, which has this `name`,
     /// opened on first use.
-    async fn writer(&self, name: &str, led: Led, deadline: Instant) -> Result<Shared, i16> {
+    async fn writer(&self, name: &str, led: Led, deadline: Instant) -> Result<Rc<Shared>, i16> {
         if let Some(writer) = self.opened(name, led) {
             return Ok(writer);
         }
         let turn = tokio::time::timeout_at(deadline, self.opening.lock());
-        let _turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
+        let mut count = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
         if let Some(writer) = self.opened(name, led) {
             return Ok(writer);
         }
@@ -392,7 +443,13 @@ impl Writers {
             Ok(writer) if writer.metadata().id() != led.topic => {
                 return Err(error::LEADER_NOT_AVAILABLE);
             }
-            Ok(writer) => Rc::new(Mutex::new(writer)),
+            Ok(writer) => {
+                *count += 1;
+                Rc::new(Shared {
+                    turn: Mutex::new(writer),
+                    number: *count,
+                })
+            }
             Err(failure) => {
                 // Nothing was admitted, so the producer may send again.
                 let code = match &failure {
@@ -423,7 +480,7 @@ impl Writers {
             // Its room is back once it closed. It has nothing to confirm to
             // anyone, so how that ends does not matter.
             if let Some(writer) = Rc::into_inner(idle.writer) {
-                let closed = writer.into_inner().close();
+                let closed = writer.turn.into_inner().close();
                 let _ = tokio::time::timeout(CLOSING, closed).await;
             }
         }
