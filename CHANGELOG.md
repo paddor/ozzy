@@ -26,6 +26,13 @@
   `kafka-transactions` in the deployment, which `ozzy quickstart` declares. Records
   reach their topics when the transaction is committed, so every reader sees only
   committed ones. A `*` pattern in a principal's rights does not cover that topic.
+- `BrokerLinks::routed_topics` names the topics whose routes take room.
+
+### Fixed
+
+- A Kafka gateway with several threads frees the room of every deleted topic for
+  new ones. A thread only freed that of topics it had looked up itself, and
+  otherwise answered `INVALID_TOPIC_EXCEPTION` for a new topic.
 
 ## [0.17.0] - 2026-12-31
 

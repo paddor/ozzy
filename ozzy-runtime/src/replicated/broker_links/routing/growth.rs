@@ -13,7 +13,8 @@ use tokio::sync::mpsc;
 pub(super) struct Grown {
     /// The state with more partitions.
     next: OnceLock<Arc<State>>,
-    /// Why this client could not have one at first. There may be room since.
+    /// Why this client could not have one at first: there may be room since. Or
+    /// that the topic is gone.
     refused: OnceLock<BrokerLinkError>,
     /// The most partitions a broker told of, which are being looked up.
     told: AtomicUsize,
@@ -25,7 +26,7 @@ pub(in crate::replicated::broker_links) type Behind = (Arc<State>, usize);
 
 impl State {
     /// The topic has more partitions, with which `next` knows it, or which this
-    /// client cannot have.
+    /// client cannot have, or it is gone.
     pub(super) fn outgrown_by(&self, next: Result<Arc<Self>, BrokerLinkError>) {
         let told = match next {
             Ok(next) => self.grown.next.set(next).is_ok(),
@@ -46,7 +47,8 @@ impl State {
     }
 
     /// The newest state of the topic, if this is not it. If it is, but the topic
-    /// has more partitions, why this client cannot have those.
+    /// has more partitions, why this client cannot have those. An error if it is
+    /// gone, too.
     pub(super) fn grown(&self) -> Result<Option<Arc<Self>>, BrokerLinkError> {
         match (self.newest(), self.grown.refused.get()) {
             (None, Some(refused)) => Err(refused.duplicate()),
