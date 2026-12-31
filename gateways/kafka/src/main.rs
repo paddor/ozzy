@@ -128,7 +128,13 @@ async fn serve(
     if !gateway.grouped() {
         eprintln!(
             "ozzy-kafka: the deployment has no topic {}: consumer groups are off",
-            ozzy_kafka::groups::topic::NAME
+            ozzy_kafka::groups::NAME
+        );
+    }
+    if settings.transactions.is_none() {
+        eprintln!(
+            "ozzy-kafka: the deployment has no topic {}: transactions are off",
+            ozzy_kafka::transactions::NAME
         );
     }
     let class = settings.class;

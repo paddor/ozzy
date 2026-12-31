@@ -142,8 +142,9 @@ struct Held {
 struct Connection {
     /// Its routing identity's node. Without one, any held topic is revoked.
     node: Option<NodeId>,
-    /// Admitted SUBSCRIBEs not yet cancelled. PUB counts repeats.
-    topics: BTreeMap<Bytes, u32>,
+    /// Admitted SUBSCRIBEs not yet cancelled. A client repeats one to renew
+    /// it, and one CANCEL ends them all.
+    topics: BTreeSet<Bytes>,
     /// Those of `topics` that were revoked at the last check. When many
     /// partitions change their leader one after another, each check may find
     /// some, but not the same ones.
@@ -161,20 +162,15 @@ impl Held {
                 prefix,
             } => {
                 let connection = self.connections.entry(*connection_id).or_default();
-                *connection.topics.entry(prefix.clone()).or_default() += 1;
+                connection.topics.insert(prefix.clone());
             }
             MonitorEvent::UnsubscribeReceived {
                 connection_id,
                 prefix,
             } => {
-                if let Some(connection) = self.connections.get_mut(connection_id)
-                    && let Some(count) = connection.topics.get_mut(prefix)
-                {
-                    *count -= 1;
-                    if *count == 0 {
-                        connection.topics.remove(prefix);
-                        connection.revoked.remove(prefix);
-                    }
+                if let Some(connection) = self.connections.get_mut(connection_id) {
+                    connection.topics.remove(prefix);
+                    connection.revoked.remove(prefix);
                 }
             }
             MonitorEvent::Disconnected { peer, .. } => {
@@ -192,14 +188,11 @@ impl Held {
         let mut connections = BTreeMap::new();
         for (id, node, prefixes) in peers {
             let known = self.connections.remove(&id);
-            let mut connection = Connection {
+            let connection = Connection {
                 node,
+                topics: prefixes.into_iter().collect(),
                 revoked: known.map(|known| known.revoked).unwrap_or_default(),
-                ..Connection::default()
             };
-            for prefix in prefixes {
-                *connection.topics.entry(prefix).or_default() += 1;
-            }
             connections.insert(id, connection);
         }
         self.connections = connections;
@@ -223,7 +216,7 @@ impl Held {
         let mut close = Vec::new();
         for (&id, connection) in &mut self.connections {
             let node = connection.node;
-            let revoked: BTreeSet<_> = (connection.topics.keys())
+            let revoked: BTreeSet<_> = (connection.topics.iter())
                 .filter(|topic| node.is_none_or(|node| grants.revokes(topic, node)))
                 .cloned()
                 .collect();

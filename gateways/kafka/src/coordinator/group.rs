@@ -7,6 +7,7 @@ use super::{Client, Image, Joined, Limits, Synced, member_id};
 use crate::api::error;
 use crate::membership::{Heartbeat, Join, JoinAnswer, Joined as JoinedMember, Leaving};
 use crate::membership::{Sync, SyncAnswer};
+use crate::offsets::Commit;
 use bytes::Bytes;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -417,30 +418,30 @@ impl Group {
     /// classic coordinator checks one. Generation -1 commits for an empty
     /// group, as admin tools and consumers without a group do. A valid
     /// commit in a stable group counts as a heartbeat.
-    pub(super) fn commit(
-        &mut self,
-        now: Instant,
-        member: &str,
-        instance: Option<&str>,
-        generation: i32,
-    ) -> i16 {
+    pub(super) fn commit(&mut self, now: Instant, commit: &Commit<'_>) -> i16 {
+        let (member, instance, generation) = (commit.member, commit.instance, commit.generation);
+        let transaction = commit.transaction.is_some();
         if generation < 0 && self.state == State::Empty {
             return error::NONE;
         }
         if generation < 0 && member.is_empty() && instance.is_none() {
-            return error::UNKNOWN_MEMBER_ID;
+            return if transaction {
+                error::NONE
+            } else {
+                error::UNKNOWN_MEMBER_ID
+            };
         }
         let index = match self.check(member, instance, generation) {
             Ok(index) => index,
             Err(code) => return code,
         };
         match self.state {
-            State::Completing => error::REBALANCE_IN_PROGRESS,
-            State::Stable => {
+            State::Completing if !transaction => error::REBALANCE_IN_PROGRESS,
+            State::Stable if !transaction => {
                 self.roster.members[index].alive(now);
                 error::NONE
             }
-            State::Empty | State::Preparing { .. } => error::NONE,
+            _ => error::NONE,
         }
     }
 

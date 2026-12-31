@@ -1,7 +1,7 @@
 // Command clients produces checked records through the Kafka gateway with
 // franz-go or Sarama, then reads every partition back from its start
 // without a consumer group. Then two members of a consumer group read them
-// in turn (groups.go).
+// in turn (groups.go). Last come transactions (transactions.go).
 //
 // Usage: clients franz|sarama BOOTSTRAP TOPIC COUNT CODECS
 //
@@ -82,10 +82,16 @@ func main() {
 		if err == nil {
 			err = franzTopics(ctx, bootstrap)
 		}
+		if err == nil {
+			err = franzTransactions(ctx, bootstrap, topic, total)
+		}
 	case "sarama":
 		err = saramaRun(ctx, bootstrap, topic, count, codecs)
 		if err == nil {
 			err = saramaGroup(ctx, bootstrap, topic, total)
+		}
+		if err == nil {
+			err = saramaTransactions(ctx, bootstrap, topic)
 		}
 	default:
 		err = fmt.Errorf("unknown client %q", client)
@@ -94,7 +100,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", client, err)
 		os.Exit(1)
 	}
-	fmt.Printf("ok %s produced=%d consumed=%d groups=ok\n", client, total, total)
+	fmt.Printf("ok %s produced=%d consumed=%d groups=ok transactions=ok\n", client, total, total)
 }
 
 // The key and value of record n. Every fifth record has no key.

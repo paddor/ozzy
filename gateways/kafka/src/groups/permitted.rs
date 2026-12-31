@@ -10,9 +10,12 @@ use crate::api::error::{
 use crate::coordinator::{Client, Described, Listed};
 use crate::deleting::OffsetDelete;
 use crate::listing::List;
-use crate::membership::{GROUP_KEY, Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
+use crate::membership::{
+    GROUP_KEY, Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer, TRANSACTION_KEY,
+};
 use crate::offsets::{Commit, FetchGroup, FetchedGroup, FetchedPartition};
 use crate::rights::Rights;
+use crate::transactions::{Transactions, allowed};
 use ozzy::NodeId;
 use ozzy_proto::access::TopicRight;
 use tokio::time::Instant;
@@ -21,6 +24,8 @@ use tokio::time::Instant;
 #[derive(Debug)]
 pub struct Permitted<'g> {
     groups: &'g Groups,
+    /// Without a transactions topic, none.
+    transactions: Option<&'g Transactions>,
     rights: Rights,
 }
 
@@ -28,9 +33,22 @@ pub struct Permitted<'g> {
 type Named<'a, T> = Vec<(&'a str, Vec<T>)>;
 
 impl<'g> Permitted<'g> {
-    /// `groups` for a client with `rights`.
-    pub const fn new(groups: &'g Groups, rights: Rights) -> Self {
-        Self { groups, rights }
+    /// `groups` and `transactions` for a client with `rights`.
+    pub const fn new(
+        groups: &'g Groups,
+        transactions: Option<&'g Transactions>,
+        rights: Rights,
+    ) -> Self {
+        Self {
+            groups,
+            transactions,
+            rights,
+        }
+    }
+
+    /// The transactions, and what the client may do.
+    pub const fn transactions(&self) -> (Option<&'g Transactions>, &Rights) {
+        (self.transactions, &self.rights)
     }
 
     /// Refuses `group` unless the client may use it.
@@ -39,8 +57,8 @@ impl<'g> Permitted<'g> {
         allowed.then_some(()).ok_or(GROUP_AUTHORIZATION_FAILED)
     }
 
-    /// The broker whose gateway coordinates the group `key`, by `deadline`.
-    /// No gateway coordinates transactions.
+    /// The broker whose gateway coordinates the group or the transactional ID
+    /// `key`, by `deadline`.
     pub async fn coordinator(
         &self,
         key_type: i8,
@@ -48,7 +66,10 @@ impl<'g> Permitted<'g> {
         deadline: Instant,
     ) -> Result<NodeId, i16> {
         if key_type != GROUP_KEY {
-            return Err(TRANSACTIONAL_ID_AUTHORIZATION_FAILED);
+            let transactions = self.transactions.filter(|_| key_type == TRANSACTION_KEY);
+            let transactions = transactions.ok_or(TRANSACTIONAL_ID_AUTHORIZATION_FAILED)?;
+            allowed(&self.rights, key)?;
+            return transactions.coordinator_by(key, deadline).await;
         }
         self.check(key)?;
         self.groups.coordinator_by(key, deadline).await
@@ -84,6 +105,14 @@ impl<'g> Permitted<'g> {
             Ok(()) => self.groups.leave(leave),
             Err(code) => leave.refused(code),
         }
+    }
+
+    /// [`Self::commit`] in a transaction of `id`.
+    pub async fn commit_transactional(&self, id: &str, commit: &Commit<'_>) -> Vec<i16> {
+        if let Err(code) = allowed(&self.rights, id) {
+            return vec![code; commit.topics.iter().map(|(_, given)| given.len()).sum()];
+        }
+        self.commit(commit).await
     }
 
     /// [`Groups::commit`].

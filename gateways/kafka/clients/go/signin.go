@@ -30,14 +30,25 @@ func fromEnvironment() *signIn {
 	return &signIn{user, os.Getenv("OZZY_TEST_KAFKA_PASSWORD"), &tls.Config{RootCAs: roots}}
 }
 
-// A franz-go client, signed in with SCRAM-SHA-512.
-func newClient(bootstrap string, options ...kgo.Opt) (*kgo.Client, error) {
+// What a franz-go client is given besides `options`: it signs in with
+// SCRAM-SHA-512.
+func connecting(bootstrap string, options []kgo.Opt) []kgo.Opt {
 	options = append(options, kgo.SeedBrokers(bootstrap))
 	if as := fromEnvironment(); as != nil {
 		auth := scram.Auth{User: as.user, Pass: as.password}
 		options = append(options, kgo.DialTLSConfig(as.tls), kgo.SASL(auth.AsSha512Mechanism()))
 	}
-	return kgo.NewClient(options...)
+	return options
+}
+
+// A franz-go client.
+func newClient(bootstrap string, options ...kgo.Opt) (*kgo.Client, error) {
+	return kgo.NewClient(connecting(bootstrap, options)...)
+}
+
+// A franz-go group member that commits its offsets in transactions.
+func newSession(bootstrap string, options ...kgo.Opt) (*kgo.GroupTransactSession, error) {
+	return kgo.NewGroupTransactSession(connecting(bootstrap, options)...)
 }
 
 // A Sarama config that signs in with PLAIN.

@@ -22,10 +22,12 @@ pub mod cluster;
 pub mod configs;
 pub mod coordinator;
 pub mod cursors;
+pub mod declared;
 pub mod deleting;
 pub mod fetch;
 pub mod gateway;
 pub mod groups;
+pub mod leading;
 pub mod listing;
 pub mod membership;
 pub mod metadata;
@@ -36,13 +38,17 @@ pub mod rights;
 pub mod routes;
 pub mod sasl;
 pub mod scram;
+pub mod sequences;
 pub mod server;
 pub mod tls;
 pub mod topics;
+pub mod transactions;
 pub mod users;
 pub mod wire;
 pub mod writers;
+mod writing;
 
+use declared::Declared;
 use ozzy::{
     NodeId, SecretKey,
     admin::Address,
@@ -58,8 +64,8 @@ pub enum SettingsError {
     Deployment(DeploymentError),
     /// The deployment's brokers set no `kafka` endpoint.
     NoListener(String),
-    /// The groups topic breaks a rule it must meet.
-    Groups(String),
+    /// One of the gateways' own topics breaks a rule it must meet.
+    Topic(String),
     /// Users cannot sign in without this.
     Users(&'static str),
 }
@@ -71,7 +77,7 @@ impl fmt::Display for SettingsError {
             Self::NoListener(broker) => {
                 write!(f, "broker {broker} has no kafka endpoint in the deployment")
             }
-            Self::Groups(rule) => f.write_str(rule),
+            Self::Topic(rule) => f.write_str(rule),
             Self::Users(missing) => write!(f, "Kafka users need {missing}"),
         }
     }
@@ -81,7 +87,7 @@ impl std::error::Error for SettingsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Deployment(error) => Some(error),
-            Self::NoListener(_) | Self::Groups(_) | Self::Users(_) => None,
+            Self::NoListener(_) | Self::Topic(_) | Self::Users(_) => None,
         }
     }
 }
@@ -115,7 +121,10 @@ pub struct Settings {
     pub partitions: usize,
     /// The groups topic, if the TOML declares one. Without it the gateway
     /// serves no consumer groups.
-    pub groups: Option<groups::topic::Declared>,
+    pub groups: Option<Declared>,
+    /// The transactions topic, if the TOML declares one. Without it the gateway
+    /// serves no transactions.
+    pub transactions: Option<Declared>,
     /// The admin endpoint of the gateway's broker. Without it, Kafka
     /// clients create, delete, and list no topics at run time.
     pub admin: Option<Address>,
@@ -136,17 +145,14 @@ impl Settings {
         key: Option<SecretKey>,
     ) -> Result<Self, SettingsError> {
         let node = deployment.node(broker)?;
-        let groups = (deployment.config().topics.get(groups::topic::NAME)).map(|topic| {
-            groups::topic::Declared {
-                partitions: topic.partitions,
-                segment_bytes: topic.segment_bytes,
-                max_age_secs: topic.retention.max_age_secs,
-                max_bytes: topic.retention.max_bytes,
-                delayed: topic.delay.is_some(),
-            }
-        });
-        if let Some(declared) = &groups {
-            declared.check().map_err(SettingsError::Groups)?;
+        let groups = declared(deployment, groups::NAME)?;
+        let transactions = declared(deployment, transactions::NAME)?;
+        if transactions.is_some() && groups.is_none() {
+            return Err(SettingsError::Topic(format!(
+                "topic {} needs topic {} too: transactions commit offsets of groups",
+                transactions::NAME,
+                groups::NAME
+            )));
         }
         let endpoints = (deployment.config().broker(broker)).ok();
         let endpoints = endpoints.map(|broker| &broker.endpoints);
@@ -165,10 +171,10 @@ impl Settings {
             admin: admin_address(config, broker, key.as_ref())?,
             target: deployment.target(Some(broker), key)?,
             cluster: deployment.identity().cluster.to_string(),
-            // The groups topic is the gateway's own, not a Kafka topic.
+            // The gateways' own topics are no Kafka topics.
             topics: {
                 (config.topics.iter())
-                    .filter(|(name, _)| *name != groups::topic::NAME)
+                    .filter(|(name, _)| !own(name))
                     .map(|(name, topic)| {
                         let declared = configs::Topic {
                             segment_bytes: topic.segment_bytes,
@@ -190,6 +196,7 @@ impl Settings {
                 listed.sum::<usize>() + created.map_or(0, |class| class.max_partitions)
             },
             groups,
+            transactions,
             class,
             users: None,
         })
@@ -220,11 +227,26 @@ impl Settings {
             local: self.node,
             gateways: self.gateways.clone(),
             topics: self.topics.clone(),
+            transactions: self.transactions.is_some(),
             class: self.class,
             cached_topics: 1024,
             leader_wait: Duration::from_millis(500),
         }
     }
+}
+
+/// Whether `topic` is one of the gateways' own, which Kafka clients never see.
+pub fn own(topic: &str) -> bool {
+    topic == groups::NAME || topic == transactions::NAME
+}
+
+/// How `deployment` declares topic `name`, one of the gateways' own, if it does.
+fn declared(deployment: &Deployment, name: &str) -> Result<Option<Declared>, SettingsError> {
+    let topic = deployment.config().topics.get(name).map(Declared::from);
+    if let Some(declared) = &topic {
+        declared.check(name).map_err(SettingsError::Topic)?;
+    }
+    Ok(topic)
 }
 
 /// What the topics Kafka clients create in `deployment` have.

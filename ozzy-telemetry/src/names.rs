@@ -348,6 +348,9 @@ events! {
         ValidationOwnerWait => "validation_owner_wait",
         /// Leader validation check waited for payload memory. Counted per check.
         ValidationMemoryWait => "validation_memory_wait",
+        /// Leader validation check waited for the next segment's space, which
+        /// was about to be ready. Counted per check.
+        ValidationSpareWait => "validation_spare_wait",
         /// Leader validation that may read files waited for earlier writes to
         /// settle. Counted per check.
         ValidationSettleWait => "validation_settle_wait",

@@ -1,10 +1,11 @@
-//! Committed offsets: `OffsetCommit` 2 to 9 and `OffsetFetch` 1 to 9.
+//! Committed offsets: `OffsetCommit` 2 to 9, `TxnOffsetCommit` 0 to 3, and
+//! `OffsetFetch` 1 to 9.
 //! Layouts follow Kafka's message schemas.
 
 use crate::api::{Api, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
 
-/// An `OffsetCommit` request.
+/// An `OffsetCommit` or `TxnOffsetCommit` request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit<'a> {
     /// The group.
@@ -15,6 +16,8 @@ pub struct Commit<'a> {
     pub member: &'a str,
     /// The static member's instance ID, from version 7.
     pub instance: Option<&'a str>,
+    /// The producer ID and epoch whose transaction commits the offsets.
+    pub transaction: Option<(i64, i16)>,
     /// Each topic and its partitions' offsets.
     pub topics: Vec<(&'a str, Vec<CommitPartition<'a>>)>,
 }
@@ -66,8 +69,53 @@ impl<'a> Commit<'a> {
             generation,
             member,
             instance,
+            transaction: None,
             topics,
         })
+    }
+
+    /// Read the body of a `TxnOffsetCommit` that names at most `most`
+    /// partitions: the transactional ID, and the commit.
+    pub fn read_transactional(
+        reader: &mut Reader<'a>,
+        version: i16,
+        most: usize,
+    ) -> Result<(&'a str, Self), Malformed> {
+        let flexible = Api::TxnOffsetCommit.flexible(version);
+        let id = reader.string(flexible)?;
+        let group = reader.string(flexible)?;
+        let transaction = Some((reader.i64()?, reader.i16()?));
+        let (generation, member, instance) = if version >= 3 {
+            (
+                reader.i32()?,
+                reader.string(flexible)?,
+                reader.nullable_string(flexible)?,
+            )
+        } else {
+            (sentinel::NO_GENERATION, "", None)
+        };
+        let topics = reader.topics(flexible, 13, most, |reader| {
+            Ok(CommitPartition {
+                partition: reader.i32()?,
+                offset: reader.i64()?,
+                epoch: if version >= 2 {
+                    reader.i32()?
+                } else {
+                    sentinel::NO_EPOCH
+                },
+                metadata: reader.nullable_string(flexible)?,
+            })
+        })?;
+        reader.tags(flexible)?;
+        let commit = Self {
+            group,
+            generation,
+            member,
+            instance,
+            transaction,
+            topics,
+        };
+        Ok((id, commit))
     }
 }
 
@@ -77,6 +125,21 @@ pub fn write_commit(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<
     if version >= 3 {
         writer.i32(0);
     }
+    writer.topics(flexible, topics, |writer, &(partition, error)| {
+        writer.i32(partition);
+        writer.i16(error);
+    });
+    writer.tags(flexible);
+}
+
+/// Write a `TxnOffsetCommit` answer: each topic's partitions and their codes.
+pub fn write_transactional(
+    writer: &mut Writer<'_>,
+    version: i16,
+    topics: &[(&str, Vec<(i32, i16)>)],
+) {
+    let flexible = Api::TxnOffsetCommit.flexible(version);
+    writer.i32(0);
     writer.topics(flexible, topics, |writer, &(partition, error)| {
         writer.i32(partition);
         writer.i16(error);
@@ -94,6 +157,9 @@ pub struct FetchGroup<'a> {
     pub group: &'a str,
     /// Each topic and its partitions.
     pub topics: Option<Topics<'a>>,
+    /// Whether an offset that a transaction may change is refused, from
+    /// version 7.
+    pub stable: bool,
 }
 
 /// Read an `OffsetFetch` request body: the groups asked for, one before
@@ -109,7 +175,11 @@ pub fn read_fetch<'a>(
     if version <= 7 {
         let group = reader.string(flexible)?;
         let topics = fetch_topics(reader, version, flexible, &mut budget)?;
-        groups.push(FetchGroup { group, topics });
+        groups.push(FetchGroup {
+            group,
+            topics,
+            stable: false,
+        });
     } else {
         let count = reader.array(flexible, 3)?;
         for _ in 0..count {
@@ -123,12 +193,18 @@ pub fn read_fetch<'a>(
             }
             let topics = fetch_topics(reader, version, flexible, &mut budget)?;
             reader.tags(true)?;
-            groups.push(FetchGroup { group, topics });
+            groups.push(FetchGroup {
+                group,
+                topics,
+                stable: false,
+            });
         }
     }
     if version >= 7 {
-        // Whether to wait for pending transactional offsets: there are none.
-        reader.bool()?;
+        let stable = reader.bool()?;
+        for group in &mut groups {
+            group.stable = stable;
+        }
     }
     reader.tags(flexible)?;
     Ok(groups)

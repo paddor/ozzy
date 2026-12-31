@@ -538,7 +538,7 @@ fn has_room(
     let limits = driver.limits();
     buffer.len() <= limits.max_operations - state.pending_operations
         && buffer.admitted_body_bytes() <= limits.max_body_bytes - state.pending_body_bytes
-        && journal.validation_has_capacity(&buffer.0, state.accepted.op)
+        && buffer.can_validate(journal, state.accepted.op)
 }
 
 impl LocalActor {

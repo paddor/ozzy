@@ -21,13 +21,31 @@
   and read them from their first record. A topic never has fewer partitions again,
   and keys go to other partitions from then on, so the records of one key from
   before and after are in no order.
+- The Kafka gateway has transactions: producers with a `transactional.id`, and
+  offsets committed with what was made of the records. They need the topic
+  `kafka-transactions` in the deployment, which `ozzy quickstart` declares. Records
+  reach their topics when the transaction is committed, so every reader sees only
+  committed ones. A `*` pattern in a principal's rights does not cover that topic.
 - `BrokerLinks::routed_topics` names the topics whose routes take room.
 
 ### Fixed
 
+- A Kafka gateway no longer stores a batch of an idempotent producer behind one
+  that it refused, until the refused one comes again. librdkafka takes a later
+  batch that was stored as proof that those before it were, and reported records
+  as delivered that were lost.
+- A Kafka client that asks for a partition that its topic just got, or that a new
+  topic of the same name has, no longer gets `UNKNOWN_TOPIC_OR_PARTITION` once.
 - A Kafka gateway with several threads frees the room of every deleted topic for
   new ones. A thread only freed that of topics it had looked up itself, and
   otherwise answered `INVALID_TOPIC_EXCEPTION` for a new topic.
+- A record no longer reaches a reader up to two seconds late because another
+  reader of the same partition opened or closed in the same client or Kafka
+  gateway when it was written.
+- Records that came at the end of a segment no longer take 50 ms longer when the
+  broker has just deleted an old segment. It refused them until the next segment
+  was ready, and the client sent them again after a pause. They wait for the
+  segment now.
 
 ## [0.17.1] - 2026-12-31
 

@@ -455,21 +455,186 @@ def confluent_topics(admin):
     settled(lambda: name not in listed(), f"{name} listed after its deletion")
 
 
+ROUNDS = 3
+IN_ROUND = 300
+
+
+def check_committed(found):
+    """Check all that is in the topic, by partition: the committed records in
+    order, and nothing else."""
+    for partition, values in found.items():
+        want = [
+            f"{r}-{n}".encode()
+            for r in range(ROUNDS)
+            for n in range(partition, IN_ROUND, 2)
+        ]
+        if values != want:
+            raise RuntimeError(f"partition {partition} has {values}")
+
+
+def kafka_python_transactions(bootstrap, source, deadline):
+    """Records of an aborted transaction never show, those of committed ones
+    once and in order, and the offsets committed with them count. A second
+    producer with the ID fences the first."""
+    from kafka import KafkaAdminClient, KafkaConsumer, KafkaProducer, TopicPartition
+    from kafka.errors import InvalidProducerEpochError, ProducerFencedError
+    from kafka.structs import OffsetAndMetadata
+
+    topic = "kafka-python-transactions"
+    group = group_of(topic)
+    config = kafka_python_config(bootstrap)
+    admin = KafkaAdminClient(**config)
+    admin.create_topics(
+        {topic: {"num_partitions": 2}}, timeout_ms=30000, wait_for_metadata=True
+    )
+
+    def begin():
+        producer = KafkaProducer(**config, transactional_id=group)
+        producer.init_transactions()
+        return producer
+
+    def send(producer, what):
+        producer.begin_transaction()
+        for n in range(IN_ROUND):
+            producer.send(topic, value=f"{what}-{n}".encode(), partition=n % 2)
+        producer.flush(timeout=60)
+
+    first = begin()
+    send(first, "aborted")
+    first.abort_transaction()
+    read = TopicPartition(source, 0)
+    for r in range(ROUNDS):
+        send(first, r)
+        offsets = {read: OffsetAndMetadata(r + 1, "", -1)}
+        first.send_offsets_to_transaction(offsets, group)
+        first.commit_transaction()
+    kept = admin.list_group_offsets({group: None})[group][read].offset
+    if kept != ROUNDS:
+        raise RuntimeError(f"committed offset {kept}")
+    send(first, "fenced")
+    second = begin()
+    try:
+        first.commit_transaction()
+        raise RuntimeError("a fenced producer committed")
+    except (ProducerFencedError, InvalidProducerEpochError):
+        pass
+    first.close(timeout=0)
+    second.close()
+    consumer = KafkaConsumer(**config, isolation_level="read_committed")
+    partitions = [TopicPartition(topic, p) for p in (0, 1)]
+    consumer.assign(partitions)
+    consumer.seek_to_beginning(*partitions)
+    ends = consumer.end_offsets(partitions)
+    found = {0: [], 1: []}
+    while sum(map(len, found.values())) < sum(ends.values()):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"read {found} of {ends}")
+        for records in consumer.poll(timeout_ms=500).values():
+            for r in records:
+                found[r.partition].append(r.value)
+    consumer.close()
+    check_committed(found)
+    admin.delete_groups([group])
+    admin.delete_topics([topic], timeout_ms=30000)
+    admin.close()
+
+
+def confluent_transactions(bootstrap, source, deadline):
+    """librdkafka's turn at the kafka_python_transactions run."""
+    from confluent_kafka import (
+        OFFSET_BEGINNING,
+        Consumer,
+        ConsumerGroupTopicPartitions,
+        KafkaException,
+        Producer,
+        TopicPartition,
+    )
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    topic = "confluent-transactions"
+    group = group_of(topic)
+    config = confluent_config(bootstrap)
+    admin = AdminClient(config)
+    made = NewTopic(topic, num_partitions=2)
+    admin.create_topics([made], request_timeout=30)[topic].result()
+
+    def listed():
+        return admin.list_topics(timeout=30).topics
+
+    settled(lambda: topic in listed(), f"{topic} not listed")
+    member = Consumer(
+        {**config, "group.id": group, "isolation.level": "read_committed"}
+    )
+
+    def begin():
+        producer = Producer({**config, "transactional.id": group})
+        producer.init_transactions(30)
+        return producer
+
+    def send(producer, what):
+        producer.begin_transaction()
+        for n in range(IN_ROUND):
+            producer.produce(topic, value=f"{what}-{n}".encode(), partition=n % 2)
+        if producer.flush(60) != 0:
+            raise RuntimeError("records left unconfirmed")
+
+    first = begin()
+    send(first, "aborted")
+    first.abort_transaction(30)
+    for r in range(ROUNDS):
+        send(first, r)
+        offsets = [TopicPartition(source, 0, r + 1)]
+        first.send_offsets_to_transaction(offsets, member.consumer_group_metadata())
+        first.commit_transaction(30)
+    request = [ConsumerGroupTopicPartitions(group)]
+    offsets = admin.list_consumer_group_offsets(request, request_timeout=30)
+    kept = [tp.offset for tp in offsets[group].result().topic_partitions]
+    if kept != [ROUNDS]:
+        raise RuntimeError(f"committed offsets {kept}")
+    send(first, "fenced")
+    second = begin()
+    try:
+        first.commit_transaction(30)
+        raise RuntimeError("a fenced producer committed")
+    except KafkaException as failed:
+        if not failed.args[0].fatal():
+            raise
+    del first, second
+    partitions = [TopicPartition(topic, p, OFFSET_BEGINNING) for p in (0, 1)]
+    ends = {tp.partition: member.get_watermark_offsets(tp)[1] for tp in partitions}
+    member.assign(partitions)
+    found = {0: [], 1: []}
+    while sum(map(len, found.values())) < sum(ends.values()):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"read {found} of {ends}")
+        message = member.poll(0.5)
+        if message is None:
+            continue
+        if message.error() is not None:
+            raise RuntimeError(f"fetch: {message.error()}")
+        found[message.partition()].append(message.value())
+    member.close()
+    check_committed(found)
+    admin.delete_consumer_groups([group], request_timeout=30)[group].result()
+    admin.delete_topics([topic], request_timeout=30)[topic].result()
+
+
 def main():
     if len(sys.argv) != 6:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     client, bootstrap, topic, count, codecs = sys.argv[1:]
-    run, group = {
-        "kafka-python": (kafka_python, kafka_python_group),
-        "confluent": (confluent, confluent_group),
+    run, group, transactions = {
+        "kafka-python": (kafka_python, kafka_python_group, kafka_python_transactions),
+        "confluent": (confluent, confluent_group, confluent_transactions),
     }[client]
     codecs = codecs.split(",")
     deadline = time.monotonic() + DEADLINE
     run(bootstrap, topic, int(count), codecs, deadline)
     total = int(count) * len(codecs)
     group(bootstrap, topic, total, deadline)
-    print(f"ok {client} produced={total} consumed={total} groups=ok")
+    transactions(bootstrap, topic, deadline)
+    print(f"ok {client} produced={total} consumed={total} groups=ok transactions=ok")
 
 
 if __name__ == "__main__":

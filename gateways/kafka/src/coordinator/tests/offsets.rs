@@ -23,15 +23,17 @@ pub(super) fn commit_of<'a>(
         generation,
         member,
         instance: None,
+        transaction: None,
         topics: vec![("t", vec![partition(0), partition(1)])],
     }
 }
 
-/// Answer every record to write with `ok`, and give them.
+/// Answer every record to write with `ok`, at the offset of its ID, and give
+/// them.
 pub(super) fn flush(coordinator: &mut Coordinator, at: Instant, ok: bool) -> Vec<Outgoing> {
     let sent = coordinator.take_writes();
     for outgoing in &sent {
-        coordinator.written(at, outgoing.id, ok);
+        coordinator.written(at, outgoing.id, ok.then_some(outgoing.id));
     }
     sent
 }
@@ -57,6 +59,7 @@ pub(super) fn offsets(coordinator: &Coordinator, group: &str) -> Vec<i64> {
     let asked = FetchGroup {
         group,
         topics: Some(vec![("t", vec![0, 1])]),
+        stable: false,
     };
     let fetched = coordinator.fetch(&asked);
     fetched[0]
@@ -183,6 +186,7 @@ fn a_fetch_of_every_offset_groups_them_by_topic() {
     let all = coordinator.fetch(&FetchGroup {
         group: "g",
         topics: None,
+        stable: false,
     });
     let listed: Vec<_> = (all.iter())
         .map(|(topic, partitions)| (topic.as_str(), partitions.len()))
@@ -192,6 +196,7 @@ fn a_fetch_of_every_offset_groups_them_by_topic() {
     let none = FetchGroup {
         group: "unknown",
         topics: None,
+        stable: false,
     };
     assert_eq!(coordinator.fetch(&none), []);
     assert_eq!(offsets(&coordinator, "unknown"), [sentinel::NO_OFFSET; 2]);
@@ -339,9 +344,9 @@ fn a_load_restores_groups_and_offsets_in_record_order() {
         }
     }
     let mut loaded = Coordinator::new(Limits::default());
-    for parts in records {
-        let (key, value) = record::read(&parts).unwrap().unwrap();
-        loaded.load(at, &key, value, 100);
+    for (offset, parts) in (0..).zip(records) {
+        let said = record::read(&parts).unwrap().unwrap();
+        loaded.load(at, said, offset, 100);
     }
     assert_eq!(loaded.heartbeat(at, &beat(&member, 1)), error::NONE);
     assert_eq!(offsets(&loaded, "g"), [6, 6]);

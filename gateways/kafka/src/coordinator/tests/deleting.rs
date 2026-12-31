@@ -42,6 +42,7 @@ fn two_topics(member: &str) -> Commit<'_> {
         generation: 1,
         member,
         instance: None,
+        transaction: None,
         topics: vec![("t", partition.clone()), ("u", partition)],
     }
 }
@@ -51,6 +52,7 @@ fn offset_of(coordinator: &Coordinator, topic: &str) -> i64 {
     let asked = FetchGroup {
         group: "g",
         topics: Some(vec![(topic, vec![0])]),
+        stable: false,
     };
     coordinator.fetch(&asked)[0].1[0].offset
 }
@@ -93,9 +95,9 @@ fn an_empty_group_goes_with_its_offsets_once_they_are_deleted() {
     assert_eq!(coordinator.list().count(), 0);
     // A load of what was written knows no group.
     let mut loaded = Coordinator::new(Limits::default());
-    for sent in sent {
-        let (key, value) = record::read(&sent.parts).unwrap().unwrap();
-        loaded.load(at, &key, value, 100);
+    for (offset, sent) in (0..).zip(sent) {
+        let said = record::read(&sent.parts).unwrap().unwrap();
+        loaded.load(at, said, offset, 100);
     }
     assert_eq!(loaded.list().count(), 0);
 }

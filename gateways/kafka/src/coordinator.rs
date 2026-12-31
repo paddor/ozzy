@@ -20,20 +20,27 @@ mod member;
 mod roster;
 mod store;
 
-use crate::api::{error, sentinel};
+use crate::api::error;
 use crate::deleting::{self, OffsetDelete};
-use crate::groups::record::{Committed, Image, ImageMember, Key, OffsetKey, Value};
+use crate::groups::record::{
+    Committed, Image, ImageMember, Key, OffsetKey, Pending, PendingKey, Said, Value,
+};
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
 use crate::offsets::{Commit, FetchGroup, FetchedPartition};
+use crate::writing::Outgoing;
 pub use answer::{Answer, Client, Described, Joined, Listed, Synced};
 use group::Group;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
-pub use store::{Committing, OVERHEAD, Outgoing};
+pub use store::{Committing, OVERHEAD};
 use store::{Done, Store};
 #[cfg(test)]
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+
+/// How long an offset waits for its transaction. No transaction takes as long:
+/// what still waits then was never part of one.
+const PENDING: Duration = Duration::from_hours(24);
 
 /// Bounds of a coordinator. Kafka's names are in brackets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,11 +227,11 @@ impl Coordinator {
         self.store.take(limits.retention_bytes, limits.record_bytes)
     }
 
-    /// Whether record `id` was confirmed. A stored generation's held
+    /// Record `id` was confirmed at `offset`, or not. A stored generation's held
     /// `SyncGroup` requests are answered; a failed store fails them and
     /// rebalances. A stored commit is answered once all its offsets are.
-    pub fn written(&mut self, now: Instant, id: u64, ok: bool) {
-        match self.store.written(id, ok) {
+    pub fn written(&mut self, now: Instant, id: u64, offset: Option<u64>) {
+        match self.store.written(id, offset) {
             Some(Done::Image(name, generation, stored)) => {
                 self.with(&name, |group, limits| {
                     group.stored(now, limits, generation, stored);
@@ -235,22 +242,27 @@ impl Coordinator {
         }
     }
 
-    /// Take a record read from the partition, `bytes` long, as a coordinator
-    /// does when it loads its groups. Restored members get a full session
-    /// from `now`.
-    pub fn load(&mut self, now: Instant, key: &Key, value: Option<Value>, bytes: u64) {
-        match (key, &value) {
-            (Key::Group(_), Some(Value::Group(image))) => self.restore(now, image),
-            (Key::Group(name), None) => self.drop_group(name),
-            (Key::Offset(key), Some(_)) => {
-                let name = &key.group;
-                if !self.groups.contains_key(name) {
-                    self.groups.insert(name.clone(), Group::new());
-                }
-            }
-            _ => {}
+    /// Take a record read from the partition at `offset`, `bytes` long, as a
+    /// coordinator does when it loads its groups. Restored members get a full
+    /// session from `now`.
+    pub fn load(&mut self, now: Instant, said: Said, offset: u64, bytes: u64) {
+        let name = said.key.group().to_owned();
+        let image = match &said.value {
+            Some(Value::Group(image)) => Some(image.clone()),
+            _ => None,
+        };
+        if said.key == Key::Group(name.clone()) && image.is_none() {
+            self.drop_group(&name);
         }
-        self.store.load(key, value, bytes);
+        let taken = self.store.load(said, offset, bytes);
+        if let Some(image) = image
+            && taken
+        {
+            self.restore(now, &image);
+        }
+        if !self.groups.contains_key(&name) && self.store.holds(&name) {
+            self.groups.insert(name, Group::new());
+        }
     }
 
     /// Count a record of `bytes` read from the partition that is not the
@@ -291,8 +303,9 @@ impl Coordinator {
 }
 
 impl Coordinator {
-    /// Answer an `OffsetCommit` at `now`, `wall` Unix ms: one code per
-    /// partition, in request order. Offsets are answered once stored.
+    /// Answer an `OffsetCommit` or a `TxnOffsetCommit` at `now`, `wall` Unix ms:
+    /// one code per partition, in request order. Offsets are answered once
+    /// stored. Those of a transaction wait for its mark.
     pub fn commit(&mut self, now: Instant, wall: i64, commit: &Commit<'_>) -> Committing {
         let count = commit.topics.iter().map(|(_, given)| given.len()).sum();
         let code = self.commit_code(now, commit);
@@ -309,18 +322,35 @@ impl Coordinator {
                 codes[slot] = error::OFFSET_METADATA_TOO_LARGE;
                 continue;
             }
-            let key = OffsetKey {
-                group: commit.group.to_owned(),
-                topic: topic.to_owned(),
-                partition: given.partition,
-            };
+            let (group, topic) = (commit.group.to_owned(), topic.to_owned());
+            let partition = given.partition;
             let committed = Committed {
                 offset: given.offset,
                 epoch: given.epoch,
                 metadata: metadata.to_owned(),
                 time: wall,
             };
-            offsets.push((slot, key, committed));
+            let (key, value) = match commit.transaction {
+                None => {
+                    let key = OffsetKey {
+                        group,
+                        topic,
+                        partition,
+                    };
+                    (Key::Offset(key), Value::Offset(committed))
+                }
+                Some((producer, epoch)) => {
+                    let key = PendingKey {
+                        group,
+                        producer,
+                        topic,
+                        partition,
+                    };
+                    let offset = committed;
+                    (Key::Pending(key), Value::Pending(Pending { epoch, offset }))
+                }
+            };
+            offsets.push((slot, key, value));
         }
         let most = self.limits.retention_bytes / 8;
         self.store.commit(offsets, codes, most)
@@ -333,8 +363,14 @@ impl Coordinator {
         if commit.group.is_empty() {
             return error::INVALID_GROUP_ID;
         }
-        let (member, instance, generation) = (commit.member, commit.instance, commit.generation);
-        let apply = |group: &mut Group, _: &Limits| group.commit(now, member, instance, generation);
+        if let Some((producer, epoch)) = commit.transaction {
+            let fence = self.store.fence(commit.group, producer);
+            if fence.is_some_and(|fence| epoch < fence) {
+                return error::INVALID_PRODUCER_EPOCH;
+            }
+        }
+        let generation = commit.generation;
+        let apply = |group: &mut Group, _: &Limits| group.commit(now, commit);
         if let Some(code) = self.with(commit.group, apply) {
             return code;
         }
@@ -350,12 +386,36 @@ impl Coordinator {
     }
 
     /// The stored offsets `asked` names, or all of the group's: -1 for a
-    /// partition without one.
+    /// partition without one, and error 88 for one whose offset a transaction
+    /// may be changing, if `asked` minds.
     pub fn fetch(&self, asked: &FetchGroup<'_>) -> Vec<(String, Vec<FetchedPartition>)> {
+        let mut unstable = BTreeSet::new();
+        if asked.stable {
+            for (key, _) in self.store.facts(asked.group) {
+                if let Key::Pending(key) = key {
+                    unstable.insert((key.topic.as_str(), key.partition));
+                }
+            }
+        }
+        let fetched = |committed: Option<&Committed>, topic: &str, partition: i32| {
+            if unstable.contains(&(topic, partition)) {
+                return FetchedPartition::none(partition, error::UNSTABLE_OFFSET_COMMIT);
+            }
+            committed.map_or_else(
+                || FetchedPartition::none(partition, error::NONE),
+                |committed| FetchedPartition {
+                    partition,
+                    offset: committed.offset,
+                    epoch: committed.epoch,
+                    metadata: committed.metadata.clone(),
+                    error: error::NONE,
+                },
+            )
+        };
         let Some(topics) = &asked.topics else {
             let mut all: Vec<(String, Vec<FetchedPartition>)> = Vec::new();
             for (key, committed) in self.store.offsets(asked.group) {
-                let partition = fetched(Some(committed), key.partition);
+                let partition = fetched(Some(committed), &key.topic, key.partition);
                 match all.last_mut() {
                     Some((topic, partitions)) if *topic == key.topic => partitions.push(partition),
                     _ => all.push((key.topic.clone(), vec![partition])),
@@ -369,7 +429,7 @@ impl Coordinator {
                 topic: topic.to_owned(),
                 partition,
             });
-            fetched(self.store.offset(&key), partition)
+            fetched(self.store.offset(&key), topic, partition)
         };
         (topics.iter())
             .map(|(topic, partitions)| {
@@ -395,26 +455,37 @@ impl Coordinator {
 
     /// Expire at `wall` Unix ms: an offset of a group without members once
     /// the retention passed since its commit and since the group emptied,
-    /// then the group once it has no offset left, as Kafka does.
+    /// then the group once it has nothing left, as Kafka does. A transaction's
+    /// mark expires as long after it.
     pub fn sweep(&mut self, wall: i64) {
-        let retention = self.limits.offsets_retention.as_millis();
-        let retention = i64::try_from(retention).unwrap_or(i64::MAX);
+        let millis = |kept: Duration| i64::try_from(kept.as_millis()).unwrap_or(i64::MAX);
+        let retention = millis(self.limits.offsets_retention);
         let mut gone = Vec::new();
         for (name, group) in &self.groups {
-            if !group.is_empty() {
+            let since = if group.is_empty() {
+                Some(*self.empty.entry(name.clone()).or_insert(wall))
+            } else {
                 self.empty.remove(name);
-                continue;
-            }
-            let since = *self.empty.entry(name.clone()).or_insert(wall);
-            let due = |committed: &Committed| since.max(committed.time).saturating_add(retention);
-            let expired: Vec<Key> = (self.store.offsets(name))
-                .filter(|(_, committed)| due(committed) <= wall)
-                .map(|(key, _)| Key::Offset(key.clone()))
+                None
+            };
+            let due = |value: &Value| match value {
+                Value::Offset(committed) => {
+                    since.map(|since| since.max(committed.time).saturating_add(retention))
+                }
+                Value::Pending(pending) => {
+                    Some((pending.offset.time).saturating_add(millis(PENDING)))
+                }
+                Value::Mark(mark) => Some(mark.time.saturating_add(retention)),
+                Value::Group(_) => None,
+            };
+            let expired: Vec<Key> = (self.store.facts(name))
+                .filter(|(_, value)| due(value).is_some_and(|due| due <= wall))
+                .map(|(key, _)| key.clone())
                 .collect();
             for key in &expired {
                 self.store.delete(key);
             }
-            if self.store.offsets(name).next().is_none() {
+            if since.is_some() && self.store.facts(name).next().is_none() {
                 self.store.delete(&Key::Group(name.clone()));
                 gone.push(name.clone());
             }
@@ -497,19 +568,6 @@ fn settle(
     group.due = group.deadline();
     if let Some(due) = group.due {
         timers.insert((due, name.to_owned()));
-    }
-}
-
-/// A partition's answer to `OffsetFetch`: -1 without a committed offset.
-fn fetched(committed: Option<&Committed>, partition: i32) -> FetchedPartition {
-    FetchedPartition {
-        partition,
-        offset: committed.map_or(sentinel::NO_OFFSET, |committed| committed.offset),
-        epoch: committed.map_or(sentinel::NO_EPOCH, |committed| committed.epoch),
-        metadata: committed
-            .map(|committed| committed.metadata.clone())
-            .unwrap_or_default(),
-        error: error::NONE,
     }
 }
 

@@ -10,27 +10,30 @@
 //! Retention deletes whole segments by their capacity. The store counts
 //! the bytes written to the partition after each live record, with a
 //! margin per record, and writes a record again once a quarter of the
-//! retention bytes came after it.
+//! retention bytes came after it. A repeated record names the offset of the
+//! first, and never replaces a later one.
+//!
+//! Offsets of a transaction wait as pending ones for its mark, a later record
+//! that another gateway may write. It settles those before it: they become the
+//! group's offsets as of the mark, or are gone. Nothing is written for that. A
+//! coordinator that reads the partition comes to the same, and what is live
+//! afterwards is written again in its time.
+
+mod entries;
 
 use crate::api::error;
-use crate::groups::record::{self, Committed, Key, OffsetKey, Value};
+use crate::groups::record::{self, Committed, Key, MarkKey, OffsetKey, Value};
+use crate::writing::Outgoing;
 use bytes::Bytes;
-use slab::Slab;
-use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
+use entries::{Entries, Entry, Live};
+use ozzy::MessageId;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tokio::sync::oneshot;
 
 /// Bytes counted for a record beyond its parts: framing, descriptors, and
 /// index rows.
 pub const OVERHEAD: u64 = 256;
-
-/// One record to send to the coordinator's partition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outgoing {
-    /// What [`super::Coordinator::written`] is told.
-    pub id: u64,
-    /// The record's parts.
-    pub parts: Vec<Bytes>,
-}
 
 /// What became of a write that the coordinator must act on.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,29 +44,6 @@ pub(super) enum Done {
     Deleted(String),
 }
 
-/// A live record.
-#[derive(Debug)]
-struct Live {
-    value: Value,
-    /// Bytes written to the partition before it: no two live records have
-    /// the same place.
-    at: u64,
-    /// Its bytes, as counted.
-    bytes: u64,
-}
-
-/// What the store keeps of one key: kept while the key has a live record
-/// or a pending write.
-#[derive(Debug)]
-struct Entry {
-    key: Key,
-    live: Option<Live>,
-    /// Writes queued or sent.
-    pending: usize,
-    /// Whether one of them is sent and not answered.
-    busy: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Image(i32),
@@ -71,7 +51,8 @@ enum Purpose {
         request: u64,
         slot: usize,
     },
-    Rewrite,
+    /// The live record of this version again.
+    Rewrite(u64),
     Delete,
     /// An asked deletion: answered as a commit is.
     Erase {
@@ -105,12 +86,8 @@ pub type Committing = super::Answer<Vec<i16>>;
 /// A coordinator's records.
 #[derive(Debug, Default)]
 pub(super) struct Store {
-    /// The entry of every key with a live record or a pending write, in
-    /// key order.
-    index: BTreeMap<Key, usize>,
-    /// The entries. A write carries its key's entry, so only queuing it
-    /// looks its key up.
-    entries: Slab<Entry>,
+    /// Every key with a live record or a pending write.
+    entries: Entries,
     /// The entries of live keys without a write pending, by their place.
     by_age: BTreeMap<u64, usize>,
     live_bytes: u64,
@@ -124,21 +101,23 @@ pub(super) struct Store {
 }
 
 impl Store {
-    /// Take a record read from the partition, `bytes` long.
-    pub(super) fn load(&mut self, key: &Key, value: Option<Value>, bytes: u64) {
+    /// Take a record read from the partition at `offset`, `bytes` long. `false`
+    /// if a later one of its key came before it.
+    pub(super) fn load(&mut self, said: record::Said, offset: u64, bytes: u64) -> bool {
         let at = self.written;
-        self.written += bytes + OVERHEAD;
-        match value {
-            Some(value) => {
-                let entry = self.entry(key.clone());
-                self.place(entry, value, at, bytes + OVERHEAD);
-            }
-            None => {
-                if let Some(&entry) = self.index.get(key) {
-                    self.unplace(entry);
-                }
-            }
-        }
+        self.skip(bytes);
+        let Some(value) = said.value else {
+            let entry = self.entries.of(&said.key);
+            return entry.is_some_and(|entry| self.unplace(entry, offset).is_some());
+        };
+        let entry = self.entries.entry(said.key);
+        let live = Live {
+            value,
+            version: said.repeats.unwrap_or(offset),
+            at,
+            bytes: bytes + OVERHEAD,
+        };
+        self.place(entry, live)
     }
 
     /// Count a record of `bytes` read from the partition that is not the
@@ -147,66 +126,113 @@ impl Store {
         self.written += bytes + OVERHEAD;
     }
 
-    /// The entry of `key`, made if it has none.
-    fn entry(&mut self, key: Key) -> usize {
-        match self.index.entry(key) {
-            btree_map::Entry::Occupied(found) => *found.get(),
-            btree_map::Entry::Vacant(free) => {
-                let entry = self.entries.insert(Entry {
-                    key: free.key().clone(),
-                    live: None,
-                    pending: 0,
-                    busy: false,
-                });
-                *free.insert(entry)
-            }
+    /// Make `live` the live record of `entry`, unless that is from a later one:
+    /// `false` then. A transaction's offsets that have their mark are settled.
+    fn place(&mut self, entry: usize, live: Live) -> bool {
+        let placed = self.put(entry, live);
+        if placed {
+            self.conclude(entry);
         }
+        placed
     }
 
-    /// Drop `entry`, which has no live record and no pending write.
-    fn forget(&mut self, entry: usize) {
-        if let Some(entry) = self.entries.try_remove(entry) {
-            self.index.remove(&entry.key);
-        }
-    }
-
-    /// Make `value`, placed at `at`, the live record of `entry`.
-    fn place(&mut self, entry: usize, value: Value, at: u64, bytes: u64) {
+    fn put(&mut self, entry: usize, live: Live) -> bool {
         let Some(kept) = self.entries.get_mut(entry) else {
-            return;
+            return false;
         };
-        self.live_bytes += bytes;
-        if let Some(old) = kept.live.replace(Live { value, at, bytes }) {
+        if kept.live.as_ref().is_some_and(|old| old.outlives(&live)) {
+            return false;
+        }
+        self.live_bytes += live.bytes;
+        let at = live.at;
+        if let Some(old) = kept.live.replace(live) {
             self.live_bytes -= old.bytes;
             self.by_age.remove(&old.at);
         }
         if kept.pending == 0 {
             self.by_age.insert(at, entry);
         }
+        true
     }
 
-    fn unplace(&mut self, entry: usize) {
-        let Some(kept) = self.entries.get_mut(entry) else {
-            return;
-        };
-        if let Some(live) = kept.live.take() {
+    /// Take the live record of `entry`, unless it is from after `offset`.
+    fn unplace(&mut self, entry: usize, offset: u64) -> Option<Live> {
+        let kept = self.entries.get_mut(entry)?;
+        let live = kept.live.take_if(|live| live.version <= offset);
+        if let Some(live) = &live {
             self.live_bytes -= live.bytes;
             self.by_age.remove(&live.at);
         }
-        if kept.pending == 0 {
-            self.forget(entry);
+        if kept.live.is_none() && kept.pending == 0 {
+            self.entries.forget(entry);
         }
+        live
     }
 
-    /// The entry of `key`, if it has one.
-    fn find(&self, key: &Key) -> Option<&Entry> {
-        let entry = self.index.get(key)?;
-        self.entries.get(*entry)
-    }
-
-    /// The key of `entry`.
-    fn key(&self, entry: usize) -> Option<&Key> {
-        self.entries.get(entry).map(|kept| &kept.key)
+    /// Settle the pending offsets that the mark in `entry` decides, or the one
+    /// in `entry` if its mark came before it was known.
+    fn conclude(&mut self, entry: usize) {
+        let (key, pending) = match self.entries.key(entry) {
+            Some(Key::Mark(key)) => (key.clone(), self.entries.pending(key)),
+            Some(Key::Pending(key)) => {
+                let (group, producer) = (key.group.clone(), key.producer);
+                (MarkKey { group, producer }, vec![entry])
+            }
+            _ => return,
+        };
+        let live = self.entries.live(&Key::Mark(key));
+        let Some(Live {
+            value: Value::Mark(mark),
+            version,
+            ..
+        }) = live
+        else {
+            return;
+        };
+        let (mark, version) = (*mark, *version);
+        for entry in pending {
+            let Some(Entry {
+                key: Key::Pending(key),
+                live:
+                    Some(Live {
+                        value: Value::Pending(pending),
+                        ..
+                    }),
+                ..
+            }) = self.entries.get(entry)
+            else {
+                continue;
+            };
+            let key = key.clone();
+            let until = match pending.epoch.cmp(&mark.epoch) {
+                // Its producer is fenced, so it is gone, however late it came.
+                Ordering::Less => u64::MAX,
+                Ordering::Equal => version,
+                Ordering::Greater => continue,
+            };
+            let Some(live) = self.unplace(entry, until) else {
+                continue;
+            };
+            if let Value::Pending(pending) = live.value
+                && pending.epoch == mark.epoch
+                && mark.committed
+            {
+                let entry = self.entries.entry(Key::Offset(OffsetKey {
+                    group: key.group,
+                    topic: key.topic,
+                    partition: key.partition,
+                }));
+                let value = Value::Offset(pending.offset);
+                self.put(
+                    entry,
+                    Live {
+                        value,
+                        version,
+                        ..live
+                    },
+                );
+            }
+        }
     }
 
     /// Queue a write of `entry`'s key.
@@ -230,7 +256,7 @@ impl Store {
     /// Store a group's image.
     pub(super) fn image(&mut self, image: super::Image) {
         let generation = image.generation;
-        let entry = self.entry(Key::Group(image.group.clone()));
+        let entry = self.entries.entry(Key::Group(image.group.clone()));
         self.write(entry, Some(Value::Group(image)), Purpose::Image(generation));
     }
 
@@ -239,26 +265,21 @@ impl Store {
     /// live yet gets error -1 beyond it.
     pub(super) fn commit(
         &mut self,
-        offsets: Vec<(usize, OffsetKey, Committed)>,
+        offsets: Vec<(usize, Key, Value)>,
         mut codes: Vec<i16>,
         most: u64,
     ) -> Committing {
         let request = self.next;
         self.next += 1;
         let mut waiting = 0;
-        for (slot, key, committed) in offsets {
-            let key = Key::Offset(key);
-            let live = || self.find(&key).is_some_and(|kept| kept.live.is_some());
+        for (slot, key, value) in offsets {
+            let live = || self.entries.live(&key).is_some();
             if self.live_bytes > most && !live() {
                 codes[slot] = error::UNKNOWN_SERVER_ERROR;
                 continue;
             }
-            let entry = self.entry(key);
-            self.write(
-                entry,
-                Some(Value::Offset(committed)),
-                Purpose::Commit { request, slot },
-            );
+            let entry = self.entries.entry(key);
+            self.write(entry, Some(value), Purpose::Commit { request, slot });
             waiting += 1;
         }
         self.hold(request, codes, waiting)
@@ -272,7 +293,7 @@ impl Store {
         self.next += 1;
         let mut waiting = 0;
         for (slot, key) in keys {
-            if let Some(&entry) = self.index.get(&key) {
+            if let Some(entry) = self.entries.of(&key) {
                 self.write(entry, None, Purpose::Erase { request, slot });
                 waiting += 1;
             }
@@ -298,7 +319,7 @@ impl Store {
     /// Delete `key` unless a write of it is pending.
     pub(super) fn delete(&mut self, key: &Key) {
         let idle = |kept: &Entry| kept.live.is_some() && kept.pending == 0;
-        if let Some(&entry) = self.index.get(key)
+        if let Some(entry) = self.entries.of(key)
             && self.entries.get(entry).is_some_and(idle)
         {
             self.write(entry, None, Purpose::Delete);
@@ -315,8 +336,10 @@ impl Store {
             && let Some((_, entry)) = self.by_age.pop_first()
         {
             let live = self.entries.get(entry).and_then(|kept| kept.live.as_ref());
-            let value = live.map(|live| live.value.clone());
-            self.write(entry, value, Purpose::Rewrite);
+            if let Some(live) = live {
+                let (value, purpose) = (live.value.clone(), Purpose::Rewrite(live.version));
+                self.write(entry, Some(value), purpose);
+            }
         }
         let mut out = Vec::new();
         let mut kept = VecDeque::new();
@@ -331,7 +354,10 @@ impl Store {
                 continue;
             }
             entry.busy = true;
-            let parts = record::encode(&entry.key, write.value.as_ref(), most);
+            let mut parts = record::encode(&entry.key, write.value.as_ref(), most);
+            if let Purpose::Rewrite(version) = write.purpose {
+                parts.push(record::repeated(version));
+            }
             let length: usize = parts.iter().map(Bytes::len).sum();
             write.bytes = length as u64 + OVERHEAD;
             write.at = self.written;
@@ -339,58 +365,66 @@ impl Store {
             let id = self.next;
             self.next += 1;
             self.sent.insert(id, write);
-            out.push(Outgoing { id, parts });
+            let message = MessageId::new();
+            out.push(Outgoing { id, message, parts });
         }
         self.queue = kept;
         out
     }
 
-    /// Whether write `id` was confirmed: apply it, answer its commit, and
-    /// say what the coordinator must act on.
-    pub(super) fn written(&mut self, id: u64, ok: bool) -> Option<Done> {
-        let write = self.sent.remove(&id)?;
+    /// Write `id` was confirmed at `offset`, or not: apply it, answer its commit,
+    /// and say what the coordinator must act on.
+    pub(super) fn written(&mut self, id: u64, offset: Option<u64>) -> Option<Done> {
         let Write {
             entry,
             value,
             purpose,
             at,
             bytes,
-        } = write;
-        // The entry is kept until the write settles.
-        let group = |store: &Self| store.key(entry).map(|key| key.group().to_owned());
-        let done = match (purpose, value) {
-            (Purpose::Delete, _) if ok => {
-                self.unplace(entry);
-                match self.key(entry) {
-                    Some(Key::Group(group)) => Some(Done::Deleted(group.clone())),
-                    _ => None,
-                }
+        } = self.sent.remove(&id)?;
+        match (offset, value) {
+            (Some(offset), Some(value)) => {
+                let version = match purpose {
+                    Purpose::Rewrite(version) => version,
+                    _ => offset,
+                };
+                let live = Live {
+                    value,
+                    version,
+                    at,
+                    bytes,
+                };
+                self.place(entry, live);
             }
-            (Purpose::Image(generation), value) => {
-                if ok && let Some(value) = value {
-                    self.place(entry, value, at, bytes);
-                }
+            (Some(offset), None) => drop(self.unplace(entry, offset)),
+            (None, _) => {}
+        }
+        // The entry is kept until the write settles.
+        let ok = offset.is_some();
+        let group = |store: &Self| store.entries.key(entry).map(|key| key.group().to_owned());
+        let done = match purpose {
+            Purpose::Image(generation) => {
                 group(self).map(|group| Done::Image(group, generation, ok))
             }
-            (Purpose::Commit { request, slot }, value) => {
-                if ok && let Some(value) = value {
-                    self.place(entry, value, at, bytes);
-                }
+            Purpose::Commit { request, slot } => {
                 self.committed(request, slot, ok);
+                // It may still land, and must not wait there for the mark of a
+                // later transaction. A later write takes its place anyway.
+                let last = |kept: &Entry| kept.pending == 1 && matches!(kept.key, Key::Pending(_));
+                if !ok && self.entries.get(entry).is_some_and(last) {
+                    self.write(entry, None, Purpose::Delete);
+                }
                 None
             }
-            (Purpose::Erase { request, slot }, _) => {
-                if ok {
-                    self.unplace(entry);
-                }
+            Purpose::Erase { request, slot } => {
                 self.committed(request, slot, ok);
                 group(self).map(Done::Deleted)
             }
-            (Purpose::Rewrite, Some(value)) if ok => {
-                self.place(entry, value, at, bytes);
-                None
-            }
-            _ => None,
+            Purpose::Delete => match self.entries.key(entry) {
+                Some(Key::Group(group)) if ok => Some(Done::Deleted(group.clone())),
+                _ => None,
+            },
+            Purpose::Rewrite(_) => None,
         };
         self.settle(entry);
         done
@@ -427,65 +461,58 @@ impl Store {
             Some(live) => {
                 self.by_age.insert(live.at, entry);
             }
-            None => self.forget(entry),
+            None => self.entries.forget(entry),
         }
     }
 
     /// The committed offset of `key`, once stored.
     pub(super) fn offset(&self, key: &Key) -> Option<&Committed> {
-        let live = self.find(key).and_then(|kept| kept.live.as_ref());
-        match live.map(|live| &live.value) {
+        match self.entries.live(key).map(|live| &live.value) {
             Some(Value::Offset(committed)) => Some(committed),
             _ => None,
         }
     }
 
-    /// Every stored offset of `group`, by topic and partition.
-    pub(super) fn offsets<'a>(
-        &'a self,
-        group: &str,
-    ) -> impl Iterator<Item = (&'a OffsetKey, &'a Committed)> + 'a {
-        let start = Key::Offset(OffsetKey {
-            group: group.to_owned(),
-            topic: String::new(),
-            partition: i32::MIN,
-        });
+    /// The epoch below which transactions of `producer` are over for `group`, if
+    /// one had its mark.
+    pub(super) fn fence(&self, group: &str, producer: i64) -> Option<i16> {
         let group = group.to_owned();
-        let offsets = (self.index.range(start..)).map_while(move |(key, &entry)| match key {
-            Key::Offset(key) if key.group == group => Some((key, entry)),
+        let mark = self.entries.live(&Key::Mark(MarkKey { group, producer }));
+        match mark?.value {
+            Value::Mark(mark) => Some(mark.epoch),
             _ => None,
+        }
+    }
+
+    /// What is live of `group` besides its image: its offsets, by topic and
+    /// partition, then those that wait for a mark, then the marks.
+    pub(super) fn facts(&self, group: &str) -> impl Iterator<Item = (&Key, &Value)> {
+        let live = self.entries.of_group(group).filter_map(|entry| {
+            let kept = self.entries.get(entry)?;
+            Some((&kept.key, &kept.live.as_ref()?.value))
         });
-        offsets.filter_map(|(key, entry)| {
-            let live = self.entries.get(entry)?.live.as_ref();
-            match live.map(|live| &live.value) {
-                Some(Value::Offset(committed)) => Some((key, committed)),
-                _ => None,
-            }
+        live.filter(|(key, _)| !matches!(key, Key::Group(_)))
+    }
+
+    /// Every stored offset of `group`, by topic and partition.
+    pub(super) fn offsets(&self, group: &str) -> impl Iterator<Item = (&OffsetKey, &Committed)> {
+        self.facts(group).filter_map(|fact| match fact {
+            (Key::Offset(key), Value::Offset(committed)) => Some((key, committed)),
+            _ => None,
         })
     }
 
     /// Whether `group` has a live record or a pending write.
     pub(super) fn holds(&self, group: &str) -> bool {
-        of(&self.index, group).next().is_some()
+        self.entries.of_group(group).next().is_some()
     }
 
     /// Every key of `group` with a live record or a pending write.
     pub(super) fn keys(&self, group: &str) -> BTreeSet<Key> {
-        of(&self.index, group).cloned().collect()
+        let keys = self.entries.of_group(group);
+        keys.filter_map(|entry| self.entries.key(entry).cloned())
+            .collect()
     }
-}
-
-/// The keys of `group` in `map`.
-fn of<'a, V>(map: &'a BTreeMap<Key, V>, group: &'a str) -> impl Iterator<Item = &'a Key> {
-    let first = Key::Offset(OffsetKey {
-        group: group.to_owned(),
-        topic: String::new(),
-        partition: i32::MIN,
-    });
-    let image = map.get_key_value(&Key::Group(group.to_owned()));
-    let offsets =
-        (map.range(first..).map(|(key, _)| key)).take_while(move |key| key.group() == group);
-    image.map(|(key, _)| key).into_iter().chain(offsets)
 }
 
 #[cfg(test)]

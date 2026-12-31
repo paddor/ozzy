@@ -1,4 +1,5 @@
-//! The gateway's writer of the groups topic and its records in flight.
+//! The gateway's writer of one of the gateways' own topics, and its records in
+//! flight.
 //!
 //! Records wait in a queue and go to the writer in runs, oldest first. A
 //! run's admission is one future kept across the owner's turns, so a record
@@ -10,8 +11,7 @@
 //! one wait on the oldest record of each partition stands for all of them:
 //! when it ends, the records behind it that are confirmed by then end too.
 
-use super::{Keeping, topic};
-use crate::coordinator::Outgoing;
+use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use ozzy::{BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicWriter};
 use ozzy::{SharedTopicPendingRecord, SharedTopicWriterConfig};
@@ -21,6 +21,30 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::Instant;
 
+/// One record to send to a partition that the gateway serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    /// What its maker is told of it by.
+    pub id: u64,
+    /// The record's message ID.
+    pub message: MessageId,
+    /// The record's parts.
+    pub parts: Vec<Bytes>,
+}
+
+/// How long records may take, and how they are sent.
+#[derive(Debug, Clone)]
+pub struct Sending {
+    /// Bounds and batching of the topic's writer.
+    pub writer: SharedTopicWriterConfig,
+    /// Timeouts and backoff of that writer.
+    pub retry: RetryPolicy,
+    /// How long a record may wait to be sent, queue time included, and then
+    /// again to be confirmed. Past it, what waits for it fails; the record may
+    /// still land.
+    pub wait: Duration,
+}
+
 /// Records in one run, so the owner gets its turn back.
 const ADMITS: usize = 64;
 
@@ -29,12 +53,12 @@ const ADMITS: usize = 64;
 pub(super) struct Written {
     /// The partition it is for.
     pub number: u32,
-    /// The load of the coordinator that made it.
+    /// The load of the partition that made it.
     pub load: u64,
-    /// Its ID, as the coordinator gave it.
+    /// Its ID, as its maker gave it.
     pub id: u64,
-    /// Whether it was confirmed.
-    pub confirmed: bool,
+    /// Its offset, if it was confirmed.
+    pub offset: Option<u64>,
 }
 
 /// A record not sent yet, for partition `number` and the coordinator of
@@ -78,17 +102,18 @@ struct Partition {
     behind: VecDeque<Flying>,
 }
 
-/// How to open a writer of the groups topic.
+/// How to open a writer of the topic.
 #[derive(Clone)]
 struct Opener {
     links: BrokerLinks,
+    topic: &'static str,
     config: SharedTopicWriterConfig,
     retry: RetryPolicy,
 }
 
 type Admission = Pin<Box<dyn Future<Output = Run>>>;
-/// The wait on a partition's oldest record, and whether it was confirmed.
-type Watch = Pin<Box<dyn Future<Output = (Flying, bool)>>>;
+/// The wait on a partition's oldest record, and its offset if confirmed.
+type Watch = Pin<Box<dyn Future<Output = (Flying, Option<u64>)>>>;
 
 /// Sends the coordinators' records and waits for their confirmations.
 pub(super) struct Writing {
@@ -110,16 +135,18 @@ pub(super) struct Writing {
 }
 
 impl Writing {
-    /// A writer of the groups topic through `links`, opened when needed.
-    pub(super) fn new(links: BrokerLinks, keeping: &Keeping) -> Self {
+    /// A writer of `topic` through `links`, opened when needed, that sends as
+    /// `sending` says.
+    pub(super) fn new(links: BrokerLinks, topic: &'static str, sending: &Sending) -> Self {
         let opener = Opener {
             links,
-            config: keeping.writer.clone(),
-            retry: keeping.retry,
+            topic,
+            config: sending.writer.clone(),
+            retry: sending.retry,
         };
         Self {
             opener,
-            wait: keeping.store_wait,
+            wait: sending.wait,
             writer: None,
             queue: VecDeque::new(),
             admitting: None,
@@ -189,7 +216,7 @@ impl Writing {
     /// none, until the oldest record's `due`.
     fn admit(&mut self, mut run: VecDeque<Queued>) -> Admission {
         let writer = self.writer.take().ok_or_else(|| self.opener.clone());
-        let wait = self.wait;
+        let (topic, wait) = (self.opener.topic, self.wait);
         Box::pin(async move {
             let mut ran = Run {
                 writer: None,
@@ -205,7 +232,7 @@ impl Writing {
                 },
             };
             if let Some(writer) = writer {
-                ran.send(writer, run, wait).await;
+                ran.send(writer, run, topic, wait).await;
             } else {
                 // The oldest record waited for the writer; the next run
                 // opens another for the rest.
@@ -244,22 +271,22 @@ impl Writing {
 
     /// Answer a partition's watched record, and with it the records behind
     /// it that are confirmed or due by now. Watch the next.
-    fn watched(&mut self, (oldest, confirmed): (Flying, bool), done: &mut Vec<Written>) {
+    fn watched(&mut self, (oldest, offset): (Flying, Option<u64>), done: &mut Vec<Written>) {
         let number = oldest.number;
         let answered = done.len();
-        done.push(oldest.written(confirmed));
+        done.push(oldest.written(offset));
         if let Some(partition) = self.partitions.get_mut(&number)
             && let Some(next) = partition.answered(done)
         {
             self.watching.push(watch(next));
         }
         let lost = (done[answered..].iter())
-            .filter(|written| !written.confirmed)
+            .filter(|written| written.offset.is_none())
             .count();
         if lost > 0 {
             eprintln!(
                 "ozzy-kafka: topic {} partition {number}: {lost} stores not confirmed",
-                topic::NAME
+                self.opener.topic
             );
         }
     }
@@ -271,12 +298,12 @@ impl Partition {
     fn answered(&mut self, done: &mut Vec<Written>) -> Option<Flying> {
         let mut now = None;
         while let Some(next) = self.behind.pop_front() {
-            let confirmed = match next.pending.try_confirmed() {
-                Some(confirmed) => confirmed.is_ok(),
-                None if next.due <= *now.get_or_insert_with(Instant::now) => false,
+            let offset = match next.pending.try_confirmed() {
+                Some(confirmed) => confirmed.ok().map(|receipt| receipt.record.offset),
+                None if next.due <= *now.get_or_insert_with(Instant::now) => None,
                 None => return Some(next),
             };
-            done.push(next.written(confirmed));
+            done.push(next.written(offset));
         }
         self.watched = false;
         None
@@ -291,17 +318,18 @@ impl Run {
         &mut self,
         mut writer: SharedTopicWriter,
         mut run: VecDeque<Queued>,
+        topic: &str,
         wait: Duration,
     ) {
         let mut now = Instant::now();
         while let Some(queued) = run.pop_front() {
             let unsent = queued.unsent();
             if queued.due <= now {
-                eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
+                eprintln!("ozzy-kafka: topic {topic}: store not sent in time");
                 self.unsent.push(unsent);
                 continue;
             }
-            let input = RecordInput::multipart(MessageId::new(), queued.outgoing.parts);
+            let input = RecordInput::multipart(queued.outgoing.message, queued.outgoing.parts);
             let mut sending = pin!(writer.send_to_partition(input, unsent.number));
             // A writer with room takes the record at once; only a wait for
             // room needs a timer and a fresh clock.
@@ -322,13 +350,13 @@ impl Run {
                     pending,
                 }),
                 Ok(Err(failure)) => {
-                    eprintln!("ozzy-kafka: topic {}: store failed: {failure}", topic::NAME);
+                    eprintln!("ozzy-kafka: topic {topic}: store failed: {failure}");
                     self.unsent.push(unsent);
                     self.rest = run;
                     return;
                 }
                 Err(_) => {
-                    eprintln!("ozzy-kafka: topic {}: store not sent in time", topic::NAME);
+                    eprintln!("ozzy-kafka: topic {topic}: store not sent in time");
                     self.unsent.push(unsent);
                 }
             }
@@ -344,18 +372,18 @@ impl Queued {
             number: self.number,
             load: self.load,
             id: self.outgoing.id,
-            confirmed: false,
+            offset: None,
         }
     }
 }
 
 impl Flying {
-    const fn written(&self, confirmed: bool) -> Written {
+    const fn written(&self, offset: Option<u64>) -> Written {
         Written {
             number: self.number,
             load: self.load,
             id: self.id,
-            confirmed,
+            offset,
         }
     }
 }
@@ -364,23 +392,24 @@ impl Flying {
 fn watch(flying: Flying) -> Watch {
     Box::pin(async move {
         let confirmed = tokio::time::timeout_at(flying.due, flying.pending.confirmed()).await;
-        let confirmed = matches!(confirmed, Ok(Ok(_)));
-        (flying, confirmed)
+        let receipt = confirmed.ok().and_then(Result::ok);
+        (flying, receipt.map(|receipt| receipt.record.offset))
     })
 }
 
 impl Opener {
-    /// A writer of the groups topic, or `None` if none opens by `due`.
+    /// A writer of the topic, or `None` if none opens by `due`.
     async fn open(self, due: Instant) -> Option<SharedTopicWriter> {
-        let opening = SharedTopicWriter::open(&self.links, topic::NAME, self.config, self.retry);
+        let topic = self.topic;
+        let opening = SharedTopicWriter::open(&self.links, topic, self.config, self.retry);
         match tokio::time::timeout_at(due, opening).await {
             Ok(Ok(opened)) => Some(opened),
             Ok(Err(failure)) => {
-                eprintln!("ozzy-kafka: topic {}: no writer: {failure}", topic::NAME);
+                eprintln!("ozzy-kafka: topic {topic}: no writer: {failure}");
                 None
             }
             Err(_) => {
-                eprintln!("ozzy-kafka: topic {}: no writer in time", topic::NAME);
+                eprintln!("ozzy-kafka: topic {topic}: no writer in time");
                 None
             }
         }

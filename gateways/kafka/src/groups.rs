@@ -2,154 +2,55 @@
 //!
 //! Each partition of the groups topic holds the groups that hash to it.
 //! The gateway beside a partition's leader coordinates those groups: it
-//! reads the partition from its first record into a [`Coordinator`], then
+//! reads the partition into a [`Coordinator`], as [`crate::leading`] says, then
 //! answers their requests and writes their generations and offsets back.
 //! When its broker loses the lead it drops the partition's groups, and
 //! their waiting requests learn that this gateway no longer coordinates.
 //!
-//! One owner on a thread of its own holds all of it, without locks.
-//! [`Groups::run`] follows the leaders, loads, writes, and drives the
-//! coordinators' timers; requests borrow the state only between awaits.
+//! One owner on a thread of its own holds all of it.
 //! It never waits for a record to be sent: records queue, and one waiting
 //! for room holds up only the records behind it. Connection workers send
 //! their group requests to the owner: see [`asking`] and [`answering`].
 
 pub mod answering;
 pub mod asking;
-mod load;
 pub mod permitted;
 pub mod record;
-pub mod topic;
-mod writing;
 
 use crate::api::error;
 use crate::coordinator::{Client, Committing, Coordinator, Described, Limits, Listed};
 use crate::deleting::OffsetDelete;
+use crate::leading::{Keeping, Kept, Leading, Record, wall};
 use crate::listing::List;
 use crate::membership::{Heartbeat, Join, JoinAnswer, Leave, Left, Sync, SyncAnswer};
 use crate::offsets::{Commit, FetchGroup, FetchedGroup};
-use futures::{StreamExt, stream::FuturesUnordered};
-use ozzy::{BrokerLinks, NodeId, RetryPolicy, SharedTopicWriterConfig, replicated::TopicRoutes};
-use ozzy_io::signal::DataSignal;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{cell::RefCell, collections::BTreeMap, convert::Infallible, pin::Pin};
+use crate::writing::Outgoing;
+use ozzy::{BrokerLinks, NodeId};
+use std::convert::Infallible;
 use tokio::time::Instant;
-use writing::{Writing, Written};
 
-/// How the gateway keeps its groups.
-#[derive(Debug, Clone)]
-pub struct Keeping {
-    /// The coordinators' bounds.
-    pub limits: Limits,
-    /// Bounds and batching of the groups topic's writer.
-    pub writer: SharedTopicWriterConfig,
-    /// Timeouts and backoff of that writer.
-    pub retry: RetryPolicy,
-    /// How long loading one partition may take before it starts again.
-    pub load_wait: Duration,
-    /// How long a groups record may wait to be sent, queue time included,
-    /// and then again to be confirmed. Past it, its request fails; the
-    /// record may still land.
-    pub store_wait: Duration,
-    /// How often expired offsets and groups are deleted.
-    pub sweep: Duration,
-}
-
-/// Where one led partition stands, with the load that read it.
-#[derive(Debug)]
-enum Phase {
-    /// Being read.
-    Loading(Lead),
-    /// Serving its groups.
-    Active(Lead, Box<Coordinator>),
-}
-
-/// One load of a led partition: its number, and the election view whose
-/// leader it serves. Another view may have had another leader in between,
-/// so a new view loads the partition again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Lead {
-    load: u64,
-    view: u64,
-}
-
-impl Phase {
-    const fn lead(&self) -> Lead {
-        match self {
-            Self::Loading(lead) | Self::Active(lead, _) => *lead,
-        }
-    }
-}
-
-/// How long a failed load waits before the partition loads again.
-const LOAD_RETRY: Duration = Duration::from_secs(1);
-
-#[derive(Debug, Default)]
-struct State {
-    routes: Option<TopicRoutes>,
-    /// The partitions this gateway's broker leads.
-    led: BTreeMap<u32, Phase>,
-    loads: u64,
-}
-
-/// A finished load: the partition, the load's number, and what was read.
-type Loaded = (u32, u64, Result<Coordinator, String>);
+/// The topic that holds Kafka groups. Every gateway uses the same.
+pub const NAME: &str = ozzy_proto::access::KAFKA_GROUPS_TOPIC;
 
 /// The consumer groups of one gateway.
 #[derive(Debug)]
 pub struct Groups {
-    links: BrokerLinks,
-    local: NodeId,
-    keeping: Keeping,
-    state: RefCell<State>,
-    /// Wakes [`Self::run`] after a request, which may have made records to
-    /// write or moved a deadline.
-    woken: DataSignal,
+    limits: Limits,
+    pub(crate) leading: Leading<Coordinator>,
 }
 
 impl Groups {
-    /// The groups beside broker `local`, kept as `keeping` says. Nothing is
-    /// served until [`Self::run`] runs.
-    pub fn new(links: BrokerLinks, local: NodeId, keeping: Keeping) -> Self {
-        Self {
-            links,
-            local,
-            keeping,
-            state: RefCell::new(State::default()),
-            woken: DataSignal::default(),
-        }
+    /// The groups beside broker `local`, kept as `keeping` says within `limits`.
+    /// Nothing is served until [`Self::run`] runs.
+    pub fn new(links: BrokerLinks, local: NodeId, limits: Limits, keeping: Keeping) -> Self {
+        let leading = Leading::new(links, local, NAME, keeping);
+        Self { limits, leading }
     }
 
     /// The broker beside whose gateway group `group` is coordinated, or the
-    /// Kafka code why none is known.
-    pub fn coordinator(&self, group: &str) -> Result<NodeId, i16> {
-        let state = self.state.borrow();
-        let routes = (state.routes.as_ref()).ok_or(error::COORDINATOR_NOT_AVAILABLE)?;
-        let number = routes.metadata().coordinator(group).number;
-        let route = routes.route(number).ok().flatten();
-        route
-            .and_then(|route| route.leader)
-            .ok_or(error::COORDINATOR_NOT_AVAILABLE)
-    }
-
-    /// [`Self::coordinator`], waiting until `deadline` while the group's
-    /// partition has no known leader, as an election leaves it briefly.
+    /// Kafka code why none is known by `deadline`.
     pub async fn coordinator_by(&self, group: &str, deadline: Instant) -> Result<NodeId, i16> {
-        loop {
-            let routes = self.state.borrow().routes.clone();
-            let Some(routes) = routes else {
-                return Err(error::COORDINATOR_NOT_AVAILABLE);
-            };
-            let generation = routes.generation();
-            let found = self.coordinator(group);
-            if found != Err(error::COORDINATOR_NOT_AVAILABLE) {
-                return found;
-            }
-            let changed = routes.changed_after(generation);
-            if !matches!(tokio::time::timeout_at(deadline, changed).await, Ok(Ok(()))) {
-                return self.coordinator(group);
-            }
-        }
+        self.leading.coordinator_by(group, deadline).await
     }
 
     /// Run `apply` on the coordinator of `group`, if this gateway is it.
@@ -158,24 +59,8 @@ impl Groups {
         group: &str,
         apply: impl FnOnce(&mut Coordinator, Instant) -> T,
     ) -> Result<T, i16> {
-        let mut state = self.state.borrow_mut();
-        let state = &mut *state;
-        let routes = (state.routes.as_ref()).ok_or(error::COORDINATOR_LOAD_IN_PROGRESS)?;
-        let number = routes.metadata().coordinator(group).number;
-        let applied = match state.led.get_mut(&number) {
-            // Not served yet: what the route says decides the answer.
-            None => Err(
-                match routes.route(number).ok().flatten().and_then(|r| r.leader) {
-                    Some(leader) if leader == self.local => error::COORDINATOR_LOAD_IN_PROGRESS,
-                    Some(_) => error::NOT_COORDINATOR,
-                    None => error::COORDINATOR_NOT_AVAILABLE,
-                },
-            ),
-            Some(Phase::Loading(_)) => Err(error::COORDINATOR_LOAD_IN_PROGRESS),
-            Some(Phase::Active(_, coordinator)) => Ok(apply(coordinator, Instant::now())),
-        };
-        self.woken.mark();
-        applied
+        let now = Instant::now();
+        (self.leading).with(group, |coordinator| apply(coordinator, now))
     }
 
     /// Answer a `JoinGroup` from `client`. It may wait for a rebalance.
@@ -284,211 +169,63 @@ impl Groups {
     /// Answer a `ListGroups`: the groups of the partitions this gateway's
     /// broker leads, or error 14 while one of them loads.
     pub fn list(&self, asked: &List<'_>) -> (i16, Vec<Listed>) {
-        let state = self.state.borrow();
         let mut listed = Vec::new();
-        for phase in state.led.values() {
-            match phase {
-                Phase::Loading(_) => return (error::COORDINATOR_LOAD_IN_PROGRESS, Vec::new()),
-                Phase::Active(_, coordinator) => {
-                    listed.extend(coordinator.list().filter(|group| asked.admits(group)));
-                }
-            }
+        let loaded = self.leading.each(|_, _, coordinator| {
+            listed.extend(coordinator.list().filter(|group| asked.admits(group)));
+        });
+        if loaded {
+            (error::NONE, listed)
+        } else {
+            (error::COORDINATOR_LOAD_IN_PROGRESS, Vec::new())
         }
-        (error::NONE, listed)
     }
 
-    /// Keep the groups until the future is dropped: follow the groups
-    /// topic's leaders, load and drop partitions, write records, and drive
-    /// the coordinators' timers.
+    /// Keep the groups until the future is dropped.
     pub async fn run(&self) -> Infallible {
-        let routes = self.resolve().await;
-        let keeping = &self.keeping;
-        let mut writing = Writing::new(self.links.clone(), keeping);
-        let mut loads: FuturesUnordered<Pin<Box<dyn Future<Output = Loaded>>>> =
-            FuturesUnordered::new();
-        let mut sweep = tokio::time::interval(keeping.sweep);
-        let mut done = Vec::new();
-        loop {
-            let generation = routes.generation();
-            let deadline = self.woken.drain(|| {
-                self.follow(&routes, &mut loads);
-                self.write(&mut writing);
-                self.deadline()
-            });
-            let due = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now));
-            tokio::select! {
-                changed = routes.changed_after(generation) => {
-                    if changed.is_err() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                }
-                Some(loaded) = loads.next() => self.loaded(loaded),
-                true = writing.next(&mut done) => self.written(&mut done),
-                () = due, if deadline.is_some() => self.tick(),
-                _ = sweep.tick() => self.sweep(),
-                () = self.woken.ready() => {}
-            }
-        }
+        self.leading.run(|| Coordinator::new(self.limits)).await
     }
+}
 
-    /// The groups topic's routes, once a broker gives them.
-    async fn resolve(&self) -> TopicRoutes {
-        loop {
-            let resolved = async {
-                let metadata = self.links.topic(topic::NAME).await?;
-                self.links.routes(metadata).await
-            };
-            match resolved.await {
-                Ok(routes) => {
-                    let count = routes.metadata().partition_count() as u32;
-                    for number in 0..count {
-                        let _ = routes.interest(number);
-                    }
-                    self.state.borrow_mut().routes = Some(routes.clone());
-                    return routes;
-                }
-                Err(failure) => {
-                    eprintln!(
-                        "ozzy-kafka: topic {}: no routes yet: {failure}",
-                        topic::NAME
-                    );
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-        }
-    }
-
-    /// Start loading the partitions this gateway's broker came to lead, and
-    /// drop those it lost. A partition without a known leader stays as it
-    /// is until one is known.
-    fn follow(
-        &self,
-        routes: &TopicRoutes,
-        loads: &mut FuturesUnordered<Pin<Box<dyn Future<Output = Loaded>>>>,
-    ) {
-        let count = routes.metadata().partition_count() as u32;
-        let mut state = self.state.borrow_mut();
-        for number in 0..count {
-            let route = routes.route(number).ok().flatten();
-            let leader = route.and_then(|route| Some((route.leader?, route.view)));
-            match leader {
-                Some((leader, view)) if leader == self.local => {
-                    let current = state.led.get(&number).map(Phase::lead);
-                    if current.is_none_or(|lead| lead.view != view) {
-                        state.loads += 1;
-                        let load = state.loads;
-                        // Dropping a coordinator ends its groups' waiting requests.
-                        state
-                            .led
-                            .insert(number, Phase::Loading(Lead { load, view }));
-                        let read = load::read(self.links.clone(), number, self.keeping.limits);
-                        let wait = self.keeping.load_wait;
-                        loads.push(Box::pin(async move {
-                            let read = tokio::time::timeout(wait, read).await;
-                            let read = read.unwrap_or_else(|_| Err("load timed out".to_owned()));
-                            if read.is_err() {
-                                tokio::time::sleep(LOAD_RETRY).await;
-                            }
-                            (number, load, read)
-                        }));
-                    }
-                }
-                // Dropping a coordinator ends its groups' waiting requests.
-                Some(_) => drop(state.led.remove(&number)),
-                None => {}
-            }
-        }
-    }
-
-    /// Serve a partition whose load finished, if it is still the one
-    /// loading. A failed load starts again, a moment after it failed.
-    fn loaded(&self, (number, load, read): Loaded) {
-        let mut state = self.state.borrow_mut();
-        let Some(&Phase::Loading(loading)) = state.led.get(&number) else {
-            return;
-        };
-        if loading.load != load {
-            return;
-        }
-        match read {
-            Ok(coordinator) => {
-                state
-                    .led
-                    .insert(number, Phase::Active(loading, Box::new(coordinator)));
-            }
-            Err(failure) => {
+impl Kept for Coordinator {
+    fn load(&mut self, now: Instant, read: &Record<'_>) {
+        match record::read(read.parts) {
+            Ok(Some(said)) => self.load(now, said, read.offset, read.bytes()),
+            Ok(None) => self.skip(read.bytes()),
+            Err(_) => {
                 eprintln!(
-                    "ozzy-kafka: topic {} partition {number}: load failed: {failure}",
-                    topic::NAME
+                    "ozzy-kafka: topic {} offset {}: damaged record skipped",
+                    NAME, read.offset
                 );
-                // Loaded again at the next pass.
-                state.led.remove(&number);
+                self.skip(read.bytes());
             }
         }
     }
 
-    /// Tell each record's coordinator what became of it, if it still
-    /// serves.
-    fn written(&self, done: &mut Vec<Written>) {
-        let now = Instant::now();
-        let mut state = self.state.borrow_mut();
-        for written in done.drain(..) {
-            let Written {
-                number,
-                load,
-                id,
-                confirmed,
-            } = written;
-            if let Some(Phase::Active(current, coordinator)) = state.led.get_mut(&number)
-                && current.load == load
-            {
-                coordinator.written(now, id, confirmed);
-            }
+    /// The coordinator knows what it wrote itself. Others write marks.
+    fn follow(&mut self, now: Instant, read: &Record<'_>) {
+        if record::marks(read.parts) {
+            Kept::load(self, now, read);
         }
     }
 
-    /// The earliest deadline of any coordinator.
+    fn take_writes(&mut self) -> Vec<Outgoing> {
+        self.take_writes()
+    }
+
+    fn written(&mut self, now: Instant, id: u64, offset: Option<u64>) {
+        self.written(now, id, offset);
+    }
+
     fn deadline(&self) -> Option<Instant> {
-        let state = self.state.borrow();
-        let active = state.led.values().filter_map(|phase| match phase {
-            Phase::Active(_, coordinator) => coordinator.deadline(),
-            Phase::Loading(_) => None,
-        });
-        active.min()
+        self.deadline()
     }
 
-    fn tick(&self) {
-        let now = Instant::now();
-        for phase in self.state.borrow_mut().led.values_mut() {
-            if let Phase::Active(_, coordinator) = phase {
-                coordinator.tick(now);
-            }
-        }
+    fn tick(&mut self, now: Instant) {
+        self.tick(now);
     }
 
-    fn sweep(&self) {
-        let wall = wall();
-        for phase in self.state.borrow_mut().led.values_mut() {
-            if let Phase::Active(_, coordinator) = phase {
-                coordinator.sweep(wall);
-            }
-        }
-    }
-
-    /// Queue every coordinator's records that are ready, and drop the
-    /// queued records of coordinators that are gone.
-    fn write(&self, writing: &mut Writing) {
-        let phases = &mut self.state.borrow_mut().led;
-        writing.retain(|number, load| {
-            matches!(phases.get(&number), Some(Phase::Active(lead, _)) if lead.load == load)
-        });
-        for (number, phase) in phases.iter_mut() {
-            if let Phase::Active(lead, coordinator) = phase {
-                for outgoing in coordinator.take_writes() {
-                    writing.queue(*number, lead.load, outgoing);
-                }
-            }
-        }
+    fn sweep(&mut self, wall: i64) {
+        self.sweep(wall);
     }
 }
 
@@ -498,14 +235,6 @@ async fn settled(committing: Committing, count: usize) -> Vec<i16> {
     committing
         .wait(|| vec![error::NOT_COORDINATOR; count])
         .await
-}
-
-/// The time now in Unix milliseconds.
-fn wall() -> i64 {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

@@ -112,6 +112,12 @@ impl Execution {
             Self::Recovery(_) => false,
         }
     }
+    pub(super) fn awaits_spare(&self, buffer: &super::AppendBuffer) -> bool {
+        match self {
+            Self::Normal(owner) => owner.awaits_spare(buffer),
+            Self::Recovery(_) => false,
+        }
+    }
     pub(super) fn close(&mut self) {
         match self {
             Self::Normal(owner) => owner.close(),

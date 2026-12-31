@@ -143,7 +143,7 @@ fn room(
     buffer: &crate::replica_journal::ProposalBuffer,
     snapshot: &ozzy_replication::ReplicaSnapshot,
 ) -> Option<bool> {
-    if !journal.validation_has_capacity(&buffer.0, snapshot.accepted.op) {
+    if !buffer.can_validate(journal, snapshot.accepted.op) {
         return None;
     }
     Some(

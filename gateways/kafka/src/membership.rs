@@ -9,6 +9,9 @@ use bytes::Bytes;
 /// Key type of a group in `FindCoordinator`.
 pub const GROUP_KEY: i8 = 0;
 
+/// The key type of a transactional ID.
+pub const TRANSACTION_KEY: i8 = 1;
+
 /// A `FindCoordinator` request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Find<'a> {

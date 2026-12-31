@@ -1,4 +1,6 @@
 use super::*;
+use crate::api::sentinel;
+use crate::groups::record::Said;
 use crate::membership::Leaving;
 use bytes::Bytes;
 use std::time::Duration;
@@ -20,7 +22,10 @@ impl Coordinator {
     /// The group images to store, read back from the records to write.
     fn take_images(&mut self) -> Vec<Taken> {
         let read = |outgoing: Outgoing| match crate::groups::record::read(&outgoing.parts) {
-            Ok(Some((_, Some(Value::Group(image))))) => Taken(outgoing.id, image),
+            Ok(Some(Said {
+                value: Some(Value::Group(image)),
+                ..
+            })) => Taken(outgoing.id, image),
             other => panic!("not an image: {other:?}"),
         };
         self.take_writes().into_iter().map(read).collect()
@@ -28,7 +33,7 @@ impl Coordinator {
 
     /// Whether `taken` was stored.
     fn stored(&mut self, now: Instant, taken: &Taken, ok: bool) {
-        self.written(now, taken.0, ok);
+        self.written(now, taken.0, ok.then_some(taken.0));
     }
 }
 
@@ -693,3 +698,4 @@ fn members_take_a_bounded_number_of_bytes() {
 
 mod deleting;
 mod offsets;
+mod transactions;

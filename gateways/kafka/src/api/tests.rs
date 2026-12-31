@@ -83,6 +83,7 @@ pub(crate) fn advertised() -> Vec<[i16; 3]> {
 /// A gateway on a trusted network, without a groups topic.
 const OFFERED: Offered = Offered {
     groups: false,
+    transactions: false,
     sasl: false,
 };
 
@@ -102,6 +103,13 @@ pub(crate) fn advertised_with_groups() -> Vec<[i16; 3]> {
     ];
     rows.splice(4..4, groups);
     rows.extend([[42, 0, 2], [47, 0, 0]]);
+    rows.sort_unstable();
+    rows
+}
+
+/// The rows of `rows` with those of a gateway with a transactions topic.
+pub(crate) fn with_transactions(mut rows: Vec<[i16; 3]>) -> Vec<[i16; 3]> {
+    rows.extend([[24, 0, 3], [25, 0, 3], [26, 0, 3], [28, 0, 3]]);
     rows.sort_unstable();
     rows
 }
@@ -148,7 +156,13 @@ fn a_header_is_read_in_every_advertised_version() {
                     | Api::SyncGroup
                     | Api::DescribeConfigs
                     | Api::DeleteTopics => 4,
-                    Api::FindCoordinator | Api::ApiVersions | Api::ListGroups => 3,
+                    Api::FindCoordinator
+                    | Api::ApiVersions
+                    | Api::ListGroups
+                    | Api::AddPartitionsToTxn
+                    | Api::AddOffsetsToTxn
+                    | Api::EndTxn
+                    | Api::TxnOffsetCommit => 3,
                     Api::InitProducerId
                     | Api::DeleteGroups
                     | Api::SaslAuthenticate
@@ -212,17 +226,25 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
             versions_answer(&mut reader, version),
             (error::NONE, advertised())
         );
-        // With a groups topic the group APIs are listed too, and those that
-        // sign in where users do.
-        for sasl in [false, true] {
+        // With a groups topic the group APIs are listed too, those about
+        // transactions with a topic for them, and those that sign in where
+        // users do.
+        for (transactions, sasl) in [(false, false), (false, true), (true, false)] {
             let mut out = Vec::new();
             let mut writer = begin(&mut out, 9, false);
-            let offered = Offered { groups: true, sasl };
+            let offered = Offered {
+                groups: true,
+                transactions,
+                sasl,
+            };
             write_versions(&mut writer, version, error::NONE, offered);
             seal(&mut out);
             let mut reader = framed(&out);
             assert_eq!(reader.i32(), Ok(9));
             let mut expected = advertised_with_groups();
+            if transactions {
+                expected = with_transactions(expected);
+            }
             if sasl {
                 expected = with_sasl(expected);
             }
@@ -235,7 +257,8 @@ fn an_api_versions_answer_lists_what_the_gateway_answers() {
         .iter()
         .map(|api| [api.key(), api.versions().0, api.versions().1])
         .collect();
-    assert_eq!(rows, with_sasl(advertised_with_groups()));
+    let all = with_sasl(with_transactions(advertised_with_groups()));
+    assert_eq!(rows, all);
     assert!(rows.is_sorted());
 }
 

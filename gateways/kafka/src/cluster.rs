@@ -4,8 +4,10 @@
 //! gives the same answer.
 
 mod brokers;
+mod produced;
 
 pub use brokers::Brokers;
+pub use produced::Produced;
 
 use crate::altering::{Alter, Altered};
 use crate::api::{error, sentinel};
@@ -14,17 +16,19 @@ use crate::catalog::{Catalog, Class};
 use crate::configs;
 use crate::fetch::{Asked, Listed};
 use crate::metadata::{Partition, Request, Response, Topic};
-use crate::produce::{self, Appended};
+use crate::produce;
 use crate::rights::Rights;
 use crate::routes::Routes;
+use crate::sequences::{Numbered, Sequences};
 use crate::topics::{Create, Created, Delete, Deleted, Grow, Grown};
-use crate::writers::{Admitted, Led, Producing, Writers};
+use crate::transactions;
+use crate::writers::{Admitted, Led, Producing, Staging, Target, Writers};
 use ozzy::{
-    BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
+    BrokerLinkError, BrokerLinks, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
     TopicReader, TopicReaderConfig, TopicReaderError, admin::Admin, nack, replicated::TopicRoutes,
 };
 use ozzy_proto::access::TopicRight;
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
@@ -65,6 +69,8 @@ pub struct View {
     pub gateways: Vec<(NodeId, String)>,
     /// The topics of the deployment, with their configs.
     pub topics: Vec<(String, configs::Topic)>,
+    /// Whether the deployment has a transactions topic.
+    pub transactions: bool,
     /// What topics created at run time have.
     pub class: Class,
     /// Topics whose routes stay cached.
@@ -93,74 +99,6 @@ impl std::fmt::Display for ViewError {
 
 impl std::error::Error for ViewError {}
 
-/// The admitted batches of one Produce request, each partition's or the
-/// Kafka code it was refused with.
-#[derive(Debug)]
-pub struct Produced<'c, 'a> {
-    cluster: &'c Cluster,
-    /// Whether the producer wants an answer: not with `acks=0`.
-    answered: bool,
-    deadline: Instant,
-    topics: Vec<(&'a str, Admissions)>,
-}
-
-/// Each partition's index and its admitted batch, or the Kafka code it
-/// was refused with.
-type Admissions = Vec<(i32, Result<Admitted, i16>)>;
-
-impl<'a> Produced<'_, 'a> {
-    /// Whether a producer that wants no answer had a partition refused.
-    pub fn refused_unanswered(&self) -> bool {
-        let refused = |(_, admitted): &(i32, Result<Admitted, i16>)| admitted.is_err();
-        !self.answered && (self.topics.iter()).any(|(_, partitions)| partitions.iter().any(refused))
-    }
-
-    /// Wait for the brokers to confirm every admitted batch, until the
-    /// request's timeout. `None` when the producer wants no answer: its
-    /// batches still hold their decoded bytes until they are confirmed.
-    pub async fn answer(self) -> Option<Vec<(&'a str, Vec<Appended>)>> {
-        let answered = self.answered;
-        let mut answer = Vec::with_capacity(self.topics.len());
-        for (name, partitions) in self.topics {
-            let mut appended = Vec::with_capacity(partitions.len());
-            for (index, admitted) in partitions {
-                let confirmed = match admitted {
-                    Ok(admitted) => {
-                        let writers = &self.cluster.writers;
-                        Self::confirmed(writers, name, &admitted, self.deadline).await
-                    }
-                    Err(code) => Err(code),
-                };
-                appended.push(Appended {
-                    index,
-                    error: confirmed.err().unwrap_or(error::NONE),
-                    base_offset: confirmed.unwrap_or(sentinel::NO_OFFSET),
-                });
-            }
-            answer.push((name, appended));
-        }
-        answered.then_some(answer)
-    }
-
-    /// Wait for one partition's confirmation. Gives its first offset.
-    async fn confirmed(
-        writers: &Writers,
-        name: &str,
-        admitted: &Admitted,
-        deadline: Instant,
-    ) -> Result<i64, i16> {
-        match tokio::time::timeout_at(deadline, admitted.confirmed()).await {
-            Ok(Ok(base)) => Ok(base),
-            Ok(Err(failure)) => {
-                writers.close(name, admitted, &failure);
-                Err(error::REQUEST_TIMED_OUT)
-            }
-            // The records stay with the writer. Their outcome is unknown.
-            Err(_) => Err(error::REQUEST_TIMED_OUT),
-        }
-    }
-}
-
 /// Answers questions about the cluster from the SDK's links.
 #[derive(Debug)]
 pub struct Cluster {
@@ -169,6 +107,7 @@ pub struct Cluster {
     catalog: Catalog,
     routes: Routes,
     leader_wait: Duration,
+    transactions: bool,
     writers: Writers,
     readers: Semaphore,
 }
@@ -192,6 +131,7 @@ impl Cluster {
             brokers,
             catalog: Catalog::new(view.topics, admin, view.class),
             leader_wait: view.leader_wait,
+            transactions: view.transactions,
             readers: Semaphore::new(readers.min(Semaphore::MAX_PERMITS)),
         })
     }
@@ -345,15 +285,21 @@ impl Cluster {
     }
 
     /// Admit every partition's batch of a Produce request, in request
-    /// order. [`Produced::answer`] waits for the brokers to confirm them.
+    /// order, if they follow those of the connection's `sequences`.
+    /// [`Produced::answer`] waits for the brokers to confirm them.
     pub async fn produce<'a>(
         &self,
         request: &produce::Request<'a>,
         rights: &Rights,
+        sequences: &Rc<Sequences>,
     ) -> Produced<'_, 'a> {
+        sequences.next_request();
         let deadline = self.writers.deadline(request.timeout_ms);
+        let usable = |id| self.transactions && rights.uses(id);
         let refused = match request.acks {
-            _ if request.transactional => Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
+            _ if !request.transaction.is_none_or(usable) => {
+                Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED)
+            }
             sentinel::ACKS_ALL..=1 => None,
             _ => Some(error::INVALID_REQUIRED_ACKS),
         };
@@ -363,28 +309,31 @@ impl Cluster {
             let refused = refused.or((!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED));
             let mut partitions = Vec::with_capacity(asked.len());
             for partition in asked {
-                let admitted = match refused {
-                    Some(code) => Err(code),
-                    None => self.admit(name, partition, deadline).await,
+                let admitted = if let Some(code) = refused {
+                    Err(code)
+                } else {
+                    let to = (*name, request.transaction);
+                    self.admit(to, partition, sequences, deadline).await
                 };
                 partitions.push((partition.index, admitted));
             }
             topics.push((*name, partitions));
         }
         Produced {
-            cluster: self,
+            writers: &self.writers,
             answered: request.acks != 0,
             deadline,
             topics,
         }
     }
 
-    /// Check and admit one partition's records. Only the gateway beside
-    /// the partition's leader takes them.
+    /// Check and admit one partition's records of this topic, by the producer
+    /// with this transactional ID.
     async fn admit(
         &self,
-        name: &str,
+        to: (&str, Option<&str>),
         partition: &produce::Partition<'_>,
+        sequences: &Rc<Sequences>,
         deadline: Instant,
     ) -> Result<Admitted, i16> {
         let read = batch::batches(partition.records.unwrap_or_default());
@@ -393,8 +342,46 @@ impl Cluster {
         let [batch] = &batches[..] else {
             return Err(error::INVALID_RECORD);
         };
-        let led = self.led(name, partition.index, deadline).await?;
-        self.writers.admit(name, led, batch, deadline).await
+        let producer = batch.producer;
+        let numbered = producer.map(|sent| sequences.batch(to.0, partition.index, sent));
+        let target = self.target(to, partition.index, batch.transactional, deadline);
+        let admitted = async {
+            let to = target.await?;
+            (self.writers)
+                .admit(to, batch, numbered.as_ref(), deadline)
+                .await
+        };
+        match admitted.await {
+            Ok(admitted) => Ok(admitted.of(numbered)),
+            Err(code) => {
+                numbered.iter().for_each(Numbered::refused);
+                Err(code)
+            }
+        }
+    }
+
+    /// Where a batch for partition `index` goes. Only the gateway beside the
+    /// partition's leader takes it.
+    async fn target<'t>(
+        &self,
+        (name, transaction): (&'t str, Option<&'t str>),
+        index: i32,
+        transactional: bool,
+        deadline: Instant,
+    ) -> Result<Target<'t>, i16> {
+        let led = self.led(name, index, deadline).await?;
+        Ok(match transaction {
+            _ if !transactional => Target::Topic(name, led),
+            None => return Err(batch::Invalid::Transactional.code()),
+            Some(id) => Target::Staged(Staging {
+                led: (self.routes)
+                    .coordinator(transactions::NAME, id, deadline)
+                    .await?,
+                id,
+                topic: name,
+                partition: index,
+            }),
+        })
     }
 
     /// Partition `index` of topic `name`, if this gateway's broker leads it.
@@ -423,6 +410,11 @@ impl Cluster {
                 return Err(error::LEADER_NOT_AVAILABLE);
             }
         }
+    }
+
+    /// Whether the gateway has a transactions topic.
+    pub const fn transacts(&self) -> bool {
+        self.transactions
     }
 
     /// How long the gateway waits for a leader or a reader's subscription.
@@ -552,28 +544,5 @@ impl Cluster {
             Start::Timestamp(at) => listed(at, offset),
             _ => listed(sentinel::NO_TIMESTAMP, offset),
         }
-    }
-
-    /// The answer to an `InitProducerId`: the code and the new ID. The
-    /// gateway has no transactions.
-    pub fn init_producer(transactional: bool) -> (i16, i64) {
-        if transactional {
-            (
-                error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
-                sentinel::NO_PRODUCER_ID,
-            )
-        } else {
-            (error::NONE, Self::producer_id())
-        }
-    }
-
-    /// A new ID for an idempotent producer: positive and random, so no
-    /// two gateways give the same.
-    fn producer_id() -> i64 {
-        let id = MessageId::new();
-        // The half of a UUIDv7 without its time.
-        let mut random = [0; 8];
-        random.copy_from_slice(&id.as_bytes()[8..]);
-        (i64::from_be_bytes(random) & i64::MAX).max(1)
     }
 }

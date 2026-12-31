@@ -24,6 +24,7 @@ pub(in crate::server::tests) fn commit_of<'a>(
         generation,
         member,
         instance: None,
+        transaction: None,
         topics: vec![(TOPIC, vec![partition(0), partition(1)])],
     }
 }
@@ -75,6 +76,7 @@ impl Client {
         let asked = [FetchGroup {
             group,
             topics: Some(vec![(TOPIC, vec![0, 1])]),
+            stable: false,
         }];
         loop {
             let answer = self
@@ -239,7 +241,7 @@ async fn offsets_are_committed_fetched_and_kept_across_a_gateway_restart() {
 async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
     let (fixture, listener) = fixture(with_groups_topic(DeploymentMode::Single).await).await;
     let (links, cluster, other) = gateway(&fixture.brokers, 0).await;
-    let groups = Groups::new(fixture.links.clone(), fixture.brokers.node(0), keeping());
+    let groups = fresh(&fixture);
     let addresses = [listener.local_addr().unwrap(), other.local_addr().unwrap()];
     let workers = vec![(listener, &fixture.cluster), (other, &cluster)];
     let test = async {
@@ -260,7 +262,7 @@ async fn every_worker_of_a_gateway_reaches_its_one_coordinator() {
     };
     let bounded = tokio::time::timeout(Duration::from_secs(60), test);
     tokio::select! {
-        never = serve_grouped(&fixture, workers, &groups, OPEN, Limits::default()) => match never {},
+        never = serve_grouped(&fixture, workers, (&groups, None), OPEN, Limits::default()) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
     }
     drop(cluster);
@@ -306,10 +308,8 @@ async fn the_next_leader_s_gateway_serves_the_committed_offsets() {
 async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
     let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     // Shorter than the election that ends the coordinator's lead.
-    let keeping = Keeping {
-        store_wait: Duration::from_millis(300),
-        ..keeping()
-    };
+    let mut keeping = keeping();
+    keeping.sending.wait = Duration::from_millis(300);
     with_three_keeping(&fixture, &keeping, async |addresses, groups| {
         loop {
             let (group, joined, first) = led_group(&fixture, addresses, groups).await;
@@ -327,7 +327,7 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
                 continue;
             }
             assert_eq!(codes, [error::COORDINATOR_NOT_AVAILABLE; 2]);
-            assert!(waited >= keeping.store_wait, "answered after {waited:?}");
+            assert!(waited >= keeping.sending.wait, "answered after {waited:?}");
             break;
         }
     })
@@ -339,13 +339,9 @@ async fn a_commit_the_brokers_never_confirm_fails_after_the_store_wait() {
 async fn a_record_that_waits_to_be_sent_holds_up_no_other_group() {
     let (fixture, _listener) = fixture(with_groups_topic(DeploymentMode::Three).await).await;
     // One unconfirmed record fills the writer: the next one waits for room.
-    let mut writer = keeping().writer;
-    writer.pending_bytes = Some(1);
-    let keeping = Keeping {
-        writer,
-        store_wait: Duration::from_secs(10),
-        ..keeping()
-    };
+    let mut keeping = keeping();
+    keeping.sending.writer.pending_bytes = Some(1);
+    keeping.sending.wait = Duration::from_secs(10);
     with_three_keeping(&fixture, &keeping, async |addresses, groups| {
         // On a slow machine an election can move the lead at any time. Then
         // the try says nothing, and the next one takes groups of its own.

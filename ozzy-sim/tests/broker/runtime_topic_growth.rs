@@ -361,6 +361,7 @@ async fn a_broker_that_loses_power_while_a_topic_grows_finishes_that_at_restart(
                 ..spec(1, "created")
             };
             assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));
+            settled(&cluster.brokers, &[ready(&topic, 1)]).await;
             let client = links(&cluster).await;
             let mut written = write(&client, "created", 0, 6).await;
             client.shutdown().await.unwrap();

@@ -241,7 +241,7 @@ fn a_batch_the_gateway_cannot_append_says_why() {
     for codec in [5, 6, 7] {
         assert_eq!(attributes(codec), Err(Invalid::Codec), "codec {codec}");
     }
-    assert_eq!(attributes(0x10), Err(Invalid::Transactional));
+    assert_eq!(attributes(0x30), Err(Invalid::Transactional));
     assert_eq!(attributes(0x20), Err(Invalid::Transactional));
     // Log append time is the broker's business, not a reason to refuse.
     assert_eq!(attributes(0x08), Ok(vec![3]));

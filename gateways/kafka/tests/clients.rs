@@ -4,7 +4,8 @@
 //! with every codec it is given, then reads every partition back from its
 //! start without a consumer group. Then two members of a consumer group
 //! read them in turn: the second resumes where the first committed, and
-//! admin clients delete the group. One run signs every client in over TLS,
+//! admin clients delete the group. Last, each has transactions: aborted,
+//! committed with offsets, and fenced by a second producer. One run signs every client in over TLS,
 //! with each mechanism between them. A fault run kills a group member and
 //! stops the broker beside the group's coordinator.
 //! `scripts/check-kafka.sh` builds the clients and runs this target.
@@ -18,8 +19,8 @@ use ozzy::{
     deployment::admin_address,
 };
 use ozzy_config::DeploymentMode;
-use ozzy_kafka::groups::topic::{self, Declared};
-use ozzy_kafka::{Settings, catalog::Class, configs, gateway::Gateway, tls::Files};
+use ozzy_kafka::{Settings, catalog::Class, configs, declared::Declared, gateway::Gateway};
+use ozzy_kafka::{groups, tls::Files, transactions};
 use ozzy_sim::broker::{Cluster, network};
 use std::{num::NonZeroUsize, path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -111,18 +112,18 @@ async fn set_principals(brokers: &Cluster, admin: &SecretKey, gateway: &SecretKe
         observe: true,
         ..Principal::default()
     };
-    // The groups topic only by its name.
-    let own = || vec!["*".parse().unwrap(), "kafka-groups".parse().unwrap()];
+    // Their own topics only by their names.
+    let own = || ["*", groups::NAME, transactions::NAME].map(|name| name.parse().unwrap());
     let gateways = Principal {
         name: "gateways".into(),
         keys: vec![gateway.public()],
-        read: own(),
-        write: own(),
+        read: own().into(),
+        write: own().into(),
         gateway: true,
         ..rights.clone()
     };
-    // Their topic, those they create, and nothing else: the groups topic is
-    // the gateways' own.
+    // Their topic, those they create, and nothing else: the topics of groups
+    // and transactions are the gateways' own.
     let read = [
         TOPIC,
         "franz-*",
@@ -182,10 +183,10 @@ async fn run(name: &str, command: &[String], bootstrap: &str, user: Option<&User
     );
 }
 
-/// A groups topic shaped like the test topic, retained by bytes only, and
-/// room for topics the clients create through admin endpoints. The
+/// The gateways' own topics, shaped like the test topic and retained by bytes
+/// only, and room for topics the clients create through admin endpoints. The
 /// gateways have OMQ contexts of their own, so the endpoints are IPC.
-fn declare_groups(deployment: &mut ozzy_config::Deployment) {
+fn declare_own(deployment: &mut ozzy_config::Deployment) {
     let declared = &deployment.topics[TOPIC];
     deployment.runtime_topics = Some(ozzy_config::TopicClass {
         max_topics: 4,
@@ -203,14 +204,16 @@ fn declare_groups(deployment: &mut ozzy_config::Deployment) {
         max_age_secs: None,
         max_bytes: Some(8 * kept.segment_bytes),
     };
-    deployment.topics.insert(topic::NAME.to_owned(), kept);
+    for name in [groups::NAME, transactions::NAME] {
+        deployment.topics.insert(name.to_owned(), kept.clone());
+    }
 }
 
-/// [`declare_groups`], and the fault driver's `orders-steady`: the test
+/// [`declare_own`], and the fault driver's `orders-steady`: the test
 /// topic with deduplication, so that an idempotent producer's retries are
 /// stored once.
 fn declare_deduplicated(deployment: &mut ozzy_config::Deployment) {
-    declare_groups(deployment);
+    declare_own(deployment);
     let mut steady = deployment.topics[TOPIC].clone();
     steady.deduplication = Some(ozzy_config::TopicDeduplication {
         window_millis: 30_000,
@@ -267,18 +270,13 @@ async fn configure(
                     created: false,
                 }
             })],
-            // Routes of the groups topic and of created topics too.
+            // Routes of the gateways' own topics and of created topics too.
             partitions: (deployment.topics.values())
                 .map(|topic| topic.partitions as usize)
                 .sum::<usize>()
                 + (deployment.runtime_topics.as_ref()).map_or(0, |class| class.max_partitions),
-            groups: Some(Declared {
-                partitions: deployment.topics[topic::NAME].partitions,
-                segment_bytes: deployment.topics[topic::NAME].segment_bytes,
-                max_age_secs: None,
-                max_bytes: deployment.topics[topic::NAME].retention.max_bytes,
-                delayed: false,
-            }),
+            groups: Some(Declared::from(&deployment.topics[groups::NAME])),
+            transactions: Some(Declared::from(&deployment.topics[transactions::NAME])),
             admin: admin_address(deployment, name, key).unwrap(),
             class,
             users: user.map(User::files),
@@ -353,10 +351,10 @@ async fn every_client(mode: DeploymentMode, trust: Trust) {
     let admin = SecretKey::generate();
     let user = matches!(trust, Trust::Users).then(User::new);
     let (brokers, key) = if matches!(trust, Trust::Everybody) {
-        let network = network::cluster_configured(mode, "tcp", BYTES, None, declare_groups);
+        let network = network::cluster_configured(mode, "tcp", BYTES, None, declare_own);
         (network.await, None)
     } else {
-        let network = network::cluster_keyed(mode, BYTES, admin.public(), declare_groups);
+        let network = network::cluster_keyed(mode, BYTES, admin.public(), declare_own);
         (network.await, Some(admin.clone()))
     };
     let key = match &user {

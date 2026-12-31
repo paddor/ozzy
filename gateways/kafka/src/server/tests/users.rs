@@ -7,7 +7,6 @@ use super::topics::administered;
 use super::*;
 use crate::api::tests::{advertised_with_groups, with_sasl};
 use crate::batch::tests::encode;
-use crate::groups::Groups;
 use crate::sasl::Mechanism;
 use crate::scram::{Hash, tests::Client as ScramClient};
 use crate::server::signin::SignIn;
@@ -67,11 +66,8 @@ async fn guarded(
     publisher.publish(Some(Users::new(rows)));
     let door = SignIn::new(current, directory.clone(), &SecretKey::generate());
     let door = Door::Users(Box::new(door));
-    let groups = Groups::new(
-        fixture.links.clone(),
-        fixture.brokers.node(0),
-        super::groups::keeping(),
-    );
+    let groups = super::groups::fresh(&fixture);
+    let transactions = super::transactions::new(&fixture);
     let guarded = Guarded {
         fixture: &fixture,
         connector,
@@ -80,7 +76,7 @@ async fn guarded(
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&guarded));
     let workers = vec![(listener, &fixture.cluster)];
     tokio::select! {
-        never = serve_grouped(&fixture, workers, &groups, (&door, Some(directory)), limits) => match never {},
+        never = serve_grouped(&fixture, workers, (&groups, Some(&transactions)), (&door, Some(directory)), limits) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
     }
     fixture.shutdown().await;
@@ -442,6 +438,52 @@ async fn a_user_uses_the_groups_its_rights_name() {
             assert_eq!(nobody.list_groups().await, (error::NONE, vec![]));
         },
     )
+    .await;
+}
+
+/// A transactional ID needs the right of a group with its name. What is written
+/// and committed under it needs the same rights as without a transaction.
+#[tokio::test(flavor = "current_thread")]
+async fn a_user_uses_the_transactional_ids_its_rights_name() {
+    use super::groups::offsets::commit_of;
+    let brokers = super::transactions::brokers(DeploymentMode::Single).await;
+    let mut billing = user("billing", "b", TOPIC);
+    billing.principal.write = vec![TOPIC.parse().unwrap()];
+    billing.principal.groups = vec!["billing-*".parse().unwrap()];
+    guarded(brokers, [billing], Limits::default(), async |gateway| {
+        let mut client = gateway.signed_in("billing", "b").await;
+        let denied = error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED;
+        assert_eq!(client.start("other", None).await, Err(denied));
+        let by = client.start("billing-1", None).await.unwrap();
+        let (own, other) = (("billing-1", by), ("other", by));
+        let topic = [(TOPIC, vec![0])];
+        assert_eq!(client.add_partitions(other, &topic).await, [denied]);
+        assert_eq!(client.add_offsets(other, "billing-1").await, denied);
+        assert_eq!(client.end("other", by, true).await, denied);
+        let mut commit = commit_of("billing-1", sentinel::NO_GENERATION, "", 5);
+        commit.transaction = Some((by.producer, by.epoch));
+        assert_eq!(client.commit_with("other", &commit).await, [denied; 2]);
+        let good = encode(None, 0, 1, &sample("one"));
+        let records = [(TOPIC, vec![(0, Some(&good[..]))])];
+        let settings = (Some("other"), sentinel::ACKS_ALL, 1000);
+        let answer = client.produce_with(9, settings, &records).await;
+        assert_eq!(answer[0].1[0].error, denied);
+
+        let hidden = [(TOPIC, vec![0]), ("audit", vec![0]), (GROUPS, vec![0])];
+        let expected = [
+            error::OPERATION_NOT_ATTEMPTED,
+            error::TOPIC_AUTHORIZATION_FAILED,
+            error::UNKNOWN_TOPIC_OR_PARTITION,
+        ];
+        assert_eq!(client.add_partitions(own, &hidden).await, expected);
+        let group = client.add_offsets(own, "other").await;
+        assert_eq!(group, error::GROUP_AUTHORIZATION_FAILED);
+        assert_eq!(client.add_partitions(own, &topic).await, [error::NONE]);
+        assert_eq!(client.add_offsets(own, "billing-1").await, error::NONE);
+        let codes = client.commit_with("billing-1", &commit).await;
+        assert_eq!(codes, [error::NONE; 2]);
+        assert_eq!(client.end("billing-1", by, true).await, error::NONE);
+    })
     .await;
 }
 

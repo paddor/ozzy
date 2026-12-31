@@ -79,6 +79,8 @@ pub struct Record<'a> {
 pub struct Batch<'a> {
     /// The batch's idempotent producer, if it has one.
     pub producer: Option<Producer>,
+    /// Whether the batch is part of a transaction.
+    pub transactional: bool,
     /// How the records are compressed.
     pub codec: Codec,
     base_timestamp: i64,
@@ -86,6 +88,13 @@ pub struct Batch<'a> {
     /// The records as the producer sent them.
     records: &'a [u8],
 }
+
+/// Attribute bit: the batch is part of a transaction.
+const TRANSACTIONAL: i16 = 0x10;
+
+/// Attribute bit: the batch says how a transaction ended. Only brokers write
+/// those.
+const CONTROL: i16 = 0x20;
 
 /// The smallest record: its length, attributes, two deltas, two null
 /// lengths, and a header count.
@@ -113,7 +122,7 @@ impl<'a> Batch<'a> {
         }
         let attributes = batch.i16()?;
         let codec = Codec::of(attributes)?;
-        if attributes & 0x30 != 0 {
+        if attributes & CONTROL != 0 {
             return Err(Invalid::Transactional);
         }
         let _last_offset_delta = batch.i32()?;
@@ -122,6 +131,7 @@ impl<'a> Batch<'a> {
         let (id, epoch, sequence) = (batch.i64()?, batch.i16()?, batch.i32()?);
         let count = batch.i32()?;
         Ok(Self {
+            transactional: attributes & TRANSACTIONAL != 0,
             producer: (id >= 0).then_some(Producer {
                 id,
                 epoch,
