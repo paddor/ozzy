@@ -195,6 +195,12 @@ async fn work(links: BrokerLinks, member: ConsumerMemberId) -> Result<(), Box<dy
 
 - Keep `member` stable across restarts of one worker.
 - Unacknowledged records go to the partition's next owner: at-least-once.
+- A topic may get more partitions while its clients run. A `SharedTopicWriter` then
+  spreads keys over all of them. A `TopicReader` of the whole topic and a
+  `GroupReader` read the added ones from their first record. Give
+  `client::Config::new`, or `maximum_partitions` with the `append` and `reader`
+  limits, room for the partitions a topic may get: a client without it fails its
+  next call.
 - `BrokerLinks::inspect_group` shows members and partition ownership.
 - `BrokerLinks::delete_group` fences members, drops cursors, and frees the
   name. Its readers stop with `GroupReaderError::Deleted`.

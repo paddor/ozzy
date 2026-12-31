@@ -79,7 +79,7 @@ public record ClientConfig(
     /**
      * Capacity shared across this client's handles.
      *
-     * @param partitions maximum topic partitions
+     * @param partitions maximum topic partitions, with those the topics may get later
      * @param producers reserved producer handles
      * @param consumers reserved consumer handles
      * @param readerQueueMessages OMQ receive window, 1 through 64

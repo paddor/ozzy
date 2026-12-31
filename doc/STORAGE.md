@@ -53,7 +53,8 @@ record of the log: IDs, members, store, class sizes, and state.
 
 A partition of a topic created at run time is such a log. Its record also
 holds the topic: ID, name, partition count and number, partitioner seed,
-and policies. A broker lists its created topics from these records.
+and policies, and for a topic that got more partitions, how many it was created
+with. A broker lists its created topics from these records.
 
 The record of a catalog or created topic that started in an
 [expansion](REPLICATION.md#expanding-a-single-broker) names the source, and
@@ -230,11 +231,13 @@ part. General descriptors use:
   refuses it.
 - `DedupWatermark` (kind 11): partition incarnation, owner epoch `u64`, logical
   milliseconds `u64`.
-- `GroupPlan` (kind 12): format `u8` (1), coordinator and group incarnations,
+- `GroupPlan` (kind 12): format `u8` (1 or 2), coordinator and group incarnations,
   name, expected and new revision, creation selector (`u8` tag, `u64`), members
   sorted by ID (member, node, join ID), one target per topic partition in
   numeric order (partition, last changing revision, desired member, prior
-  member; each member optional), operation ID.
+  member; each member optional), operation ID. Format 2 is that of a topic that got
+  partitions after the group was created. It ends with how many targets, the first
+  ones, the group was created with, `u32`.
 - `GroupDelete` (kind 13): format `u8` (1), coordinator and group incarnations,
   the committed revision it retires, operation ID.
 - `CreatePartition` stores the dedup window, then the maximum delay, as
