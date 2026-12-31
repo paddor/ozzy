@@ -68,13 +68,13 @@ pub(super) fn parse(
     if !all.into_iter().all(|endpoint| used.insert(endpoint)) {
         return Err(error("frontend endpoints must be distinct"));
     }
-    let base = |limits| Base {
+    let base = |limits, security| Base {
         local: plan.local,
         limits,
-        security: plan.security.cloned(),
+        security,
     };
     let clients = ClientBindings {
-        base: base(plan.limits),
+        base: base(plan.limits, plan.security.cloned()),
         grants: plan.admission.readers.clone(),
         main: parsed(clients)?,
         beside: match &endpoints.local {
@@ -86,8 +86,10 @@ pub(super) fn parse(
         return Ok((clients, None));
     };
     let [peer, follower] = parsed([peer, follower])?;
+    let security = plan.security.cloned();
+    let security = security.map(BrokerSecurity::without_clients);
     let brokers = BrokerBindings {
-        base: base(plan.broker_limits),
+        base: base(plan.broker_limits, security),
         followers: plan.admission.followers.clone(),
         peer,
         follower,

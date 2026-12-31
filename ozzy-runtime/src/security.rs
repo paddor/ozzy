@@ -25,7 +25,8 @@ pub struct BrokerSecurity {
 #[derive(Clone, Debug)]
 struct Admission {
     brokers: Arc<BTreeMap<NodeId, PublicKey>>,
-    policy: SharedPolicy,
+    /// The clients. A socket for the other brokers has none.
+    policy: Option<SharedPolicy>,
     refusals: Arc<Refusals>,
 }
 
@@ -40,10 +41,18 @@ impl BrokerSecurity {
             key,
             admission: Admission {
                 brokers,
-                policy,
+                policy: Some(policy),
                 refusals: Arc::default(),
             },
         }
+    }
+
+    /// The same for sockets that only the other brokers may connect to, so that
+    /// clients cannot take the places of brokers there.
+    #[must_use]
+    pub fn without_clients(mut self) -> Self {
+        self.admission.policy = None;
+        self
     }
 
     /// The broker's own key.
@@ -99,7 +108,7 @@ impl Admission {
         };
         match self.brokers.get(&node) {
             Some(broker) => broker == key,
-            None => self.policy.current().admits(key, node),
+            None => (self.policy.as_ref()).is_some_and(|it| it.current().admits(key, node)),
         }
     }
 
@@ -114,11 +123,15 @@ impl Admission {
     /// Why the holder of `key` is refused under `identity`. `None` before the
     /// catalog was read, if it may be a principal's. It tries again.
     fn refusal(&self, key: &PublicKey, identity: Option<&[u8]>) -> Option<&'static str> {
-        let policy = self.policy.current();
         let node = identity.and_then(decode_peer_identity);
         if node.is_some_and(|node| self.brokers.contains_key(&node)) {
-            Some("it says it is a broker, but that has another `public_key` here")
-        } else if policy.holds(key) {
+            return Some("it says it is a broker, but that has another `public_key` here");
+        }
+        let Some(policy) = &self.policy else {
+            return Some("it is no broker, and only brokers may use this endpoint");
+        };
+        let policy = policy.current();
+        if policy.holds(key) {
             Some("it uses the identity of another key")
         } else {
             let whose = "no broker, admin, or principal has that key";

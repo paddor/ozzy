@@ -21,7 +21,7 @@ fn an_identity_needs_the_key_it_belongs_to() {
     let policy = SharedPolicy::new(policy(&[client]));
     let admission = Admission {
         brokers: Arc::new([(node, broker), (label, broker)].into()),
-        policy: policy.clone(),
+        policy: Some(policy.clone()),
         refusals: Arc::default(),
     };
     let own = |key: PublicKey| key.node_id([7; 8]);
@@ -47,6 +47,16 @@ fn an_identity_needs_the_key_it_belongs_to() {
     let reason = refusal(&stranger, node).unwrap();
     assert!(reason.contains("another `public_key`"), "{reason}");
     assert!(refusal(&client, own(broker)).is_some());
+    // A client's key opens no socket for brokers, whatever the policy says.
+    let brokers = Admission {
+        policy: None,
+        ..admission.clone()
+    };
+    let admits = |key, node| brokers.admits_identity(key, Some(&peer_identity(node)));
+    assert!(admits(&broker, node));
+    assert!(!admits(&client, own(client)));
+    let reason = brokers.refusal(&client, Some(&peer_identity(own(client))));
+    assert!(reason.unwrap().contains("only brokers"), "{reason:?}");
     // The next connection meets the policy of that moment.
     policy.replace(Policy::default());
     assert_eq!(refusal(&stranger, own(stranger)), None);
