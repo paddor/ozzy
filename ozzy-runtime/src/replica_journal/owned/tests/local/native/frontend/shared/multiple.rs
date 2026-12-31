@@ -120,7 +120,6 @@ pub(super) fn catalog(
                 node: authority.primary,
                 peer: endpoint.to_string(),
                 reader_pub: publications.to_string(),
-                follower_pub: None,
             }],
             first: 0,
             partitions: groups

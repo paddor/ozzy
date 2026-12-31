@@ -35,8 +35,6 @@ pub struct BrokerEndpoint {
     pub peer: String,
     /// Live reader PUB endpoint.
     pub reader_pub: String,
-    /// Optional follower publication endpoint.
-    pub follower_pub: Option<String>,
 }
 
 /// One immutable partition identity in numeric order.
@@ -109,10 +107,6 @@ impl TopicPage {
                 || !brokers.insert(broker.node)
                 || check_endpoint(&broker.peer).is_err()
                 || check_endpoint(&broker.reader_pub).is_err()
-                || broker
-                    .follower_pub
-                    .as_ref()
-                    .is_some_and(|value| check_endpoint(value).is_err())
             {
                 return false;
             }
@@ -145,14 +139,8 @@ impl TopicPage {
             .checked_add(self.name.len())
             .ok_or(CodecError::Length)?;
         for broker in &self.brokers {
-            // Identity, three length prefixes, and the endpoints.
-            size = crate::data::sum(&[
-                size,
-                22,
-                broker.peer.len(),
-                broker.reader_pub.len(),
-                broker.follower_pub.as_ref().map_or(0, String::len),
-            ])?;
+            // Identity, two length prefixes, and the endpoints.
+            size = crate::data::sum(&[size, 20, broker.peer.len(), broker.reader_pub.len()])?;
         }
         for partition in &self.partitions {
             size = size
@@ -255,7 +243,6 @@ pub fn encode_topic_page(
         out.extend_from_slice(broker.node.as_bytes());
         write_endpoint(out, &broker.peer);
         write_endpoint(out, &broker.reader_pub);
-        write_endpoint(out, broker.follower_pub.as_deref().unwrap_or(""));
     }
     out.extend_from_slice(&(page.partitions.len() as u16).to_be_bytes());
     for partition in &page.partitions {
@@ -325,14 +312,12 @@ fn read_brokers(
     let mut brokers = Vec::with_capacity(count);
     for _ in 0..count {
         let node = NodeId::from_bytes(cursor.array()?);
-        let peer = read_endpoint(cursor)?.ok_or(CodecError::Profile)?;
-        let reader_pub = read_endpoint(cursor)?.ok_or(CodecError::Profile)?;
-        let follower_pub = read_endpoint(cursor)?;
+        let peer = read_endpoint(cursor)?;
+        let reader_pub = read_endpoint(cursor)?;
         brokers.push(BrokerEndpoint {
             node,
             peer,
             reader_pub,
-            follower_pub,
         });
     }
     Ok(brokers)
@@ -406,11 +391,8 @@ fn write_endpoint(out: &mut Vec<u8>, endpoint: &str) {
     out.extend_from_slice(endpoint.as_bytes());
 }
 
-fn read_endpoint(cursor: &mut Reader<'_>) -> Result<Option<String>, CodecError> {
+fn read_endpoint(cursor: &mut Reader<'_>) -> Result<String, CodecError> {
     let count = usize::from(u16::from_be_bytes(cursor.array()?));
-    if count == 0 {
-        return Ok(None);
-    }
     if count > MAX_ENDPOINT {
         return Err(CodecError::Limit);
     }
@@ -418,7 +400,7 @@ fn read_endpoint(cursor: &mut Reader<'_>) -> Result<Option<String>, CodecError> 
     if check_endpoint(endpoint).is_err() {
         return Err(CodecError::Profile);
     }
-    Ok(Some(endpoint.to_owned()))
+    Ok(endpoint.to_owned())
 }
 
 #[cfg(test)]

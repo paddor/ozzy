@@ -640,7 +640,6 @@ fn page(node: NodeId, reader_pub: &str) -> ozzy_proto::directory::BrokerEndpoint
         node,
         peer: "inproc://reader-inbox-unit".into(),
         reader_pub: reader_pub.into(),
-        follower_pub: None,
     }
 }
 

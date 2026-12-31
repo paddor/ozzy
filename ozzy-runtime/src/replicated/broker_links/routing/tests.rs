@@ -20,7 +20,6 @@ fn grouped(id: u8, groups: u8, count: u32, seed: u64) -> TopicMetadata {
                 node,
                 peer: "inproc://broker".into(),
                 reader_pub: "inproc://reader".into(),
-                follower_pub: None,
             }],
             first: 0,
             partitions: (0..count)

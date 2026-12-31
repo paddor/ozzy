@@ -245,7 +245,6 @@ fn topic_on(config: &BrokerLinksConfig, id: u8) -> TopicMetadata {
             node: broker.node,
             peer: broker.endpoint.to_string(),
             reader_pub: "inproc://unanswered-reader".into(),
-            follower_pub: None,
         }],
         first: 0,
         partitions: vec![directory::TopicPartition {

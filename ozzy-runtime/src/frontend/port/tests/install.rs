@@ -17,7 +17,6 @@ fn page(local: NodeId, number: u32) -> directory::TopicPage {
             node: local,
             peer: "inproc://peer".to_owned(),
             reader_pub: "inproc://readers".to_owned(),
-            follower_pub: None,
         }],
         first: number,
         partitions: vec![directory::TopicPartition {
