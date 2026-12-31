@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
 ### Breaking
 
 - With `mode = "three"` every broker needs one more endpoint, `broker_peer`. Only
@@ -355,8 +357,6 @@
   fault of the broker.
 - `ozzy check` refuses a deployment of three brokers without `follower_pub`. Only
   the start of a broker did.
-- With keys, only brokers can connect to `follower_pub`. A client with a key
-  could take the place of one there.
 - Consumers no longer miss the live records of a broker while it gives many
   partitions to another one. The broker took topics that moved away a moment ago
   for topics that the client refused to cancel, and closed the connection. With
