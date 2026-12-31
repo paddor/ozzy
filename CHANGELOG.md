@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-31
+
 ### Changed
 
 - A broker with many clients takes less memory: with 1,000 of them 560 MB
