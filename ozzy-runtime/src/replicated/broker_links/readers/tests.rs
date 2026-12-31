@@ -457,6 +457,7 @@ fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
         readers
             .registry
             .publication(broker, &publication(offset), EnvelopeLimits::default());
+        readers.registry.announce();
         last = healthy.publication();
         assert!(last.is_some(), "slow inbox cannot gate another reader");
     }
@@ -484,6 +485,39 @@ fn publication_fanout_bounds_each_reader_and_charges_retained_aliases() {
         .unwrap();
     drop((held, slow, next));
     assert!(readers.registry.prefixes().is_empty());
+}
+
+#[test]
+fn publications_that_are_ready_together_wake_their_reader_once() {
+    let mut config = config();
+    config.reader.as_mut().unwrap().queue_messages = 4;
+    let readers = Readers::new(&config);
+    let prefix = Bytes::copy_from_slice(&reader::publication_topic(source()));
+    let changed = Arc::new(StateSignal::default());
+    let mut input = readers
+        .install(SubscriptionId::new(), prefix, changed.clone())
+        .unwrap();
+    let publish = |offset| {
+        let message = publication(offset);
+        (readers.registry).publication(broker(), &message, EnvelopeLimits::default());
+    };
+    // The second round shows that the first left nothing behind.
+    for round in 0..2 {
+        let (woken, seen) = (changed.generation(), input.inbox.generation());
+        (0..3).for_each(publish);
+        assert_eq!(changed.generation(), woken, "round {round}: not each");
+        readers.registry.announce();
+        assert_eq!(changed.generation(), woken + 1, "round {round}: once");
+        assert!(input.inbox.generation() > seen, "the cursor has input");
+        for _ in 0..3 {
+            assert!(input.publication().is_some());
+        }
+        readers.registry.announce();
+        assert_eq!(changed.generation(), woken + 1, "nothing new, no wake");
+    }
+    (0..5).for_each(publish);
+    readers.registry.announce();
+    assert!(input.lost_publication(), "no room for the last one");
 }
 
 #[test]

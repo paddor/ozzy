@@ -2,7 +2,7 @@
 
 use super::{
     Arc, BTreeMap, BrokerAddress, BrokerLinkError, BrokerLinksConfig, Bytes, NodeId, Shared,
-    readers,
+    driver::drained, readers,
 };
 use crate::signal::CloseSignal;
 use omq_tokio::{Socket, SocketType};
@@ -77,7 +77,7 @@ impl Driver {
     }
 
     async fn serve(&mut self) -> Result<(), BrokerLinkError> {
-        let mut ready = 0;
+        let mut turns = 0;
         loop {
             if self.shared.stop.is_closed() {
                 return Ok(());
@@ -103,11 +103,25 @@ impl Driver {
                 () = self.readers.interests.changed_after(seen) => {},
                 message = self.socket.recv() => {
                     self.readers.publication(self.broker, &message?, self.limits);
-                    ready += 1;
-                    if ready == 16 { ready = 0; tokio::task::yield_now().await; }
+                    let more = self.receive();
+                    self.readers.announce();
+                    turns += 1;
+                    if more? || turns == 16 { turns = 0; tokio::task::yield_now().await; }
                 }
             }
         }
+    }
+
+    /// Take the other publications that are ready. `true` with possibly more.
+    fn receive(&self) -> Result<bool, BrokerLinkError> {
+        drained(|| match self.socket.try_recv() {
+            Ok(message) => {
+                self.readers.publication(self.broker, &message, self.limits);
+                Ok(Some(message.byte_len()))
+            }
+            Err(omq_tokio::Error::WouldBlock) => Ok(None),
+            Err(error) => Err(error.into()),
+        })
     }
 
     /// Move one subscription toward the accepted topics. A newer acceptance
