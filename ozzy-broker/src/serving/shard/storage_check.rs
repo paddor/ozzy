@@ -33,8 +33,8 @@ struct Pass {
     began: Duration,
     /// Those still to check. The last one is next.
     left: Vec<GroupId>,
-    /// The segment of that one that is done.
-    after: Option<u64>,
+    /// Whether that one's turn has begun.
+    begun: bool,
     /// How many steps in a row it did not take.
     refused: u32,
     segments: u64,
@@ -80,8 +80,11 @@ impl StorageCheck {
                 self.pass = None;
                 return;
             };
-            match Stored::of(actors, group).map(|mut it| it.check(pass.after, STEP)) {
-                Some(Ok(step)) => self.step = Some(step),
+            match Stored::of(actors, group).map(|mut it| it.check(!pass.begun, STEP)) {
+                Some(Ok(step)) => {
+                    pass.begun = true;
+                    self.step = Some(step);
+                }
                 Some(Err(busy)) => self.stepped(Err(busy.to_string()), now, actors),
                 None => self.next(now),
             }
@@ -104,7 +107,6 @@ impl StorageCheck {
             Ok(Step::End) => return self.next(now),
             Ok(Step::Part { bytes }) => bytes,
             Ok(Step::Segment { id, bytes, damage }) => {
-                pass.after = Some(id);
                 pass.segments += 1;
                 if let Some(damage) = damage {
                     pass.damaged += 1;
@@ -138,7 +140,7 @@ impl StorageCheck {
     fn next(&mut self, now: Duration) {
         if let Some(pass) = &mut self.pass {
             pass.left.pop();
-            pass.after = None;
+            pass.begun = false;
             pass.refused = 0;
         }
         self.due = now.saturating_add(NEXT);
@@ -150,7 +152,7 @@ impl Pass {
         Self {
             began,
             left,
-            after: None,
+            begun: false,
             refused: 0,
             segments: 0,
             bytes: 0,

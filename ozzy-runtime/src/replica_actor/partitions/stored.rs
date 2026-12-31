@@ -31,9 +31,9 @@ impl<'a> Stored<'a> {
     /// Start one step of the check: see [`ReplicaJournal::check_storage`].
     pub fn check(
         &mut self,
-        after: Option<u64>,
+        new: bool,
         bytes: u64,
     ) -> Result<JournalCompletion<StorageCheck>, SubmitError> {
-        self.journal.check_storage(after, bytes)
+        self.journal.check_storage(new, bytes)
     }
 }

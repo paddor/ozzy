@@ -101,9 +101,8 @@ file the broker stops without it. See
   `group.lock`. One `<device-root>/logs/volume.lock`, held while the broker
   runs, guards all log stores of the device, so an idle log holds no
   descriptor.
-- Metadata is written to a temporary, synchronized, then published. An
-  interrupted temporary selects nothing; a retry recreates it. Existing final
-  names must match exactly.
+- `CURRENT` is written to a temporary, synchronized, then published. An
+  interrupted temporary selects nothing; a retry recreates it.
 - Relocation is offline: stop the owner, verify and sync the copy, publish the
   placement, then retire the source.
 
@@ -572,6 +571,8 @@ per interval:
 - Each shard reads one segment at a time in steps of 256 KiB, beside writes, and
   waits between them, so that all shards of a device stay below its
   `bytes_per_second`. It holds one step in memory.
+- A pass reads the segments of a partition that are sealed when it gets there.
+  It skips one that packing or retention takes away meanwhile.
 - A damaged segment stops nothing by itself. The copy goes on, and the segment is
   logged, counted (`damaged_segments` in the admin row), and shown as a problem. A
   reader that needs its bytes still fails closed, and so does the next start.
@@ -660,7 +661,9 @@ results, and 64-byte scheduled records. The ID filters of the batches follow.
 - An older durable source can be read while later writes are unsynchronized,
   without exposing them or advancing durable evidence.
 - Captured reads and donor snapshots delay deletion; subscription cursors do
-  not. Read caches are bounded by the shard's `budget.read_bytes` share.
+  not. Read caches are bounded by the shard's `budget.read_bytes` share. Beside
+  it, a partition keeps what its last cold read took too far, 64 KiB, or up to
+  256 KiB if its share for indexes is as large.
 
 ### Checkpoints
 
@@ -848,7 +851,8 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   activates it. Without room the owner keeps the log and the promise it had, and
   answers so. A new view that keeps the whole log needs no segment, only a
   manifest. Before any log is selected, sealed segments that stay in it get the
-  indexes they still lack. The copy [tries
+  indexes they still lack, unless the copy goes on with the log it served: a
+  background job builds them then. The copy [tries
   again](REPLICATION.md#a-leader-change-without-room).
 - A log that needs more segments than the 512 of a store is no fault either
   while it is staged. More space does not help it, so the copy waits longer

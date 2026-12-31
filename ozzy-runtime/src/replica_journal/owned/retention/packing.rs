@@ -189,12 +189,12 @@ impl OwnedJournal {
         if let Some(reader) = &mut self.reader {
             reader.packed(journal, &replaced)?;
         }
+        self.check.selected(&journal.manifest().segments);
         self.retention.retain_segments(|id| !replaced.contains(&id));
         if let Some(proof) = proof {
             self.keep_retirement_proof(proof);
         }
         self.replay.clear();
-        self.check.clear();
         self.release_writes();
         self.faulted = false;
         log(

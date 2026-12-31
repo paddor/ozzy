@@ -25,17 +25,18 @@ fn roll(controller: &mut Controller, replica: &mut Replica, held: Option<JobId>)
 /// Capture the next step.
 pub(super) fn begin(
     replica: &mut Replica,
-    after: Option<u64>,
+    new: bool,
 ) -> Result<Option<PreparedCheck>, JournalError> {
     let (check, journal) = replica.journal.storage_check()?;
-    check.begin(journal, after)
+    check.begin(journal, new)
 }
 
 pub(super) fn complete(
     replica: &mut Replica,
     read: ReadCheck,
 ) -> Result<StorageCheck, JournalError> {
-    replica.journal.storage_check()?.0.complete(read)
+    let (check, journal) = replica.journal.storage_check()?;
+    check.complete(read, journal)
 }
 
 fn damaged_segments(replica: &mut Replica) -> usize {
@@ -47,10 +48,10 @@ fn damaged_segments(replica: &mut Replica) -> usize {
 fn step(
     controller: &mut Controller,
     replica: &mut Replica,
-    after: Option<u64>,
+    new: bool,
     bytes: u64,
 ) -> Result<StorageCheck, JournalError> {
-    let Some(work) = begin(replica, after)? else {
+    let Some(work) = begin(replica, new)? else {
         return Ok(StorageCheck::End);
     };
     let read = drive(controller, work.read(bytes));
@@ -69,7 +70,7 @@ fn damage(controller: &mut Controller, replica: &Replica, io: &Local) {
 fn a_check_goes_on_while_appends_and_a_roll_finish() {
     let (mut controller, io) = setup();
     let mut replica = sealed(&mut controller, io);
-    let work = begin(&mut replica, None).unwrap().unwrap();
+    let work = begin(&mut replica, true).unwrap().unwrap();
     let mut reading = Box::pin(work.read(u64::MAX));
     assert!(poll(reading.as_mut()).is_pending());
     let held = controller.jobs()[0].0;
@@ -82,7 +83,7 @@ fn a_check_goes_on_while_appends_and_a_roll_finish() {
     settle(&mut replica, receipt);
     roll(&mut controller, &mut replica, Some(held));
     assert!(
-        matches!(begin(&mut replica, None), Err(JournalError::WouldBlock)),
+        matches!(begin(&mut replica, true), Err(JournalError::WouldBlock)),
         "one step at a time"
     );
     controller.execute(held, Effect::Normal).unwrap();
@@ -91,10 +92,14 @@ fn a_check_goes_on_while_appends_and_a_roll_finish() {
     let first = complete(&mut replica, read).unwrap();
     let intact = |step, segment| matches!(step, StorageCheck::Segment { id, damage: None, .. } if id == segment);
     assert!(intact(first, 1));
-    let second = step(&mut controller, &mut replica, Some(1), u64::MAX).unwrap();
-    assert!(intact(second, 2), "the segment that was sealed meanwhile");
-    let last = step(&mut controller, &mut replica, Some(2), u64::MAX).unwrap();
-    assert!(matches!(last, StorageCheck::End));
+    let end = step(&mut controller, &mut replica, false, u64::MAX).unwrap();
+    assert!(matches!(end, StorageCheck::End), "nothing else was sealed");
+    for (new, segment) in [(true, 1), (false, 2)] {
+        let next = step(&mut controller, &mut replica, new, u64::MAX).unwrap();
+        assert!(intact(next, segment), "the next turn has both");
+    }
+    let end = step(&mut controller, &mut replica, false, u64::MAX).unwrap();
+    assert!(matches!(end, StorageCheck::End));
     drive(&mut controller, replica.journal.shutdown()).unwrap();
 }
 
@@ -103,7 +108,7 @@ fn damage_is_reported_and_the_copy_goes_on() {
     let (mut controller, io) = setup();
     let mut replica = sealed(&mut controller, io.clone());
     damage(&mut controller, &replica, &io);
-    let found = step(&mut controller, &mut replica, None, u64::MAX).unwrap();
+    let found = step(&mut controller, &mut replica, true, u64::MAX).unwrap();
     assert!(matches!(
         found,
         StorageCheck::Segment {
@@ -126,8 +131,8 @@ fn damage_is_reported_and_the_copy_goes_on() {
 fn a_step_that_was_canceled_or_could_not_read_is_done_again() {
     let (mut controller, io) = setup();
     let mut replica = sealed(&mut controller, io);
-    drop(begin(&mut replica, None).unwrap());
-    let work = begin(&mut replica, None).unwrap().unwrap();
+    drop(begin(&mut replica, true).unwrap());
+    let work = begin(&mut replica, true).unwrap().unwrap();
     let read = drive_except(&mut controller, work.read(u64::MAX), None, |operation| {
         if matches!(operation, Operation::ReadStored { .. }) {
             Effect::FailBefore(std::io::ErrorKind::OutOfMemory)
@@ -139,7 +144,9 @@ fn a_step_that_was_canceled_or_could_not_read_is_done_again() {
     assert!(!replica.journal.is_faulted());
     assert_eq!(damaged_segments(&mut replica), 0);
     let mut parts = 0;
-    while let StorageCheck::Part { bytes } = step(&mut controller, &mut replica, None, 1).unwrap() {
+    while let StorageCheck::Part { bytes } =
+        step(&mut controller, &mut replica, parts == 0, 1).unwrap()
+    {
         assert_ne!(bytes, 0);
         parts += 1;
     }

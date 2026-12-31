@@ -7,7 +7,7 @@ use super::{JournalCompletion, ReplicaJournal, SubmitError};
 /// What one step of a storage check did.
 #[derive(Debug)]
 pub enum StorageCheck {
-    /// No sealed segment is left.
+    /// Its turn is over.
     End,
     /// It read this much of a segment. The next step goes on there.
     Part {
@@ -16,7 +16,7 @@ pub enum StorageCheck {
     },
     /// It is done with a segment.
     Segment {
-        /// Pass this to the next step.
+        /// Which one.
         id: u64,
         /// Segment bytes read and found intact in this step.
         bytes: u64,
@@ -27,21 +27,21 @@ pub enum StorageCheck {
 }
 
 impl ReplicaJournal {
-    /// Read about `bytes` of the first sealed segment past segment `after` from
-    /// its device and compare them with their checksums, beside writes. The
-    /// active segment is left out: opening checks it, and it still changes.
+    /// Read about `bytes` of the sealed segments from their device and compare
+    /// them with their checksums, beside writes. A `new` turn begins with the
+    /// oldest one, and ends after the newest of that moment. The active segment
+    /// is left out: opening checks it, and it still changes.
     ///
     /// An error says that the step did not count, such as when another log took
-    /// the place of this one: ask again with the same `after`. It never faults
-    /// the journal.
+    /// the place of this one: ask again. It never faults the journal.
     pub fn check_storage(
         &mut self,
-        after: Option<u64>,
+        new: bool,
         bytes: u64,
     ) -> Result<JournalCompletion<StorageCheck>, SubmitError> {
         self.command(Gate::Free, async move |state, done, _| {
             let owner = state.owner.storage_check();
-            let ended = match owner.and_then(|(check, journal)| check.begin(journal, after)) {
+            let ended = match owner.and_then(|(check, journal)| check.begin(journal, new)) {
                 Ok(Some(work)) => return Outcome::job(jobs::check(work, bytes, done)),
                 Ok(None) => Ok(StorageCheck::End),
                 Err(error) => Err(error),

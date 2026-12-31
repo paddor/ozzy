@@ -1,4 +1,5 @@
 use super::*;
+use crate::replica_journal::StorageCheck;
 use ozzy_journal_segment::RetirementBudget;
 use std::io;
 
@@ -60,6 +61,70 @@ fn retirement_does_not_reread_unaffected_sealed_bodies() {
     assert_eq!(journal.images().unwrap().committed(), &before);
     verify_retained(&mut controller, &mut journal, &driver);
     drive(&mut controller, journal.shutdown()).unwrap();
+}
+
+/// A storage check goes on in the segment it reads while others go, and is done
+/// with one that goes itself. It ends with the segments that it began with.
+#[test]
+fn a_storage_check_goes_on_beside_a_retirement() {
+    let (mut controller, io) = setup();
+    let (mut journal, mut driver) = seed(&mut controller, io, local_config());
+    roll(&mut controller, &mut journal);
+    append(&mut controller, &mut journal, &mut driver, 12, 4, 1);
+    roll(&mut controller, &mut journal);
+    let whole = check(&mut controller, &mut journal, true, u64::MAX);
+    assert!(matches!(whole, StorageCheck::Segment { id: 1, .. }));
+    let StorageCheck::Segment { id: 2, bytes, .. } =
+        check(&mut controller, &mut journal, false, u64::MAX)
+    else {
+        panic!("the second segment");
+    };
+
+    check(&mut controller, &mut journal, true, u64::MAX);
+    let StorageCheck::Part { bytes: first } = check(&mut controller, &mut journal, false, 1) else {
+        panic!("a part of the second segment");
+    };
+    let ticket = driver.begin_validation().unwrap();
+    retire(&mut controller, &mut journal, ticket, 92, &[1]);
+    let mut rest = 0;
+    loop {
+        match check(&mut controller, &mut journal, false, 1) {
+            StorageCheck::Part { bytes } => rest += bytes,
+            StorageCheck::Segment { id: 2, bytes, .. } => break rest += bytes,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(first + rest, bytes, "nothing was read again");
+
+    let StorageCheck::Part { .. } = check(&mut controller, &mut journal, true, 1) else {
+        panic!("a part of the oldest segment");
+    };
+    append(&mut controller, &mut journal, &mut driver, 12, 5, 1);
+    roll(&mut controller, &mut journal);
+    let ticket = driver.begin_validation().unwrap();
+    retire(&mut controller, &mut journal, ticket, 93, &[2]);
+    for segment in [3, 4] {
+        let next = check(&mut controller, &mut journal, false, u64::MAX);
+        assert!(matches!(next, StorageCheck::Segment { id, .. } if id == segment));
+    }
+    let end = check(&mut controller, &mut journal, false, u64::MAX);
+    assert!(matches!(end, StorageCheck::End), "segment 5 is newer");
+    drive(&mut controller, journal.shutdown()).unwrap();
+}
+
+fn check(
+    controller: &mut Controller,
+    journal: &mut OwnedJournal,
+    new: bool,
+    bytes: u64,
+) -> StorageCheck {
+    let (check, stored) = journal.storage_check().unwrap();
+    let Some(work) = check.begin(stored, new).unwrap() else {
+        return StorageCheck::End;
+    };
+    let read = drive(controller, work.read(bytes));
+    let (check, stored) = journal.storage_check().unwrap();
+    check.complete(read, stored).unwrap()
 }
 
 #[test]

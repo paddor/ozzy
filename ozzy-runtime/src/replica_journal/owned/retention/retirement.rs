@@ -159,7 +159,7 @@ impl OwnedJournal {
             .ok_or(JournalError::CompletionMismatch)?
             .map_identity_index(|identities| identities.retire_prefix(first))?;
         self.replay.clear();
-        self.check.clear();
+        self.check.selected(&journal.manifest().segments);
         self.retention
             .retain_segments(|id| !retired.unreferenced_segment_ids.contains(&id));
         self.retention.shortage.over();

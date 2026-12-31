@@ -188,7 +188,7 @@ pub(in crate::replica_journal) fn check(
         let read = work.read(bytes).await;
         Box::new(move |state: &mut State| {
             let owner = state.owner.storage_check();
-            let _ = reply.send(owner.and_then(|(check, _)| check.complete(read)));
+            let _ = reply.send(owner.and_then(|(check, journal)| check.complete(read, journal)));
             false
         }) as Install
     }
