@@ -398,37 +398,50 @@ async fn a_broker_that_loses_power_while_a_topic_grows_finishes_that_at_restart(
     .expect("a growth cut by a power loss made no bounded progress");
 }
 
-/// A broker without room for its copies of the added partitions goes on with
-/// those it has, and makes them once there is room.
-#[tokio::test(flavor = "current_thread")]
-async fn a_topic_grows_on_a_full_device_once_there_is_room() {
+/// A broker with `room` bytes left, too few for its copies of the added
+/// partitions, goes on with those it has, and makes them once there is room.
+/// While it is `stuck`, it cannot remove what it began either.
+async fn grows_once_there_is_room(room: usize, stuck: bool) {
     let clock = SdkClock::manual();
     let test = Box::pin(progress(&clock, async {
-        for (room, stuck) in [(0, false), (6 << 10, true), (5 << 20, true)] {
-            let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
-            let created = create(&cluster).await;
-            let device = cluster.controls[2].clone();
-            device.limit_free_space(Some(room));
-            device.fail_removals(stuck);
-            grow(&cluster.brokers[0], &created).await;
-            let answer = cluster.brokers[2].add_partitions(created.id, GROWN).await;
-            assert!(matches!(answer, Err(ChangeError::Failed(_))), "{answer:?}");
-            assert_eq!(cluster.brokers[2].topics(), [ready(&created, PARTITIONS)]);
-            device.limit_free_space(None);
-            device.fail_removals(false);
-            settled(&cluster.brokers, &[ready(&created, GROWN)]).await;
-            // Its copies carry the topic without one of the others.
-            cluster.stop(0).await;
-            let links = links(&cluster).await;
-            let written = write(&links, "created", 1, 12).await;
-            assert_eq!(read(&links, "created", 12).await, sorted(written));
-            links.shutdown().await.unwrap();
-            cluster.shutdown().await;
-        }
+        let mut cluster = cluster_on(DeploymentMode::Three, Some(clock.clone())).await;
+        let created = create(&cluster).await;
+        let device = cluster.controls[2].clone();
+        device.limit_free_space(Some(room));
+        device.fail_removals(stuck);
+        grow(&cluster.brokers[0], &created).await;
+        let answer = cluster.brokers[2].add_partitions(created.id, GROWN).await;
+        assert!(matches!(answer, Err(ChangeError::Failed(_))), "{answer:?}");
+        assert_eq!(cluster.brokers[2].topics(), [ready(&created, PARTITIONS)]);
+        device.limit_free_space(None);
+        device.fail_removals(false);
+        settled(&cluster.brokers, &[ready(&created, GROWN)]).await;
+        // Its copies carry the topic without one of the others.
+        cluster.stop(0).await;
+        let links = links(&cluster).await;
+        let written = write(&links, "created", 1, 12).await;
+        assert_eq!(read(&links, "created", 12).await, sorted(written));
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
     }));
     tokio::time::timeout(Duration::from_secs(60), test)
         .await
         .expect("a topic without room to grow made no bounded progress");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_grows_on_a_full_device_once_there_is_room() {
+    grows_once_there_is_room(0, false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_grows_after_a_directory_was_all_there_was_room_for() {
+    grows_once_there_is_room(6 << 10, true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_topic_grows_after_some_of_its_copies_were_all_there_was_room_for() {
+    grows_once_there_is_room(5 << 20, true).await;
 }
 
 /// Partition writers take the threads of a client in turn, each of which has
