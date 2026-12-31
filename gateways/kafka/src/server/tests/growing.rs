@@ -3,6 +3,7 @@
 
 use super::topics::{administered, append, append_retried, beside, leader};
 use super::*;
+use crate::routes::Routes;
 
 /// A topic and how many partitions it is to have.
 type Asked<'a> = (&'a str, i32);
@@ -185,6 +186,37 @@ async fn a_topic_that_gets_partitions_takes_the_room_of_a_deleted_one() {
             }
         })
         .await;
+    })
+    .await;
+}
+
+/// The threads of a gateway share its links and the room for routes in them,
+/// but not what they looked up.
+#[tokio::test(flavor = "current_thread")]
+async fn a_thread_frees_the_room_of_a_deleted_topic_that_another_looked_up() {
+    let brokers = administered(DeploymentMode::Single, None).await;
+    serving_on(brokers, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        // It routes 8 partitions at once.
+        let (links, cluster, _listener) = gateway(&fixture.brokers, 0).await;
+        let [first, second] = [(); 2].map(|()| Routes::new(links.clone(), 4));
+        let replicas = sentinel::NO_REPLICATION;
+        client
+            .create(7, &[("audit", 5, replicas, &[])], false)
+            .await;
+        first.get("audit").await.unwrap();
+        let gone = client.delete(6, &[(Some("audit"), [0; 16])]).await;
+        assert_eq!(gone[0].2, error::NONE);
+        client
+            .create(7, &[("events", 6, replicas, &[])], false)
+            .await;
+        let routes = second.get("events").await.unwrap();
+        assert_eq!(routes.metadata().partition_count(), 6);
+        // The first had it cached.
+        let gone = first.get("audit").await.map(|_| ());
+        assert_eq!(gone, Err(error::UNKNOWN_TOPIC_OR_PARTITION));
+        drop((cluster, routes));
+        links.shutdown().await.unwrap();
     })
     .await;
 }

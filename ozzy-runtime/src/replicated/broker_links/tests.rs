@@ -1,5 +1,5 @@
 use super::*;
-use ozzy_proto::EnvelopeLimits;
+use ozzy_proto::{EnvelopeLimits, nack};
 
 /// Three brokers whose endpoints are never bound: each dial retries every
 /// 100 ms.
@@ -280,8 +280,12 @@ async fn a_forgotten_topic_gives_back_its_route_room_on_every_lane() {
         let lanes = [links.writer_lane(), links.writer_lane()];
         let lane = lanes.into_iter().flatten().next().unwrap();
         let first = topic_on(&config, 1);
+        assert_eq!(links.routed_topics().await.unwrap(), []);
+        let mut held = Vec::new();
         for owner in [&links, &lane] {
-            owner.routes(first.clone()).await.unwrap();
+            held.push(owner.routes(first.clone()).await.unwrap());
+            let routed = [(first.id(), first.name().to_owned())];
+            assert_eq!(owner.routed_topics().await.unwrap(), routed);
             let second = owner.routes(topic_on(&config, 2)).await;
             assert!(matches!(second, Err(BrokerLinkError::Partitions { .. })));
         }
@@ -290,9 +294,13 @@ async fn a_forgotten_topic_gives_back_its_route_room_on_every_lane() {
         links.forget_topic(unknown).await.unwrap();
         let second = lane.routes(topic_on(&config, 2)).await;
         assert!(matches!(second, Err(BrokerLinkError::Partitions { .. })));
+        assert!(held.iter().all(|routes| routes.grown().unwrap().is_none()));
         links.forget_topic(first.id()).await.unwrap();
-        for owner in [&links, &lane] {
+        for (owner, held) in [&links, &lane].into_iter().zip(held) {
             owner.routes(topic_on(&config, 2)).await.unwrap();
+            let gone = held.grown().unwrap_err();
+            let code = nack::code::UNKNOWN_TOPIC;
+            assert!(matches!(gone, BrokerLinkError::Rejected { code: told, .. } if told == code));
         }
         links.shutdown().await.unwrap();
     })

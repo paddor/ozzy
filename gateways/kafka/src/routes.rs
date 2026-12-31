@@ -4,7 +4,7 @@
 
 use crate::api::error;
 use ozzy::{BrokerLinkError, BrokerLinks, TopicId, nack, replicated::TopicRoutes};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use tokio::time::Instant;
 
@@ -18,9 +18,9 @@ pub struct Routes {
     /// The topic each name last resolved to, which the SDK holds routes
     /// of. Every request about a topic resolves its name here first.
     ids: RefCell<BTreeMap<String, TopicId>>,
-    /// The name the last sweep checked last. A sweep goes on after it, so
+    /// The topic the last sweep checked last. A sweep goes on after it, so
     /// one cut short by its caller's deadline still makes progress.
-    swept: RefCell<Option<String>>,
+    swept: Cell<Option<TopicId>>,
 }
 
 impl Routes {
@@ -31,7 +31,7 @@ impl Routes {
             cache: RefCell::new(BTreeMap::new()),
             cached,
             ids: RefCell::new(BTreeMap::new()),
-            swept: RefCell::new(None),
+            swept: Cell::new(None),
         }
     }
 
@@ -129,15 +129,18 @@ impl Routes {
     }
 
     /// Forget each topic that was deleted or whose name a newer topic
-    /// took, to make room for another, from the name after the last one
-    /// checked. Whether one was forgotten.
+    /// took, to make room for another, from the one after the last
+    /// checked. The room is that of the links, so this takes in topics
+    /// that only other threads looked up. Whether one was forgotten.
     async fn sweep(&self) -> bool {
-        let known = self.ids.borrow().clone();
-        let start = self.swept.borrow().clone();
-        let later = |(name, _): &(String, TopicId)| start.as_ref().is_none_or(|start| name > start);
-        let (later, earlier): (Vec<_>, Vec<_>) = known.into_iter().partition(later);
+        let Ok(mut held) = self.links.routed_topics().await else {
+            return false;
+        };
+        let checked = self.swept.get();
+        let next = held.partition_point(|(id, _)| Some(*id) <= checked);
+        held.rotate_left(next);
         let mut forgotten = false;
-        for (name, id) in later.into_iter().chain(earlier) {
+        for (id, name) in held {
             let gone = match self.links.topic(&name).await {
                 Ok(metadata) => metadata.id() > id,
                 Err(BrokerLinkError::Rejected {
@@ -146,7 +149,7 @@ impl Routes {
                 }) => true,
                 Err(_) => false,
             };
-            self.swept.replace(Some(name.clone()));
+            self.swept.set(Some(id));
             if gone {
                 self.forget(&name, id).await;
                 forgotten = true;

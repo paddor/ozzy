@@ -6,7 +6,7 @@ use crate::{
 use ozzy_proto::{
     GroupId, LinkSessionId, NodeId, TopicId,
     directory::{BrokerEndpoint, RouteState},
-    nack::RetryClass,
+    nack::{self, RetryClass},
 };
 use std::{
     collections::BTreeMap,
@@ -248,8 +248,15 @@ impl Registry {
         Ok(state)
     }
 
+    /// The ID and name of every topic, ordered by ID.
+    pub(super) fn topics(&self) -> Vec<(TopicId, String)> {
+        let topics = self.topics.iter();
+        let named = topics.map(|(id, state)| (*id, state.topic.name().to_owned()));
+        named.collect()
+    }
+
     /// Drop topic `id`'s routing state and give back its room. Routes of it
-    /// that callers still hold stop changing.
+    /// that callers still hold stop changing and say that it is unknown.
     pub(super) fn forget(&mut self, id: TopicId) -> Option<Arc<State>> {
         let state = self.topics.remove(&id)?;
         for group in state.topic.groups() {
@@ -258,6 +265,11 @@ impl Registry {
         let partitions = state.topic.partition_count();
         self.partitions -= partitions;
         self.used -= TopicRoutes::reservation_bytes(partitions).unwrap_or(0);
+        state.outgrown_by(Err(BrokerLinkError::Rejected {
+            code: nack::code::UNKNOWN_TOPIC,
+            retry: RetryClass::Permanent,
+            hint: None,
+        }));
         Some(state)
     }
 }

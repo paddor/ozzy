@@ -21,6 +21,13 @@
   and read them from their first record. A topic never has fewer partitions again,
   and keys go to other partitions from then on, so the records of one key from
   before and after are in no order.
+- `BrokerLinks::routed_topics` names the topics whose routes take room.
+
+### Fixed
+
+- A Kafka gateway with several threads frees the room of every deleted topic for
+  new ones. A thread only freed that of topics it had looked up itself, and
+  otherwise answered `INVALID_TOPIC_EXCEPTION` for a new topic.
 
 ## [0.17.0] - 2026-12-31
 
