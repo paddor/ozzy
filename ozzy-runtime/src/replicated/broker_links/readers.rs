@@ -105,6 +105,7 @@ pub(super) struct Registry {
     accepted: RefCell<BTreeMap<SubscriptionId, Accepted>>,
     /// Renewing acceptances so far; each renews its SUB's SUBSCRIBE.
     acceptances: Cell<u64>,
+    /// Tells the driver to try a paused source again.
     changed: Arc<StateSignal>,
     pub(super) interests: Arc<StateSignal>,
 }
@@ -401,18 +402,6 @@ impl BrokerLinks {
     }
     pub(in crate::replicated) fn reader_parameters(&self) -> handshake::Parameters {
         self.0.config.parameters
-    }
-    #[inline]
-    pub(in crate::replicated) fn reader_generation(&self) -> u64 {
-        self.0.shared.readers.freed.changed.generation()
-    }
-    pub(in crate::replicated) async fn reader_changed_after(&self, seen: u64) {
-        let changed = &self.0.shared.readers.freed.changed;
-        changed.changed_after(seen).await;
-    }
-    /// Wait for inbox capacity; check it again after this.
-    pub(in crate::replicated) fn want_reader_capacity(&self) {
-        self.0.shared.readers.freed.want();
     }
     /// Subscribe an inbox, which takes the records once the request is sent.
     /// A `renew` acceptance renews the SUB's SUBSCRIBE to the live topic.

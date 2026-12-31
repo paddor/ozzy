@@ -54,6 +54,10 @@
 - One client can have a consumer and a producer for each of many topics. Above 256
   topics it was refused, because room was asked for every one of them to use
   every topic. The error for client limits now says what they must be.
+- A client with hundreds of readers on threads of their own no longer wakes all of
+  them each time one of them changes to live delivery. With 500 topics, 500 Java
+  consumers, and 30,000 records per second, the median delivery took 3 s and takes
+  5 ms now.
 
 ## [0.17.1] - 2026-12-31
 

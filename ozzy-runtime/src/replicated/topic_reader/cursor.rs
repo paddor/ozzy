@@ -13,11 +13,11 @@ mod delivery;
 mod subscription;
 use batch::{Batch, FrameRecords};
 
-/// Capacity and route generations a reader poll captured before visiting any
-/// cursor, and the owner clock time of this visit.
+/// The route generation a reader poll captured before visiting any cursor,
+/// and the owner clock time of this visit.
 #[derive(Clone, Copy)]
 pub(super) struct Observed<'a> {
-    pub(super) input: (u64, RouteGeneration),
+    pub(super) routes: RouteGeneration,
     pub(super) now: &'a VisitTime<'a>,
 }
 
@@ -257,13 +257,20 @@ impl Cursor {
             && self.deadline().is_none_or(|deadline| now.get() < deadline)
     }
 
-    /// What this visit may see: the cursor's own input and the shared frame
-    /// capacity, and the routes. Read before the visit looks at any of it.
+    /// What this visit may see: the cursor's own input and the routes. Read
+    /// before the visit looks at any of it.
     fn generations(&self, observed: Observed<'_>) -> (u64, RouteGeneration) {
-        let (capacity, route) = observed.input;
-        // Both only grow, so their sum changes with either.
-        let input = self.received.input.inbox.generation();
-        (input.wrapping_add(capacity), route)
+        (self.received.input.inbox.generation(), observed.routes)
+    }
+
+    /// Have the release of a frame wake the reader if this cursor waits for
+    /// one. Look at the cursor again after this.
+    pub(super) fn want_capacity(&self) -> bool {
+        let waits = self.waiting_for_capacity();
+        if waits {
+            self.received.input.want_capacity();
+        }
+        waits
     }
 
     pub(super) fn poll(
