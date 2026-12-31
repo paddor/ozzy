@@ -887,3 +887,39 @@ async fn skipped_barriers_report_success_without_persisting() {
     let (image, _) = harness.controller.crash(true).unwrap();
     assert_eq!(image.bytes(Path::new("/data"), false).unwrap(), b"old");
 }
+
+#[tokio::test]
+async fn a_created_file_is_durable_as_a_whole_once_its_directory_is() {
+    let error = io::ErrorKind::Other;
+    for (effect, cached, durable) in [
+        (Effect::Normal, Some("bytes"), "bytes"),
+        (Effect::SkipBarrier, Some("bytes"), ""),
+        (Effect::WriteThenError { bytes: 2, error }, Some("by"), ""),
+        (Effect::FailAfter(error), Some("bytes"), "bytes"),
+        (Effect::FailBefore(error), None, ""),
+    ] {
+        for synced in [false, true] {
+            let mut harness = Harness::new();
+            let create = Operation::CreateFile {
+                path: "/file".into(),
+                data: b"bytes"[..].into(),
+            };
+            let created = harness.perform(create, effect).await;
+            let whole = matches!(effect, Effect::Normal | Effect::SkipBarrier);
+            assert_eq!(created.is_ok(), whole);
+            if synced {
+                let root = harness.directory("/").await;
+                harness.sync(&root).await;
+            }
+            let path = Path::new("/file");
+            let read = |image: &Image| {
+                let bytes = image.bytes(path, false).ok()?;
+                Some(String::from_utf8(bytes.to_vec()).unwrap())
+            };
+            assert_eq!(read(harness.controller.image()).as_deref(), cached);
+            let (image, _) = harness.controller.crash(true).unwrap();
+            let expected = (synced && cached.is_some()).then_some(durable);
+            assert_eq!(read(&image).as_deref(), expected, "{effect:?} {synced}");
+        }
+    }
+}

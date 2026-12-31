@@ -9,7 +9,8 @@ use ozzy_broker::LogState;
 use ozzy_proto::{ConsumerMemberId, MessageId, append::AppendDisposition};
 use ozzy_runtime::replicated::{
     BrokerLinks, GroupReader, GroupReaderConfig, ReaderStart, RecordInput, RetryPolicy,
-    SharedTopicWriter, SharedTopicWriterConfig, TopicReader, TopicReaderConfig, TopicRecord,
+    SharedTopicWriter, SharedTopicWriterConfig, TopicReader, TopicReaderConfig, TopicReaderError,
+    TopicRecord,
 };
 use std::collections::BTreeSet;
 
@@ -292,12 +293,23 @@ async fn records(client: &BrokerLinks) {
     all.close().await.unwrap();
     assert!(large[0] > LARGE.start, "nothing retired");
     assert!((large[0]..LARGE.end).eq(large.iter().copied()), "{large:?}");
-    let number = large[0] + 100;
-    let start = ReaderStart::record_id(0, id(number));
-    let mut middle = reader(client, "orders", start, Some(0)).await;
-    check(&middle.next().await.unwrap(), number);
-    check(&middle.next().await.unwrap(), number + 1);
-    middle.close().await.unwrap();
+    // Another segment may retire meanwhile.
+    let mut first = large[0];
+    loop {
+        let number = first + 100;
+        let start = ReaderStart::record_id(0, id(number));
+        let mut middle = reader(client, "orders", start, Some(0)).await;
+        let found = middle.next().await;
+        if let Err(TopicReaderError::RecordNotFound { earliest, .. }) = found
+            && LARGE.start + earliest.get() > first
+        {
+            first = LARGE.start + earliest.get();
+            continue;
+        }
+        check(&found.unwrap(), number);
+        check(&middle.next().await.unwrap(), number + 1);
+        return middle.close().await.unwrap();
+    }
 }
 
 /// Open the sample `file` holds, and find everything in it.

@@ -54,6 +54,29 @@ async fn open(backend: &mut impl Backend, path: &Path, mode: OpenMode) -> Handle
     handle.clone()
 }
 
+/// Create a file with its bytes in one job, once, and remove it again.
+async fn whole_file(backend: &mut impl Backend, root: &Path) {
+    let path = root.join("whole");
+    let create = |data: &'static [u8]| Operation::CreateFile {
+        path: path.clone(),
+        data: data.into(),
+    };
+    let created = run(backend, create(b"all of it")).await.unwrap();
+    assert!(matches!(*created, Outcome::Done));
+    let again = run(backend, create(b"other")).await.unwrap_err();
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    let handle = open(backend, &path, OpenMode::Read).await;
+    let read = Operation::Read {
+        handle: handle.clone(),
+        offset: 0,
+        length: 64,
+    };
+    let read = run(backend, read).await.unwrap();
+    assert!(matches!(&*read, Outcome::Read(bytes) if bytes.as_slice() == b"all of it"));
+    run(backend, Operation::Close { handle }).await.unwrap();
+    run(backend, Operation::RemoveFile { path }).await.unwrap();
+}
+
 /// Every name in `root`, a page of one entry at a time, and the error of a
 /// page whose bound holds no name.
 async fn pages(
@@ -250,6 +273,7 @@ async fn file_workload(backend: &mut impl Backend, root: &Path) -> Observed {
     )
     .await
     .unwrap();
+    whole_file(backend, &root).await;
     run(
         backend,
         Operation::HardLink {

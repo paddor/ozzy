@@ -202,6 +202,7 @@ impl Execution<'_> {
             | Operation::SetLength { .. }
             | Operation::Allocate { .. }
             | Operation::Extend { .. }) => self.change(change),
+            Operation::CreateFile { path, data } => self.create_file(&path, &data),
             Operation::Metadata { handle } => self.metadata(&handle),
             Operation::Sync { handle, .. } => self.sync(&handle),
             // Writeback pacing changes no bytes and makes none durable.
@@ -324,6 +325,24 @@ impl Execution<'_> {
         if length > self.image.file(inode, false)?.len() {
             self.claim_space(inode, length)?;
             self.image.set_length(inode, length, false, self.limits)?;
+        }
+        Ok(Outcome::Done)
+    }
+
+    /// The file, its bytes, and the barrier. A prefix effect ends it early.
+    fn create_file(&mut self, path: &Path, data: &[u8]) -> io::Result<Outcome> {
+        let inode = self.image.create(path, false, self.limits)?;
+        let count = match self.effect {
+            Effect::WriteThenError { bytes, .. } => bytes.min(data.len()),
+            _ => data.len(),
+        };
+        self.claim_space(inode, count)?;
+        self.image.write(inode, 0, &data[..count], self.limits)?;
+        if !matches!(
+            self.effect,
+            Effect::WriteThenError { .. } | Effect::SkipBarrier
+        ) {
+            self.image.sync(inode, self.limits)?;
         }
         Ok(Outcome::Done)
     }

@@ -188,6 +188,7 @@ pub(super) fn execute(
         query @ (Operation::ReadDirectory { .. }
         | Operation::ReadDirectoryPage { .. }
         | Operation::FreeSpace { .. }) => inspect(query),
+        Operation::CreateFile { path, data } => create(&path, &data).map(|()| Outcome::Done),
         Operation::CreateDirectory { path } => fs::create_dir(path).map(|()| Outcome::Done),
         Operation::Rename {
             source,
@@ -217,6 +218,14 @@ fn protected(
     drop(protection);
     drop(handles);
     result
+}
+
+/// Create a file with `data` and sync it. No handle to it stays.
+fn create(path: &Path, data: &[u8]) -> io::Result<()> {
+    let target = Target::file(OpenMode::CreateNew, false, false);
+    let (mut file, _) = open_file(path, target)?;
+    io::Write::write_all(&mut file, data)?;
+    sync(&file, SyncMode::Data)
 }
 
 fn metadata(file: &File) -> io::Result<Outcome> {

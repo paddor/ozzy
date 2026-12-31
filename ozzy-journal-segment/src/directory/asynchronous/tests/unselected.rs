@@ -20,7 +20,7 @@ fn a_concurrent_pass_keeps_everything_newer_than_its_capture() {
     let root = journal.root().to_path_buf();
     let stale = root.join(format!("segments/{}.log", active - 1));
     let future = root.join(format!("segments/{}.log", active + 5));
-    let stale_temporary = root.join(format!(".MANIFEST.{captured}.tmp"));
+    let stale_temporary = root.join(format!(".CURRENT.{captured}.tmp"));
     for path in [&stale, &future, &stale_temporary] {
         drive(
             &mut controller,
@@ -36,7 +36,7 @@ fn a_concurrent_pass_keeps_everything_newer_than_its_capture() {
     // temporary appears after the capture.
     drive(&mut controller, commit(&mut journal));
     let newer = journal.current().generation;
-    let newer_temporary = root.join(format!(".MANIFEST.{}.tmp", newer + 1));
+    let newer_temporary = root.join(format!(".CURRENT.{}.tmp", newer + 1));
     drive(
         &mut controller,
         put_file(&journal, newer_temporary.clone(), b"in flight"),

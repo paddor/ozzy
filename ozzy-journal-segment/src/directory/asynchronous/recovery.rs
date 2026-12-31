@@ -13,6 +13,7 @@ use crate::{
     SegmentHeader, SegmentReference, SegmentStart, SegmentWriter, async_files::Access,
     async_metadata,
 };
+use bytes::Bytes;
 use ozzy_io::{Local, Operation};
 use ozzy_journal::progress::JournalGeneration;
 use std::path::{Path, PathBuf};
@@ -339,7 +340,9 @@ impl Journal {
         let mut directory = self.directory.detached_publication()?;
         // Before the replay, which can take long: others may use the last
         // space meanwhile.
-        let written = directory.install_immutable(&temporary, configuration).await;
+        let written = directory
+            .prepare(&temporary, &Bytes::copy_from_slice(configuration))
+            .await;
         if let Err(full) = room(written)? {
             remove_configuration(&self.access, self.root(), temporary).await?;
             self.run.interrupted = false;

@@ -214,8 +214,8 @@ fn a_copy_that_gave_up_serves_in_a_later_view() {
             let state = lagging.copy.journal.images().unwrap().committed().clone();
             let ticket = lagging.accept(&offer, offer.end());
             let refused = lagging.install(&offer, &ticket, |operation| match operation {
-                // Only the last step links a manifest to its name.
-                Operation::HardLink { .. } if step == "finish" => {
+                // Only the last step writes a manifest.
+                Operation::CreateFile { .. } if step == "finish" => {
                     Effect::FailBefore(std::io::ErrorKind::StorageFull)
                 }
                 _ if step == "finish" => Effect::Normal,

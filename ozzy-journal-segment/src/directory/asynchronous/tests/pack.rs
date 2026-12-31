@@ -225,7 +225,7 @@ fn a_pack_without_room_for_its_manifest_leaves_no_file() {
         drive(&mut controller, append_confirmed(&mut journal));
     }
     assert!(
-        steps.contains("write") && steps.contains("sync"),
+        steps.contains("create") && steps.contains("sync"),
         "{steps:?}"
     );
 }

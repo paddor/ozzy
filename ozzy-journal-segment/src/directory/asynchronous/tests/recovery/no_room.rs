@@ -78,7 +78,7 @@ fn a_new_empty_log_without_room_leaves_the_store_as_it_was() {
             assert_eq!(journal.accepted_position().unwrap(), LogPosition::GENESIS);
         },
     );
-    let all = ["allocate", "link", "open", "sync", "write"];
+    let all = ["allocate", "create", "open", "sync", "write"];
     assert!(operations.iter().eq(all), "{operations:?}");
 }
 
@@ -118,8 +118,7 @@ fn a_recovered_log_without_room_for_the_vote_stays_without_one() {
             assert!(drive(controller, open(io, 4)).is_ok());
         },
     );
-    let all = ["link", "open", "sync", "write"];
-    assert!(operations.iter().eq(all), "{operations:?}");
+    assert!(operations.iter().eq(["create"]), "{operations:?}");
 }
 
 #[test]
@@ -156,6 +155,7 @@ fn a_repair_without_room_leaves_the_store_as_it_was() {
     assert!(selected > 0);
     let all = [
         "allocate",
+        "create",
         "create directory",
         "link",
         "open",

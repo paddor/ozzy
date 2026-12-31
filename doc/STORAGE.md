@@ -27,8 +27,9 @@ Each partition store lives in
 | `checkpoints/<id-hex>/` | `manifest` plus `CHUNK.<8-hex-ordinal>` files |
 | `staging/` | Unselected work (`index-*`, `.checkpoint-*.tmp`) |
 
-Metadata temporaries are `.MANIFEST.<generation>.tmp`,
-`.CURRENT.<generation>.tmp`, and `.DURABLE.tmp`.
+Metadata temporaries are `.CURRENT.<generation>.tmp` and `.DURABLE.tmp`. A
+manifest needs none: it counts once `CURRENT` names it. A publication skips the
+generation of a manifest that an interrupted one left, whatever that file holds.
 
 | File | Magic | Bytes |
 | --- | --- | --- |

@@ -34,7 +34,6 @@ impl Journal {
         if !self.keeps_suffix(&request)? {
             return Err(Error::IncompleteSuffix);
         }
-        self.validate_authority_files().await?;
         let mut next = self.next_manifest()?;
         next.promised_view = request.replacement.promised_view;
         next.last_normal_view = request.replacement.last_normal_view;

@@ -25,6 +25,7 @@ impl Ending {
                 mode: ozzy_io::OpenMode::CreateNew,
                 ..
             } => "open",
+            Operation::CreateFile { .. } => "create",
             Operation::Write { .. } => "write",
             Operation::Allocate { .. } => "allocate",
             Operation::SetLength { .. } => "set length",
@@ -54,7 +55,7 @@ impl Ending {
         assert!(matches!(self.at, None | Some("sync")), "{name} later");
         self.at = Some(name);
         match operation {
-            Operation::Write { .. } => Effect::WriteThenError {
+            Operation::Write { .. } | Operation::CreateFile { .. } => Effect::WriteThenError {
                 bytes: 1,
                 error: self.error,
             },

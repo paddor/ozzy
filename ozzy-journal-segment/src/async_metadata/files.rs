@@ -363,14 +363,6 @@ fn unexpected() -> DirectoryError {
 
 /// The steps publications are ordered from.
 impl Files {
-    pub(super) async fn exists(&mut self, name: &str) -> Result<bool, DirectoryError> {
-        match self.open_file(name, OpenMode::Read).await {
-            Ok(handle) => self.close(handle, Ok(true)).await,
-            Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     pub(super) async fn read_exact(
         &mut self,
         name: &str,
@@ -379,22 +371,28 @@ impl Files {
         self.read(name, Some(length), length).await
     }
 
-    /// The file keeps a share of `bytes` until it is written, not a copy.
-    pub(super) async fn write_new(
-        &mut self,
-        name: &str,
-        bytes: &Bytes,
-    ) -> Result<(), DirectoryError> {
+    /// Create `name` with `bytes`, which are durable then. The name is after
+    /// the next barrier on the directory. An error can leave a part of it. One
+    /// disk job, unless `bytes` are more than one transfer may carry.
+    pub(super) async fn create(&mut self, name: &str, bytes: &Bytes) -> Result<(), DirectoryError> {
         self.check(name, bytes.len())?;
-        let handle = self.open_file(name, OpenMode::CreateNew).await?;
+        let mut offset = bytes.len().min(self.limits.chunk_bytes);
+        let create = Operation::CreateFile {
+            path: self.path(name)?,
+            data: bytes.slice(..offset),
+        };
+        done(self.execute(create).await?)?;
+        if offset == bytes.len() {
+            return Ok(());
+        }
+        let handle = self.open_file(name, OpenMode::ReadWrite).await?;
         let result = async {
-            let mut offset = 0;
             while offset < bytes.len() {
                 let end = bytes.len().min(offset + self.limits.chunk_bytes);
                 let chunk = WriteBuffer::shared(vec![bytes.slice(offset..end)], end - offset)?;
                 offset += self.write_buffer(&handle, offset as u64, chunk).await?;
             }
-            Ok(())
+            self.sync(&handle).await
         }
         .await;
         self.close(handle, result).await
@@ -402,26 +400,20 @@ impl Files {
 
     pub(super) async fn sync_file(&mut self, name: &str) -> Result<(), DirectoryError> {
         let handle = self.open_file(name, OpenMode::Read).await?;
-        let result = self
-            .execute(Operation::Sync {
-                handle: handle.clone(),
-                mode: SyncMode::All,
-            })
-            .await
-            .map_err(DirectoryError::from)
-            .and_then(done);
+        let result = self.sync(&handle).await;
         self.close(handle, result).await
     }
 
-    pub(super) async fn link(&mut self, source: &str, target: &str) -> Result<(), DirectoryError> {
+    async fn sync(&self, handle: &Handle) -> Result<(), DirectoryError> {
         done(
-            self.execute(Operation::HardLink {
-                source: self.path(source)?,
-                destination: self.path(target)?,
+            self.execute(Operation::Sync {
+                handle: handle.clone(),
+                mode: SyncMode::All,
             })
             .await?,
         )
     }
+
     pub(super) async fn remove(&mut self, name: &str) -> Result<(), DirectoryError> {
         self.invalidate_evidence(name).await?;
         done(
@@ -447,13 +439,7 @@ impl Files {
         )
     }
     pub(super) async fn sync_directory(&mut self) -> Result<(), DirectoryError> {
-        done(
-            self.execute(Operation::Sync {
-                handle: self.directory.clone(),
-                mode: SyncMode::All,
-            })
-            .await?,
-        )
+        self.sync(&self.directory).await
     }
 
     /// Overwrite one copy of the evidence, or `copy` and then the other one
