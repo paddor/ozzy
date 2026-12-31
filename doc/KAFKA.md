@@ -230,12 +230,14 @@ earlier transactions.
 
 ### From the end to the topics
 
-- The coordinator reads the partition again from the transaction's first record
-  to its end. It writes each partition's records once and in the order of their
+- The coordinator writes each partition's records once and in the order of their
   sequences, with the [message IDs](#message-id) that Produce would have given
-  them. Then it writes a mark for each group whose offsets the transaction
-  commits, and last a decision of kind 1.
-- `EndTxn` is answered after all of that.
+  them. It has those of a small transaction in memory. For any other it reads
+  the partition again from the transaction's first record to its end.
+- Then it writes a mark for each group whose offsets the transaction commits.
+- `EndTxn` is answered once all of that is confirmed. Last comes a decision of
+  kind 1, which no request waits for: a gateway that takes over without it finds
+  everything written, and comes to the same.
 - A gateway that takes over looks up by these message IDs how much of each
   partition is there already, and goes on after it.
 - A gateway that lost the lead stops as soon as it knows. What it had on its way
