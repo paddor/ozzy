@@ -12,7 +12,7 @@ pub use pacing::ShardTurn;
 use super::commands::Gate;
 use super::{
     ClockReading, JournalError, OwnedJournal,
-    owned::{HeldIdentities, ImageLimits},
+    owned::{HeldIdentities, ImageLimits, awaits_spare},
 };
 use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesOrdered};
 use std::{
@@ -358,6 +358,14 @@ impl ShardJournal {
             return false;
         }
         true
+    }
+    /// Whether a new proposal waits for the next spare.
+    pub(super) fn awaits_spare(&self, buffer: &super::AppendBuffer) -> bool {
+        let waits = (self.idle_owner()).is_ok_and(|owner| awaits_spare(owner, buffer));
+        if waits {
+            crate::profiling::event(crate::profiling::Event::ValidationSpareWait);
+        }
+        waits
     }
     /// Take the owner for one command when its gate lets it start now. An
     /// available owner is never rolling.

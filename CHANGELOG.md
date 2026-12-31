@@ -36,6 +36,10 @@
 - A record no longer reaches a reader up to two seconds late because another
   reader of the same partition opened or closed in the same client or Kafka
   gateway when it was written.
+- Records that came at the end of a segment no longer take 50 ms longer when the
+  broker has just deleted an old segment. It refused them until the next segment
+  was ready, and the client sent them again after a pause. They wait for the
+  segment now.
 
 ## [0.17.1] - 2026-12-31
 

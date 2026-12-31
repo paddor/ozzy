@@ -31,6 +31,7 @@ mod progress;
 mod reader_cursor;
 mod retention;
 mod schedule;
+mod spare;
 
 /// Maximum delay of a partition created while the journal has delay limits.
 const DELAY_MAX_MILLIS: u64 = 60_000;

@@ -812,6 +812,8 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   progress, and assignments below a sixty-fourth. New work must leave that room
   free, beside the segment limit reserves. Trims and policy changes still
   pass.
+- Until an allocation has failed the spare is only not ready yet, as after a roll
+  or a cleanup. Proposals then wait for it at the end of the segment instead.
 - Writes that reach the end of the active segment hold until the spare is
   allocated. Followers hold the same way.
 - Allocation retries a second after the failure, or at once after cleanup.

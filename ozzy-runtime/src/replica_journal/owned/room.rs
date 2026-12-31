@@ -4,7 +4,7 @@
 //! new client work with a capacity rejection, and a full store holds its
 //! writes until retirement or a pack frees a segment. Neither faults.
 
-use super::{AppendBuffer, JournalError, OwnedJournal, ownership::JournalOwner};
+use super::{AppendBuffer, GroupJournal, JournalError, OwnedJournal, ownership::JournalOwner};
 use ozzy_journal::operation::{OperationKind, RELEASE_FRAME_BYTES};
 use ozzy_journal_segment::{ENTRY_HEADER_BYTES, GROUP_SEAL_BYTES, WRITE_GROUP_ALIGNMENT};
 
@@ -50,6 +50,32 @@ pub(super) fn excess_segments(owner: &OwnedJournal) -> u64 {
         manifest.segments.len() as u64
     });
     segments.saturating_sub(leader_segments(owner.limits.metadata.max_segments))
+}
+
+/// Whether `buffer` lacks room in `owner` only until a job has the next spare
+/// ready. After a cleanup or a roll that takes a moment, and a refusal would
+/// make the client wait far longer. Once the device is known to be full,
+/// nothing waits here and `check_room` refuses.
+pub(in crate::replica_journal) fn awaits_spare(
+    owner: &OwnedJournal,
+    buffer: &AppendBuffer,
+) -> bool {
+    let Ok(journal) = owner.journal.readable() else {
+        return false;
+    };
+    let reserve = journal.writer().header().capacity() / 16;
+    owner.space.spare.unknown()
+        && !owner.retention.shortage.cleared()
+        && owner.spare_due(journal)
+        && tail(journal, owner.writeback.queued_bytes()) < reserve + buffer.body_bytes() as u64
+}
+
+/// Bytes the active segment has left beside `queued` ones.
+fn tail(journal: &GroupJournal, queued: usize) -> u64 {
+    let writer = journal.writer();
+    (writer.header().capacity())
+        .saturating_sub(writer.written_position().end_offset())
+        .saturating_sub(queued as u64)
 }
 
 /// Free segments below which new records stop: a sixteenth of the limit.
@@ -126,7 +152,7 @@ impl OwnedJournal {
             (active, 0, 0)
         } else {
             let reserve = needed(segment / 16, segment / 64, 0);
-            let tail = active.saturating_sub(queued);
+            let tail = tail(journal, self.writeback.queued_bytes());
             let body = if reserve == 0 {
                 0
             } else {

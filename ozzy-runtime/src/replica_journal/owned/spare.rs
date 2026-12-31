@@ -78,6 +78,11 @@ impl Spare {
         self.state == State::Ready
     }
 
+    /// Whether an allocation is due or runs that no full device delays.
+    pub(super) fn unknown(&self) -> bool {
+        self.state == State::Unknown
+    }
+
     /// Whether an early roll waits for the spare, however little the active
     /// segment holds.
     pub(super) const fn claimed(&self) -> bool {

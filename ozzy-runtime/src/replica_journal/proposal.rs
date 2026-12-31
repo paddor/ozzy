@@ -265,6 +265,17 @@ impl ProposalBuffer {
         self.0.body_bytes()
     }
 
+    /// Whether `journal` can validate this now. A proposal that lacks room only
+    /// until the next segment's space is ready waits for that.
+    pub(crate) fn can_validate(
+        &self,
+        journal: &super::ReplicaJournal,
+        accepted: ozzy_replication::OpNumber,
+    ) -> bool {
+        journal.validation_has_capacity(&self.0, accepted)
+            && !journal.execution.awaits_spare(&self.0)
+    }
+
     /// Body bytes the pipeline charges once validation adds a scheduled
     /// batch's trailer.
     pub(crate) fn admitted_body_bytes(&self) -> usize {
