@@ -9,7 +9,9 @@ ozzy_java_profile=debug
 ozzy_java_release=()
 if [[ "${OZZY_JAVA_RELEASE:-0}" == 1 ]]; then
     ozzy_java_profile=release
-    ozzy_java_release=(--release)
+    # Debug information is five sixths of the library, and Maven Central limits
+    # what is uploaded in a month. Function names stay for backtraces.
+    ozzy_java_release=(--release --config 'profile.release.strip="debuginfo"')
 fi
 ./scripts/ozzy_cargo build -p ozzy-java "${ozzy_java_release[@]}" --locked
 mkdir -p "$ozzy_java_build/native-resources/io/ozzy/native/$ozzy_java_platform"
