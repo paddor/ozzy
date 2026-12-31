@@ -507,6 +507,8 @@ max_bytes = 536_870_912          # 512 MiB: 8 segments
 - What a transaction sends is stored in this topic first. `EndTxn` with a commit
   has the gateway write it to its topics and commit the offsets, and is answered
   once all of that is stored. An aborted transaction never reaches a topic.
+- The gateway keeps what transactions of up to 256 KiB sent in memory until their
+  commit, 16 MiB of all together. It reads others from this topic again.
 - So no reader sees a record of an open or aborted transaction, native readers
   included, and none has to wait for open transactions. A consumer needs no
   `isolation.level`.

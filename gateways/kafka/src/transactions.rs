@@ -14,6 +14,7 @@
 
 mod answering;
 mod copying;
+mod held;
 pub mod ledger;
 pub mod order;
 pub mod producer;
@@ -26,6 +27,7 @@ use crate::writers::Producing;
 pub use answering::allowed;
 use copying::Copier;
 use futures::{StreamExt, stream::FuturesUnordered};
+use held::Room;
 use ledger::{Asked, Ledger, Limits};
 use ozzy::{BrokerLinks, MessageId, NodeId};
 use ozzy_io::signal::DataSignal;
@@ -38,6 +40,13 @@ pub const NAME: &str = ozzy_proto::access::KAFKA_TRANSACTIONS_TOPIC;
 
 /// Transactions brought to their topics at once.
 pub const COPIES: usize = 32;
+
+/// Bytes of small transactions held until they are over.
+const HELD: usize = 16 << 20;
+
+/// Most bytes of a small transaction. To read a larger one again takes little
+/// of its commit.
+pub(crate) const SMALL: usize = 256 << 10;
 
 /// How long a transaction that could not be brought to its topics waits before
 /// it is tried again.
@@ -157,7 +166,8 @@ impl Transactions {
 
     /// Keep the transactions until the future is dropped.
     pub async fn run(&self) -> Infallible {
-        let make = || Ledger::new(self.limits, self.work.clone());
+        let room = Room::new(HELD);
+        let make = || Ledger::new(self.limits, self.work.clone(), room.clone());
         let mut run = pin!(self.leading.run(make));
         let mut concluding = FuturesUnordered::new();
         loop {

@@ -5,8 +5,10 @@
 //! own records too. A request that needs a decision has the ledger write it,
 //! and looks again once the ledger has read it back: another gateway that still
 //! took itself for the coordinator may have written one before it. One decision
-//! per ID is on its way at a time.
+//! per ID is on its way at a time. Only what says that a transaction is over
+//! may have one behind it, for nobody waits for that.
 
+use super::held::Room;
 use super::producer::{Bounds, Ended, Place, Producer, Step};
 use super::record::{self, Decision, Said, What};
 use crate::api::error;
@@ -55,10 +57,14 @@ pub enum Asked<T> {
     Later(oneshot::Receiver<()>, Option<MessageId>),
 }
 
-/// The decision that is on its way for an ID, and who waits for news of the ID.
+/// The decisions that are on their way for an ID, and who waits for news of the
+/// ID.
 #[derive(Debug, Default)]
 struct Waiting {
+    /// The one that a request or the time asked for.
     sent: Option<MessageId>,
+    /// The one before it, that the last transaction is over.
+    closing: Option<MessageId>,
     asking: Vec<oneshot::Sender<()>>,
 }
 
@@ -75,19 +81,20 @@ pub struct Ledger {
     /// The ID and the message ID of each that is not answered yet.
     unanswered: BTreeMap<u64, (String, MessageId)>,
     next: u64,
-    /// IDs whose transaction ended and is not on its way to its topics, and
-    /// whether some of it may be there already.
-    ended: VecDeque<(String, bool)>,
+    /// IDs whose transaction ended and is not on its way to its topics, the
+    /// number of the decision that ended it, and whether some of it may be there
+    /// already.
+    ended: VecDeque<(String, u64, bool)>,
     /// Told when there are any.
     work: Rc<DataSignal>,
-    /// What became of transactions whose last decision is not read back yet, by
-    /// ID and number.
-    over: BTreeMap<String, (u64, bool)>,
+    /// Where small transactions are held.
+    room: Rc<Room>,
 }
 
 impl Ledger {
-    /// A ledger without IDs that tells `work` of transactions that ended.
-    pub const fn new(limits: Limits, work: Rc<DataSignal>) -> Self {
+    /// A ledger without IDs that tells `work` of transactions that ended, and
+    /// holds small ones in `room`.
+    pub const fn new(limits: Limits, work: Rc<DataSignal>, room: Rc<Room>) -> Self {
         Self {
             limits,
             producers: BTreeMap::new(),
@@ -98,7 +105,7 @@ impl Ledger {
             next: 0,
             ended: VecDeque::new(),
             work,
-            over: BTreeMap::new(),
+            room,
         }
     }
 
@@ -123,7 +130,10 @@ impl Ledger {
             Some(what) if free => {
                 let number = known.map_or(1, Producer::next_number);
                 let time = wall();
-                Some(self.write(id, &Decision { number, time, what }))
+                self.close(id, time);
+                let sent = self.write(id, &Decision { number, time, what });
+                self.waiting.entry(id.to_owned()).or_default().sent = Some(sent);
+                Some(sent)
             }
             _ => None,
         };
@@ -137,7 +147,6 @@ impl Ledger {
         let (number, message) = (self.next, MessageId::new());
         self.next += 1;
         self.unanswered.insert(number, (id.to_owned(), message));
-        self.waiting.entry(id.to_owned()).or_default().sent = Some(message);
         self.queue.push(Outgoing {
             id: number,
             message,
@@ -149,45 +158,41 @@ impl Ledger {
     /// The next transaction to bring to its topics.
     pub fn work(&mut self) -> Option<Ended> {
         loop {
-            let (id, resumed) = self.ended.pop_front()?;
-            let known = self.producers.get(&id);
-            if let Some(ended) = known.and_then(|known| known.ended(&id, resumed)) {
+            let (id, number, resumed) = self.ended.pop_front()?;
+            let known = self.producers.get_mut(&id);
+            if let Some(ended) = known.and_then(|known| known.work(&id, number, resumed)) {
                 return Some(ended);
             }
         }
     }
 
-    /// The transaction `ended` is over, and was `committed` in the end.
+    /// The transaction `ended` is over, and was `committed` in the end. Its
+    /// producer hears so at once: whoever has to find out again comes to the
+    /// same, for what it staged is where it belongs.
     pub fn over(&mut self, ended: &Ended, committed: bool) {
-        (self.over).insert(ended.id.clone(), (ended.number, committed));
-        self.close(&ended.id);
+        let known = self.producers.get_mut(&ended.id);
+        if known.is_some_and(|known| known.over(ended.number, committed)) {
+            self.close(&ended.id, wall());
+            self.tell(&ended.id);
+        }
     }
 
     /// Bring the transaction `ended` to its topics once more.
     pub fn again(&mut self, ended: Ended) {
-        self.ended.push_back((ended.id, true));
+        self.ended.push_back((ended.id, ended.number, true));
     }
 
-    /// Decide that the transaction of `id` is over, if it is and nothing else is
-    /// on its way.
-    fn close(&mut self, id: &str) {
-        let Some((number, committed)) = self.over.get(id).copied() else {
+    /// Have the partition say that the transaction of `id` is over, if it is and
+    /// nothing on its way says so.
+    fn close(&mut self, id: &str, wall: i64) {
+        let known = self.producers.get(id);
+        let Some(decision) = known.and_then(|known| known.closing(wall)) else {
             return;
         };
-        let ended = |known: &&Producer| known.next_number() == number + 1;
-        let Some(known) = self.producers.get(id).filter(ended) else {
-            // Read back already.
-            self.over.remove(id);
-            return;
-        };
-        let free = (self.waiting.get(id)).is_none_or(|waiting| waiting.sent.is_none());
-        if free {
-            let decision = Decision {
-                number: number + 1,
-                time: wall(),
-                what: known.over(committed),
-            };
-            self.write(id, &decision);
+        let free = |waiting: &Waiting| waiting.closing.is_none() && waiting.sent.is_none();
+        if self.waiting.get(id).is_none_or(free) {
+            let closing = self.write(id, &decision);
+            self.waiting.entry(id.to_owned()).or_default().closing = Some(closing);
         }
     }
 
@@ -203,7 +208,7 @@ impl Ledger {
             Ok(Some(Said::Decision(id, decision))) => self.decided(id, &decision, at, resumed),
             Ok(Some(Said::Staged(staged))) => {
                 if let Some(known) = self.producers.get_mut(staged.id) {
-                    known.stage(&staged);
+                    known.stage(&staged, read.parts);
                 }
             }
             Ok(None) => {}
@@ -223,10 +228,12 @@ impl Ledger {
                 self.producers.remove(id);
                 true
             }
-            (Some(known), what) => {
-                let changed = known.decide(decision, at);
-                if changed && matches!(what, What::End { .. }) {
-                    self.ended.push_back((id.to_owned(), resumed));
+            (Some(known), _) => {
+                // What was there before may be long over.
+                let room = (!resumed).then_some(&self.room);
+                let changed = known.decide(decision, at, room);
+                if changed && let Some(number) = known.ended() {
+                    self.ended.push_back((id.to_owned(), number, resumed));
                 }
                 changed
             }
@@ -243,6 +250,8 @@ impl Ledger {
         let own = waiting.sent == Some(at.message);
         if own {
             waiting.sent = None;
+        } else if waiting.closing == Some(at.message) {
+            waiting.closing = None;
         }
         if own || changed {
             self.tell(id);
@@ -257,7 +266,7 @@ impl Ledger {
         for asking in waiting.asking.drain(..) {
             let _ = asking.send(());
         }
-        if waiting.sent.is_none() {
+        if waiting.sent.is_none() && waiting.closing.is_none() {
             self.waiting.remove(id);
         }
     }
@@ -286,13 +295,14 @@ impl Kept for Ledger {
         let Some((id, message)) = self.unanswered.remove(&id) else {
             return;
         };
+        // One that was not may still land. Then it counts, or one with its
+        // number came first.
         if offset.is_none()
             && let Some(waiting) = self.waiting.get_mut(&id)
-            && waiting.sent == Some(message)
         {
-            // It may still land. Then it counts, or one with its number came
-            // first.
-            waiting.sent = None;
+            for sent in [&mut waiting.sent, &mut waiting.closing] {
+                sent.take_if(|sent| *sent == message);
+            }
             self.tell(&id);
         }
     }
@@ -301,20 +311,23 @@ impl Kept for Ledger {
     /// repeat or drop IDs that are idle.
     fn sweep(&mut self, wall: i64) {
         let bounds = self.limits.bounds();
-        let mut due = Vec::new();
+        let (mut due, mut over) = (Vec::new(), Vec::new());
         for (id, known) in &self.producers {
             if (self.waiting.get(id)).is_some_and(|waiting| waiting.sent.is_some()) {
                 continue;
             }
             if let Some(decision) = known.due(wall, self.read, &bounds) {
                 due.push((id.clone(), decision));
+            } else if known.closing(wall).is_some() {
+                over.push(id.clone());
             }
         }
         for (id, decision) in due {
-            self.write(&id, &decision);
+            let sent = self.write(&id, &decision);
+            self.waiting.entry(id).or_default().sent = Some(sent);
         }
-        for id in self.over.keys().cloned().collect::<Vec<_>>() {
-            self.close(&id);
+        for id in over {
+            self.close(&id, wall);
         }
     }
 }

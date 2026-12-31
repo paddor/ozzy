@@ -1,9 +1,10 @@
 //! Brings what a transaction staged to the topics it is for.
 //!
-//! The transactions topic is read again from the transaction's first record to
-//! its end. Each partition gets its records once and in the order its producer
-//! gave them, with message IDs that depend on nothing else. So whoever has to
-//! go on with a transaction finds what is there already by these IDs.
+//! What a small transaction staged is still at hand. For a larger one, the
+//! transactions topic is read again from its first record to its end. Each
+//! partition gets its records once and in the order its producer gave them,
+//! with message IDs that depend on nothing else. So whoever has to go on with a
+//! transaction finds what is there already by these IDs.
 
 use super::order::{Order, Span, distance};
 use super::producer::{By, Ended, Partitions};
@@ -129,6 +130,15 @@ impl Copier {
     ) -> Result<bool, String> {
         let mut targets = self.targets(ended).await?;
         let mut written = Written::new();
+        if let Some(held) = &ended.held {
+            for parts in held.records() {
+                take(parts, ended, &mut targets);
+            }
+            finish(ended, &mut targets);
+            self.write(&mut targets, &mut written, serving).await?;
+            self.confirm(&mut written, 0).await?;
+            return Ok(true);
+        }
         let mut reader = match self.staged(number, ended).await {
             Err(TopicReaderError::RetentionGap { .. }) => return Ok(lost(ended)),
             opened => opened.map_err(|failure| failure.to_string())?,
@@ -143,16 +153,13 @@ impl Copier {
             for read in &chunk {
                 done |= read.offset.get() >= ended.end;
                 if !done {
-                    take(read, ended, &mut targets);
+                    take(read.payload.as_slice(), ended, &mut targets);
                 }
             }
             if done {
                 finish(ended, &mut targets);
             }
-            if !serving() {
-                return Err("another gateway goes on with it".to_owned());
-            }
-            self.write(&mut targets, &mut written).await?;
+            self.write(&mut targets, &mut written, serving).await?;
             let most = if done { 0 } else { UNCONFIRMED };
             self.confirm(&mut written, most).await?;
         }
@@ -255,12 +262,17 @@ impl Copier {
         TopicReader::open(self.links.clone(), transactions::NAME, config).await
     }
 
-    /// Write the records that are ready.
+    /// Write the records that are ready, if this gateway is still `serving` the
+    /// transaction.
     async fn write(
         &self,
         targets: &mut Partitions<Target>,
         written: &mut Written,
+        serving: &impl Fn() -> bool,
     ) -> Result<(), String> {
+        if !serving() {
+            return Err("another gateway goes on with it".to_owned());
+        }
         for (topic, partitions) in targets {
             for target in partitions.values_mut() {
                 let ready = std::mem::take(&mut target.ready);
@@ -379,9 +391,8 @@ async fn chunk(reader: &mut TopicReader) -> Result<Vec<TopicRecord>, TopicReader
     Ok(chunk)
 }
 
-/// Take `read` for its partition, if it is of `ended`.
-fn take(read: &TopicRecord, ended: &Ended, targets: &mut Partitions<Target>) {
-    let parts = read.payload.as_slice();
+/// Take the record with these `parts` for its partition, if it is of `ended`.
+fn take(parts: &[Bytes], ended: &Ended, targets: &mut Partitions<Target>) {
     let Ok(Some(Said::Staged(staged))) = record::read(parts) else {
         return;
     };

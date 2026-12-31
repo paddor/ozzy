@@ -126,7 +126,7 @@ impl Log {
 }
 
 fn ledger() -> Ledger {
-    Ledger::new(LIMITS, Rc::default())
+    Ledger::new(LIMITS, Rc::default(), Room::new(1 << 20))
 }
 
 const fn by(producer: i64, epoch: i16) -> By {
@@ -355,6 +355,26 @@ fn a_gateway_that_takes_over_finishes_what_ended() {
     assert_eq!(told, error::INVALID_TXN_STATE, "it was not committed");
 }
 
+/// Only the last transaction of an ID can be unfinished, however many of them
+/// the partition still has.
+#[test]
+fn a_gateway_that_takes_over_brings_a_transaction_over_once() {
+    let (mut log, mut ledger, first) = begun();
+    for sequence in 0..3 {
+        assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+        log.stage(first, sequence, &mut [&mut ledger]);
+        if sequence < 2 {
+            assert_eq!(log.end(&mut ledger, first, true), error::NONE);
+        }
+    }
+    let _ = ledger.ask("tx", |state| end(state, first, true));
+    log.flush(&mut ledger);
+    let mut next = log.loaded();
+    let span = next.work().unwrap().transaction.spans["t"][&0];
+    assert_eq!((span.first, span.end), (2, 3));
+    assert!(next.work().is_none(), "one task brings it over");
+}
+
 #[test]
 fn the_end_of_a_transaction_is_written_until_it_is_stored() {
     let (mut log, mut ledger, first) = begun();
@@ -373,6 +393,121 @@ fn the_end_of_a_transaction_is_written_until_it_is_stored() {
     ledger.sweep(wall());
     assert_eq!(ledger.take_writes().len(), 0, "stored");
     assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+}
+
+/// "tx" with a transaction of one record that is over, which the ledger has yet
+/// to store.
+fn concluded() -> (Log, Ledger, By) {
+    let (mut log, mut ledger, first) = begun();
+    assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+    log.stage(first, 0, &mut [&mut ledger]);
+    let _ = ledger.ask("tx", |state| end(state, first, true));
+    log.flush(&mut ledger);
+    let ended = ledger.work().unwrap();
+    ledger.over(&ended, true);
+    (log, ledger, first)
+}
+
+/// What `ledger` has to write, by the kinds and numbers of its decisions.
+fn writes(ledger: &mut Ledger) -> (Vec<Outgoing>, Vec<(u64, What)>) {
+    let writes = ledger.take_writes();
+    let said = writes.iter().map(|write| match record::read(&write.parts) {
+        Ok(Some(Said::Decision("tx", decision))) => (decision.number, decision.what),
+        other => panic!("{other:?}"),
+    });
+    let said = said.collect();
+    (writes, said)
+}
+
+/// Nobody waits for the record that a transaction is over.
+#[test]
+fn a_transaction_that_is_over_is_answered_and_followed_at_once() {
+    let (mut log, mut ledger, first) = concluded();
+    let told = ledger.ask("tx", |state| end(state, first, true));
+    assert!(matches!(told, Ok(Asked::Answer(error::NONE))), "{told:?}");
+    let other = ledger.ask("tx", |state| end(state, first, false));
+    let refused = matches!(other, Ok(Asked::Answer(error::INVALID_TXN_STATE)));
+    assert!(refused, "{other:?}");
+    // The next one begins behind that record.
+    let asked = ledger.ask("tx", |state| open(state, first, None));
+    assert!(matches!(asked, Ok(Asked::Later(_, Some(_)))), "{asked:?}");
+    let (sent, said) = writes(&mut ledger);
+    let over = Idle {
+        committed: Some(true),
+        ..Idle::new(7, 60_000)
+    };
+    let begins = What::Open { group: None };
+    assert_eq!(said, [(4, What::Idle(over)), (5, begins)]);
+    for write in sent {
+        log.append(write.message, write.parts, &mut [&mut ledger]);
+    }
+    let asked = ledger.ask("tx", |state| open(state, first, None));
+    assert!(matches!(asked, Ok(Asked::Answer(error::NONE))), "{asked:?}");
+    assert!(ledger.waiting.is_empty());
+    // A new producer may come as early.
+    let (mut log, mut ledger, _) = concluded();
+    assert_eq!(log.init(&mut ledger, None, 8), Ok(by(7, 1)));
+}
+
+/// The record that a transaction is over may get lost, and the one behind it
+/// not. Nothing follows from that one then.
+#[test]
+fn what_follows_a_transaction_waits_until_it_is_stored_as_over() {
+    let (mut log, mut ledger, first) = concluded();
+    let _ = ledger.ask("tx", |state| open(state, first, None));
+    let (mut sent, _) = writes(&mut ledger);
+    let (begins, over) = (sent.pop().unwrap(), sent.pop().unwrap());
+    ledger.written(Instant::now(), over.id, None);
+    log.append(begins.message, begins.parts, &mut [&mut ledger]);
+    let known = &ledger.producers["tx"];
+    assert!(known.closing(0).is_some(), "it did not begin");
+    // Both are written again.
+    assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+    log.stage(first, 1, &mut [&mut ledger]);
+    // To whoever reads all of it, too.
+    let mut next = log.loaded();
+    for ledger in [&mut ledger, &mut next] {
+        let asked = ledger.ask("tx", |state| open(state, first, None));
+        assert!(matches!(asked, Ok(Asked::Answer(error::NONE))), "{asked:?}");
+    }
+}
+
+#[test]
+fn a_small_transaction_is_at_hand_when_it_ends() {
+    let (mut log, mut ledger, first) = begun();
+    let held = |ledger: &mut Ledger| {
+        let held = ledger.work().unwrap().held;
+        held.map(|held| held.records().len())
+    };
+    assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+    log.stage(first, 0, &mut [&mut ledger]);
+    log.stage(by(6, 0), 1, &mut [&mut ledger]);
+    // One that began before this gateway took over is not.
+    let mut next = log.loaded();
+    for ledger in [&mut ledger, &mut next] {
+        log.stage(first, 1, &mut [ledger]);
+        let _ = ledger.ask("tx", |state| end(state, first, true));
+        log.flush(ledger);
+    }
+    assert_eq!((held(&mut ledger), held(&mut next)), (Some(2), None));
+    assert_eq!(ledger.room.free(), 1 << 20, "its room is free again");
+}
+
+#[test]
+fn a_transaction_without_room_is_read_again() {
+    let (mut log, mut ledger, first) = begun();
+    ledger.room = Room::new(500);
+    assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+    log.stage(first, 0, &mut [&mut ledger]);
+    assert!(ledger.room.free() < 500);
+    log.stage(first, 1, &mut [&mut ledger]);
+    assert_eq!(ledger.room.free(), 500);
+    let _ = ledger.ask("tx", |state| end(state, first, true));
+    log.flush(&mut ledger);
+    let ended = ledger.work().unwrap();
+    assert!(ended.held.is_none(), "a part of it is of no use");
+    let span = ended.transaction.spans["t"][&0];
+    assert_eq!((span.first, span.end), (0, 2));
 }
 
 #[test]

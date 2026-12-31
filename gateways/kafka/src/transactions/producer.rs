@@ -4,11 +4,14 @@
 //! request either has its answer in the state, or needs a decision first: a
 //! record, which changes the state once it is read back.
 
+use super::held::{Held, Room};
 use super::order::{Span, distance};
 use super::record::{Decision, Idle, Staged, What};
 use crate::api::{error, sentinel};
+use bytes::Bytes;
 use ozzy::MessageId;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The last epoch a producer ID is given. The one after it fences that one.
 const LAST_EPOCH: i16 = i16::MAX - 1;
@@ -69,15 +72,19 @@ pub struct Producer {
 enum Phase {
     /// No transaction.
     Idle,
-    /// The transaction takes records and groups.
-    Open(Transaction),
+    /// The transaction takes records and groups. If all it staged is at hand,
+    /// it is held.
+    Open(Transaction, Option<Held>),
     /// What the transaction staged is on its way.
     Ended {
         commit: bool,
         /// Where its end is.
         end: Place,
         transaction: Transaction,
+        held: Option<Held>,
     },
+    /// The transaction is over. That is not read back yet.
+    Over { committed: bool },
 }
 
 /// A transaction that is not over.
@@ -96,7 +103,7 @@ pub struct Transaction {
 }
 
 /// A transaction that ended, to bring to its topics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Ended {
     /// The transactional ID.
     pub id: String,
@@ -110,6 +117,8 @@ pub struct Ended {
     pub end: u64,
     /// The transaction.
     pub transaction: Transaction,
+    /// All it staged, unless that has to be read again.
+    pub held: Option<Held>,
     /// Whether some of it may be in its topics already.
     pub resumed: bool,
 }
@@ -134,14 +143,19 @@ impl Producer {
             && decision.number == self.number + 1
     }
 
-    /// The number that a decision about the ID needs now.
+    /// The number that a decision about the ID needs now, behind the one that
+    /// says that the last transaction is over.
     pub const fn next_number(&self) -> u64 {
-        self.number + 1
+        match self.phase {
+            Phase::Over { .. } => self.number + 2,
+            _ => self.number + 1,
+        }
     }
 
     /// Take `decision`, by its record at `at`. `false` if it does not follow the
-    /// last one: another came first.
-    pub fn decide(&mut self, decision: &Decision, at: Place) -> bool {
+    /// last one: another came first. What a transaction that it begins stages
+    /// is held in `room`.
+    pub fn decide(&mut self, decision: &Decision, at: Place, room: Option<&Rc<Room>>) -> bool {
         if decision.number == self.number
             && matches!((&decision.what, &self.phase), (What::Idle(_), Phase::Idle))
         {
@@ -149,34 +163,46 @@ impl Producer {
             self.at = at;
             return false;
         }
-        if decision.number != self.number + 1 || !self.take(&decision.what, decision.time, at) {
+        if decision.number != self.number + 1 {
+            return false;
+        }
+        let taken = match (&decision.what, &self.phase) {
+            (What::Open { group }, Phase::Idle) => {
+                let transaction = self.begin(group.as_deref(), decision.time, at);
+                self.phase = Phase::Open(transaction, room.cloned().map(Held::new));
+                true
+            }
+            (what, _) => self.take(what, at),
+        };
+        if !taken {
             return false;
         }
         (self.number, self.decided, self.time) = (decision.number, at.message, decision.time);
         true
     }
 
-    fn take(&mut self, what: &What, time: i64, at: Place) -> bool {
+    fn begin(&self, group: Option<&str>, time: i64, at: Place) -> Transaction {
+        Transaction {
+            start: at,
+            since: time,
+            by: self.by(),
+            groups: group.into_iter().map(str::to_owned).collect(),
+            spans: BTreeMap::new(),
+        }
+    }
+
+    fn take(&mut self, what: &What, at: Place) -> bool {
         match (what, &mut self.phase) {
-            (What::Idle(idle), Phase::Idle | Phase::Ended { .. }) => {
+            (What::Idle(idle), Phase::Idle | Phase::Ended { .. } | Phase::Over { .. }) => {
                 if (idle.producer, idle.epoch) != (self.idle.producer, self.idle.epoch) {
                     self.next.clear();
                 }
                 (self.idle, self.at, self.phase) = (*idle, at, Phase::Idle);
             }
-            (What::Open { group }, Phase::Idle) => {
-                self.phase = Phase::Open(Transaction {
-                    start: at,
-                    since: time,
-                    by: self.by(),
-                    groups: group.iter().cloned().collect(),
-                    spans: BTreeMap::new(),
-                });
-            }
-            (What::Open { group }, Phase::Open(transaction)) => {
+            (What::Open { group }, Phase::Open(transaction, _)) => {
                 transaction.groups.extend(group.clone());
             }
-            (What::End { commit, epoch }, Phase::Open(transaction)) => {
+            (What::End { commit, epoch }, Phase::Open(transaction, held)) => {
                 for (topic, spans) in &transaction.spans {
                     let next = self.next.entry(topic.clone()).or_default();
                     next.extend(spans.iter().map(|(number, span)| (*number, span.end)));
@@ -186,6 +212,7 @@ impl Producer {
                     commit: *commit,
                     end: at,
                     transaction: transaction.clone(),
+                    held: held.take().filter(|_| *commit),
                 };
             }
             _ => return false,
@@ -193,10 +220,10 @@ impl Producer {
         true
     }
 
-    /// Take a staged record. It counts if it is of the open transaction and not
-    /// one of an earlier transaction that came again.
-    pub fn stage(&mut self, staged: &Staged<'_>) {
-        let Phase::Open(transaction) = &mut self.phase else {
+    /// Take a staged record of these `parts`. It counts if it is of the open
+    /// transaction and not one of an earlier transaction that came again.
+    pub fn stage(&mut self, staged: &Staged<'_>, parts: &[Bytes]) {
+        let Phase::Open(transaction, held) = &mut self.phase else {
             return;
         };
         let (producer, sequence) = (staged.producer, staged.producer.sequence);
@@ -215,35 +242,67 @@ impl Producer {
             let span = (spans.entry(staged.partition)).or_insert_with(|| Span::one(sequence));
             span.extend(sequence);
         }
+        if held.as_mut().is_some_and(|held| !held.keep(parts)) {
+            *held = None;
+        }
     }
 
-    /// The transaction of this `id` to bring to its topics, if one ended.
-    pub fn ended(&self, id: &str, resumed: bool) -> Option<Ended> {
+    /// The number of the last decision, if that ended a transaction which is
+    /// not over.
+    pub const fn ended(&self) -> Option<u64> {
+        match self.phase {
+            Phase::Ended { .. } => Some(self.number),
+            _ => None,
+        }
+    }
+
+    /// The transaction of this `id` that ended with decision `number`, to bring
+    /// to its topics. What is held of it is given once.
+    pub fn work(&mut self, id: &str, number: u64, resumed: bool) -> Option<Ended> {
         let Phase::Ended {
             commit,
             end,
             transaction,
-        } = &self.phase
+            held,
+        } = &mut self.phase
         else {
             return None;
         };
-        Some(Ended {
+        (self.number == number).then(|| Ended {
             id: id.to_owned(),
-            number: self.number,
+            number,
             commit: *commit,
             epoch: self.idle.epoch,
             end: end.offset,
             transaction: transaction.clone(),
+            held: held.take(),
             resumed,
         })
     }
 
-    /// What to decide once the transaction that ended is over, which was
-    /// `committed` in the end.
-    pub const fn over(&self, committed: bool) -> What {
-        What::Idle(Idle {
-            committed: Some(committed),
-            ..self.idle
+    /// The transaction that ended with decision `number` is over, and was
+    /// `committed` in the end. `false` if that is known.
+    pub fn over(&mut self, number: u64, committed: bool) -> bool {
+        let over = self.ended() == Some(number);
+        if over {
+            self.phase = Phase::Over { committed };
+        }
+        over
+    }
+
+    /// What says, made at `wall` Unix ms, that the last transaction is over, as
+    /// long as no record does.
+    pub const fn closing(&self, wall: i64) -> Option<Decision> {
+        let Phase::Over { committed } = self.phase else {
+            return None;
+        };
+        Some(Decision {
+            number: self.number + 1,
+            time: wall,
+            what: What::Idle(Idle {
+                committed: Some(committed),
+                ..self.idle
+            }),
         })
     }
 
@@ -263,13 +322,13 @@ impl Producer {
                 time: self.time,
                 what: What::Idle(self.idle),
             }),
-            Phase::Open(transaction) => {
+            Phase::Open(transaction, _) => {
                 let timeout = i64::from(self.idle.timeout_ms);
                 let late = transaction.since.saturating_add(timeout) <= wall;
                 let long = written - transaction.start.bytes > bounds.open_bytes;
                 (late || long).then(|| decide(self.number + 1, self.abort()))
             }
-            Phase::Idle | Phase::Ended { .. } => None,
+            Phase::Idle | Phase::Ended { .. } | Phase::Over { .. } => None,
         }
     }
 
@@ -327,12 +386,12 @@ pub fn open(state: Option<&Producer>, by: By, group: Option<&str>) -> Step<i16> 
     };
     match &state.phase {
         Phase::Ended { .. } => Step::Wait,
-        Phase::Open(transaction)
+        Phase::Open(transaction, _)
             if group.is_none_or(|group| transaction.groups.contains(group)) =>
         {
             Step::Answer(error::NONE)
         }
-        Phase::Idle | Phase::Open(_) => Step::Decide(What::Open {
+        Phase::Idle | Phase::Over { .. } | Phase::Open(..) => Step::Decide(What::Open {
             group: group.map(str::to_owned),
         }),
     }
@@ -346,7 +405,7 @@ pub fn end(state: Option<&Producer>, by: By, commit: bool) -> Step<i16> {
         Err(code) => return Step::Answer(code),
     };
     let ended = match &state.phase {
-        Phase::Open(_) => {
+        Phase::Open(..) => {
             return Step::Decide(What::End {
                 commit,
                 epoch: by.epoch,
@@ -354,6 +413,7 @@ pub fn end(state: Option<&Producer>, by: By, commit: bool) -> Step<i16> {
         }
         Phase::Ended { commit: ended, .. } if *ended == commit => return Step::Wait,
         Phase::Ended { .. } => None,
+        Phase::Over { committed } => Some(*committed),
         Phase::Idle => state.idle.committed,
     };
     // A producer that got no answer asks again.
@@ -407,14 +467,14 @@ impl Init {
         }
         match state.phase {
             Phase::Ended { .. } => Step::Wait,
-            Phase::Open(_) => {
+            Phase::Open(..) => {
                 self.aborted = true;
                 Step::Decide(state.abort())
             }
-            Phase::Idle if idle.epoch >= LAST_EPOCH => {
+            Phase::Idle | Phase::Over { .. } if idle.epoch >= LAST_EPOCH => {
                 Step::Decide(What::Idle(Idle::new(self.fresh, self.timeout_ms)))
             }
-            Phase::Idle => Step::Decide(What::Idle(Idle {
+            Phase::Idle | Phase::Over { .. } => Step::Decide(What::Idle(Idle {
                 producer: idle.producer,
                 epoch: idle.epoch + 1,
                 before: (self.by).map_or(sentinel::NO_PRODUCER_EPOCH, |by| by.epoch),

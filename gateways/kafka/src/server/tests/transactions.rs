@@ -312,6 +312,30 @@ async fn a_committed_transaction_appears_whole_and_an_aborted_one_never() {
     fixture.shutdown().await;
 }
 
+/// The gateway holds only small transactions until their commit.
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_transaction_is_read_again_from_its_topic() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    with_transactions(&fixture, async |address| {
+        let mut producer = Transactional::new(address).await;
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        let value = |index| Sent::value(&format!("{index:04}").repeat(200));
+        let sent: Vec<_> = (0..crate::transactions::SMALL / 800).map(value).collect();
+        for records in sent.chunks(10) {
+            for partition in [0, 1] {
+                assert_eq!(producer.send(partition, records).await.0, error::NONE);
+            }
+        }
+        assert_eq!(producer.end(true).await, error::NONE);
+        let read = fixture.read(2 * sent.len()).await;
+        for partition in [0, 1] {
+            assert_eq!(records(&read, partition), stored(1, &sent));
+        }
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
 /// What says whose a staged record is takes room in it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_record_that_fits_a_topic_may_be_too_large_for_a_transaction() {
