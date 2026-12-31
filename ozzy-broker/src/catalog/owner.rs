@@ -261,10 +261,12 @@ impl Owner {
             (Ask::AddPartitions(id, partitions), Reply::Change(reply)) => {
                 let topic = Uuid::from_bytes(*id.as_bytes());
                 let room = self.rules.room();
-                let changed = self.with_partitions(topic, partitions, room);
+                let single = self.rules.single();
+                let changed = self.with_partitions(topic, partitions, single, room);
                 let entry = changed.map(|_| CatalogEntry::AddPartitions {
                     topic,
                     partitions,
+                    single,
                     room,
                 });
                 accepted(entry, reply, Reply::Change)
@@ -375,10 +377,10 @@ impl Owner {
                 room,
             }) => {
                 let held = HeldTopic {
+                    sourced: if single { topic.partitions } else { 0 },
                     topic,
                     segment_bytes,
                     class,
-                    single,
                 };
                 self.create(id, &held, room).await;
             }
@@ -389,9 +391,10 @@ impl Owner {
             Some(CatalogEntry::AddPartitions {
                 topic,
                 partitions,
+                single,
                 room,
             }) => {
-                let changed = self.with_partitions(topic, partitions, room);
+                let changed = self.with_partitions(topic, partitions, single, room);
                 self.change(id, changed).await;
             }
             Some(CatalogEntry::Delete(topic)) => match self.topics.delete(topic) {
@@ -457,14 +460,15 @@ impl Owner {
     }
 
     /// Topic `id` with `partitions` partitions, if every broker takes it so
-    /// and there was `room`.
+    /// and there was `room`, on a `single` broker or not.
     fn with_partitions(
         &self,
         id: Uuid,
         partitions: u32,
+        single: bool,
         room: TopicRoom,
     ) -> Result<HeldTopic, ChangeError> {
-        let held = self.topics.with_partitions(id, partitions, room)?;
+        let held = self.topics.with_partitions(id, partitions, single, room)?;
         self.rules.valid(&held)?;
         Ok(held)
     }

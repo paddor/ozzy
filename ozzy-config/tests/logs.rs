@@ -452,8 +452,13 @@ fn a_topic_with_more_partitions_is_the_same_one_and_newer() {
 
 #[test]
 fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
+    let id = Uuid::from_bytes([3; 16]);
+    let hour = TopicRetention {
+        max_age_secs: Some(3600),
+        max_bytes: None,
+    };
     let topic = RecordedTopic {
-        id: Uuid::from_bytes([3; 16]),
+        id,
         name: "orders".into(),
         partitions: 4,
         first_partitions: None,
@@ -461,10 +466,7 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
         partitioner_seed: 9,
         producer_idle_secs: 60,
         retention_revision: std::num::NonZeroU64::MIN,
-        retention: TopicRetention {
-            max_age_secs: Some(3600),
-            max_bytes: None,
-        },
+        retention: hour,
         deduplication: None,
         delay: None,
     };
@@ -489,22 +491,20 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
             room,
         },
         CatalogEntry::SetRetention {
-            topic: Uuid::from_bytes([3; 16]),
-            retention: RetentionChange {
-                max_age_secs: Some(3600),
-                max_bytes: None,
-            },
+            topic: id,
+            retention: hour.into(),
         },
         CatalogEntry::SetRetention {
-            topic: Uuid::from_bytes([3; 16]),
+            topic: id,
             retention: TopicRetention::default().into(),
         },
         CatalogEntry::AddPartitions {
-            topic: Uuid::from_bytes([3; 16]),
+            topic: id,
             partitions: 5,
+            single: true,
             room,
         },
-        CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
+        CatalogEntry::Delete(id),
     ];
     for entry in entries {
         let text = entry.encode().unwrap();

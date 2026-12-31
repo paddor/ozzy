@@ -239,16 +239,19 @@ impl GroupState {
 
     /// Members the next plan should contain, or `None` when the committed
     /// image already matches the live observations and names every one of the
-    /// topic's `partitions`.
+    /// topic's `partitions`. A plan with that many partitions may hold fewer
+    /// members than joined before: at most `most`, the others wait.
     pub(super) fn desired(
         &self,
         image: Option<&CoordinatorGroup>,
         partitions: usize,
+        most: usize,
     ) -> Option<Vec<GroupMember>> {
         let desired: Vec<GroupMember> = self
             .members
             .iter()
             .filter(|(_, live)| !live.leaving)
+            .take(most)
             .map(|(&id, live)| GroupMember {
                 id,
                 node: live.node,

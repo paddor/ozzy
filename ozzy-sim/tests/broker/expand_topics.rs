@@ -5,7 +5,7 @@ use super::runtime_topics::{
     class, cluster, cluster_on, links, read, settled, sorted, spec, status, write,
 };
 use super::*;
-use ozzy_broker::{CheckedConfig, CreateError, LogState, TopicSpec};
+use ozzy_broker::{Broker, CheckedConfig, CreateError, LogState, TopicSpec};
 use ozzy_config::{BrokerIdentity, LogRecord};
 use ozzy_io::simulation::Image;
 
@@ -129,6 +129,50 @@ async fn created_topics_outlast_an_expansion() {
     })
     .await
     .expect("created topics in an expansion made no bounded progress");
+}
+
+/// Partitions that a single broker added expand with the others. Those added
+/// after the expansion are ordinary ones: they serve without the source.
+#[tokio::test(flavor = "current_thread")]
+async fn partitions_added_after_an_expansion_need_no_source() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = cluster(DeploymentMode::Single).await;
+        let kept = spec(1, "kept");
+        let grown = |added| TopicSpec {
+            partitions: kept.partitions + added,
+            ..kept.clone()
+        };
+        let grow = async |broker: &Broker, added| {
+            let partitions = grown(added).partitions;
+            assert_eq!(broker.add_partitions(kept.id, partitions).await, Ok(()));
+        };
+        assert_eq!(cluster.brokers[0].create_topic(&kept).await, Ok(()));
+        grow(&cluster.brokers[0], 1).await;
+        let first = links(&cluster).await;
+        let mut written = write(&first, "kept", 0, 24).await;
+        first.shutdown().await.unwrap();
+
+        let configs = expansion(&cluster);
+        let image = cluster.stop(0).await;
+        let image = cluster.expand_stores(&configs, image, None).await;
+        cluster.start_expanded(configs, image).await;
+        settled(&cluster.brokers, &[status(&grown(1), LogState::Ready)]).await;
+        for index in [1, 2] {
+            cluster.wait_recovered(index).await;
+            recovered(&cluster, index, &grown(1)).await;
+        }
+
+        cluster.stop(0).await;
+        grow(&cluster.brokers[1], 2).await;
+        settled(&cluster.brokers, &[status(&grown(2), LogState::Ready)]).await;
+        let others = links(&cluster).await;
+        written.extend(write(&others, "kept", 1, 24).await);
+        assert_eq!(read(&others, "kept", 48).await, sorted(written));
+        others.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("partitions added after an expansion made no bounded progress");
 }
 
 /// A single broker that had no room for its copy of a topic expands. The source

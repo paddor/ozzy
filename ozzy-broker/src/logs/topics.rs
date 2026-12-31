@@ -71,9 +71,9 @@ pub(crate) struct HeldTopic {
     pub(crate) segment_bytes: Option<u64>,
     /// The sizes the class had when the topic was asked for.
     pub(crate) class: LogSizes,
-    /// Whether it starts at the source of an expansion, if this deployment
-    /// grew from a single broker.
-    pub(crate) single: bool,
+    /// How many of its partitions, the first ones, start at the source of an
+    /// expansion, if this deployment grew from a single broker.
+    pub(crate) sourced: u32,
 }
 
 impl HeldTopic {
@@ -98,7 +98,7 @@ impl HeldTopic {
             topic,
             segment_bytes: spec.segment_bytes,
             class,
-            single: false,
+            sourced: 0,
         }
     }
 
@@ -120,7 +120,7 @@ impl HeldTopic {
             producer_idle_secs: None,
         };
         Self {
-            single: true,
+            sourced: 1,
             ..Self::new(&spec, ozzy_config::CATALOG_SIZES)
         }
     }
@@ -156,7 +156,7 @@ impl HeldTopic {
             members,
             segment_bytes: self.segment_bytes,
             class: Some(self.class),
-            single: self.single,
+            single: number < self.sourced,
             topic: Some(topic),
         }
     }

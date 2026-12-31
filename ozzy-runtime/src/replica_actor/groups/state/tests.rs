@@ -200,16 +200,19 @@ fn added_partitions_ask_for_a_plan_and_are_told_apart() {
     let mut image = moved_plan();
     let now = Duration::from_secs(20);
     let mut state = GroupState::default();
-    assert_eq!(state.desired(None, 3), None);
+    assert_eq!(state.desired(None, 3, 2), None);
     state.adopt(&image, now);
-    assert_eq!(state.desired(Some(&image), 2), None);
+    assert_eq!(state.desired(Some(&image), 2, 2), None);
     let members = image.members.clone();
-    assert_eq!(state.desired(Some(&image), 3), Some(members.clone()));
+    assert_eq!(state.desired(Some(&image), 3, 2), Some(members.clone()));
+    // With many partitions, a plan may have no room for both.
+    let one = members[..1].to_vec();
+    assert_eq!(state.desired(Some(&image), 3, 1), Some(one));
 
     image.targets = group_targets(Some(&image), &members, &partitions, 3).unwrap();
     image.revision = 3;
     state.adopt(&image, now);
-    assert_eq!(state.desired(Some(&image), 3), None);
+    assert_eq!(state.desired(Some(&image), 3, 2), None);
     let mut targets = report(&mut state, &image, 1, Vec::new(), now);
     targets.extend(report(&mut state, &image, 2, Vec::new(), now));
     targets.sort_unstable_by_key(|target| target.number);
@@ -219,5 +222,5 @@ fn added_partitions_ask_for_a_plan_and_are_told_apart() {
     // Nobody is there to read it, so the plan can wait.
     image.members.clear();
     let state = GroupState::default();
-    assert_eq!(state.desired(Some(&image), 4), None);
+    assert_eq!(state.desired(Some(&image), 4, 2), None);
 }

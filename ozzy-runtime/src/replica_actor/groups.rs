@@ -159,7 +159,7 @@ impl std::fmt::Debug for GroupCoordinator {
 impl GroupCoordinator {
     /// Take the proposal lane and exactly `config.plans` empty arenas of at
     /// least `config.plan_bytes()` before transferring the actor. They also
-    /// bound the plans of a topic that gets more partitions.
+    /// bound the plans once the topic gets more partitions, which need more.
     pub fn new(
         config: GroupCoordinatorConfig,
         submitter: ProposalSubmitter,

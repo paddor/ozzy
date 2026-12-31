@@ -40,10 +40,15 @@ impl Rules {
         Ok(CatalogEntry::Create {
             segment_bytes,
             class,
-            single: self.handles.single(),
+            single: self.single(),
             room: self.room(),
             topic,
         })
+    }
+
+    /// Whether the deployment is a single broker, for the entries it makes.
+    pub(super) fn single(&self) -> bool {
+        self.handles.single()
     }
 
     /// The room this broker's class has for topics, for the entries it makes.

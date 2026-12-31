@@ -8,6 +8,7 @@ use super::{
     NativeIntakeConfig, Outbounds, PartitionActors, Policy, ShardContext, ShardMemory,
     StartupError, State, Synced, TopicTopology, WRITER_WINDOW, WRITERS, failure, frontend, reserve,
 };
+use ozzy_proto::group::{MAX_MEMBERS, MAX_PARTITIONS, max_members, plan_bytes};
 use ozzy_runtime::replica_actor::PartitionActor;
 use std::time::Duration;
 
@@ -392,7 +393,9 @@ fn coordinator_service(
     control: &ozzy_runtime::memory::Owner,
 ) -> Result<GroupCoordinator, StartupError> {
     let (_, body_bytes, group) = profile(&plan.config);
-    let max_members = ozzy_proto::group::max_members(body_bytes, topology.partitions.len());
+    // The topic may get more partitions. A plan takes memory only by its size.
+    let plan_bytes = body_bytes.min(plan_bytes(MAX_MEMBERS, MAX_PARTITIONS));
+    let max_members = max_members(plan_bytes, topology.partitions.len());
     let coordinator = GroupCoordinatorConfig {
         local: config.local,
         group,
@@ -412,7 +415,7 @@ fn coordinator_service(
             let mut arena = actor
                 .lease_proposal_buffer_with_limits(ozzy_replication::PipelineLimits {
                     max_operations: 1,
-                    max_body_bytes: coordinator.plan_bytes(),
+                    max_body_bytes: plan_bytes,
                 })
                 .map_err(failure)?;
             arena.bind_owner(control).map_err(failure)?;

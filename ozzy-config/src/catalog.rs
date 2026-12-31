@@ -82,6 +82,9 @@ pub enum CatalogEntry {
         topic: Uuid,
         /// How many it has from then on.
         partitions: u32,
+        /// Added while the deployment was a single broker, as for `Create`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        single: bool,
         /// What decides whether there is room for them.
         room: TopicRoom,
     },

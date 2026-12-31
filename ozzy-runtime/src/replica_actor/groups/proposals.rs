@@ -170,7 +170,8 @@ impl GroupCoordinator {
             return false;
         }
         let mut partitions = self.config.topology.partitions.clone();
-        let Some(members) = state.desired(image, partitions.len()) else {
+        let most = self.config.max_members;
+        let Some(members) = state.desired(image, partitions.len(), most) else {
             return false;
         };
         // Another broker may have planned with partitions that this one is
@@ -197,7 +198,7 @@ impl GroupCoordinator {
         let Ok(body) = encode_operation_body(
             &OperationBody::GroupPlan(plan),
             ozzy_journal::operation::OperationLimits {
-                max_group_members: self.config.max_members,
+                max_group_members: most,
                 ..Default::default()
             },
         ) else {
