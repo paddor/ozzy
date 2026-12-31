@@ -175,9 +175,6 @@ pub enum DirectoryError {
     #[error("segment {0} is active, absent, or otherwise not sealed")]
     /// Segment is active, absent, or otherwise not sealed.
     SegmentNotSealed(u64),
-    #[error("immutable metadata path already contains different bytes")]
-    /// Immutable metadata path already contains different bytes.
-    ImmutableConflict,
     #[error("{object} size {actual} does not equal {expected}")]
     /// The physical file length differs from its exact required size.
     WrongFileSize {

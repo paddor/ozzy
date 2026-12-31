@@ -7,21 +7,15 @@ use super::files::Files;
 use crate::DirectoryError;
 use crate::directory::{CURRENT_FILE, evidence, manifest_name};
 
-async fn exact(files: &mut Files, name: &str, bytes: &[u8]) -> Result<(), DirectoryError> {
-    if files.read_exact(name, bytes.len()).await? == bytes {
-        Ok(())
-    } else {
-        Err(DirectoryError::ImmutableConflict)
-    }
-}
-
-/// Select a free immutable generation after an interrupted publication.
-pub(super) async fn prepare_manifest(
+/// Write `next` under its generation, or the first one after it whose name an
+/// interrupted publication did not leave. Only `CURRENT` makes a manifest
+/// count, so what such a file holds does not matter.
+pub(super) async fn publish_manifest(
     files: &mut Files,
     previous: &crate::Manifest,
     mut next: crate::Manifest,
     limits: crate::MetadataLimits,
-) -> Result<(crate::Manifest, Vec<u8>, crate::Digest), DirectoryError> {
+) -> Result<(crate::Manifest, crate::Digest), DirectoryError> {
     if next.identity != previous.identity
         || next.generation
             != previous
@@ -32,102 +26,58 @@ pub(super) async fn prepare_manifest(
     {
         return Err(DirectoryError::ManifestGeneration);
     }
-    let bytes = loop {
-        let bytes = crate::encode_manifest_with_limits(&next, limits)?;
-        let name = manifest_name(next.generation);
-        let occupied = if files.exists(&name).await? {
-            name
-        } else {
-            let temporary = format!(".{name}.tmp");
-            if !files.exists(&temporary).await? {
-                break bytes;
-            }
-            temporary
-        };
-        match exact(files, &occupied, &bytes).await {
-            Ok(()) => break bytes,
-            Err(DirectoryError::ImmutableConflict | DirectoryError::WrongFileSize { .. }) => {}
+    loop {
+        let bytes = Bytes::from(crate::encode_manifest_with_limits(&next, limits)?);
+        match install_immutable(files, &manifest_name(next.generation), &bytes).await {
+            Ok(()) => return Ok((next, crate::manifest_digest(&bytes, limits)?)),
+            Err(error) if exists(&error) => {}
             Err(error) => return Err(error),
         }
         next.generation = next
             .generation
             .checked_add(1)
             .ok_or(DirectoryError::ManifestGeneration)?;
-    };
-    let digest = crate::manifest_digest(&bytes, limits)?;
-    Ok((next, bytes, digest))
-}
-
-/// Write and synchronize an unselected temporary. An interrupted attempt can
-/// leave its name with no, some, or other bytes. Nothing refers to that name,
-/// so it is removed and created again. The old file is never written: an
-/// interrupted link may share it with an installed target.
-async fn prepare(files: &mut Files, name: &str, bytes: &Bytes) -> Result<(), DirectoryError> {
-    match files.write_new(name, bytes).await {
-        Ok(()) => {}
-        Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
-            match exact(files, name, bytes).await {
-                Ok(()) => {}
-                Err(DirectoryError::ImmutableConflict | DirectoryError::WrongFileSize { .. }) => {
-                    files.remove(name).await?;
-                    files.write_new(name, bytes).await?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(error) => return Err(error),
     }
-    files.sync_file(name).await
 }
 
+fn exists(error: &DirectoryError) -> bool {
+    matches!(error, DirectoryError::Io(error) if error.kind() == io::ErrorKind::AlreadyExists)
+}
+
+/// Write an unselected temporary. One that an interrupted attempt left goes
+/// first: nothing refers to it, and it may hold anything.
+pub(super) async fn prepare(
+    files: &mut Files,
+    name: &str,
+    bytes: &Bytes,
+) -> Result<(), DirectoryError> {
+    match files.create(name, bytes).await {
+        Err(error) if exists(&error) => {
+            files.remove(name).await?;
+            files.create(name, bytes).await
+        }
+        created => created,
+    }
+}
+
+/// Create a file that is never changed, with its name.
 pub(super) async fn install_immutable(
     files: &mut Files,
     name: &str,
-    bytes: &[u8],
+    bytes: &Bytes,
 ) -> Result<(), DirectoryError> {
-    if files.exists(name).await? {
-        exact(files, name, bytes).await?;
-        files.sync_directory().await?;
-        return Ok(());
-    }
-    let temporary = format!(".{name}.tmp");
-    prepare(files, &temporary, &Bytes::copy_from_slice(bytes)).await?;
-    match files.link(&temporary, name).await {
-        Ok(()) => {}
-        Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
-            exact(files, name, bytes).await?;
-        }
-        Err(error) => return Err(error),
-    }
-    match files.remove(&temporary).await {
-        Ok(()) => {}
-        Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    files.sync_directory().await?;
-    Ok(())
+    files.create(name, bytes).await?;
+    files.sync_directory().await
 }
 
 /// Every file that a publication of `generation` can leave without selecting
 /// it.
-pub(crate) fn unselected_names(generation: u64) -> [String; 3] {
-    let manifest = manifest_name(generation);
-    let temporary = format!(".{manifest}.tmp");
-    [current_temporary(generation), temporary, manifest]
+pub(crate) fn unselected_names(generation: u64) -> [String; 2] {
+    [current_temporary(generation), manifest_name(generation)]
 }
 
-fn current_temporary(generation: u64) -> String {
+pub(super) fn current_temporary(generation: u64) -> String {
     format!(".CURRENT.{generation}.tmp")
-}
-
-/// Write the `CURRENT` of `generation` beside the selected one.
-pub(super) async fn prepare_current(
-    files: &mut Files,
-    generation: u64,
-    bytes: &[u8; crate::CURRENT_BYTES],
-) -> Result<(), DirectoryError> {
-    let bytes = Bytes::copy_from_slice(bytes);
-    prepare(files, &current_temporary(generation), &bytes).await
 }
 
 /// Put a prepared `CURRENT` in the selected one's place.
@@ -162,10 +112,6 @@ pub(super) async fn replace_reusable(
     temporary: &str,
     bytes: &Bytes,
 ) -> Result<(), DirectoryError> {
-    // Only this unselected temporary is reusable. The target is replaced whole.
-    if files.exists(temporary).await? {
-        files.remove(temporary).await?;
-    }
     prepare(files, temporary, bytes).await?;
     files.rename(temporary, target).await?;
     files.sync_directory().await?;

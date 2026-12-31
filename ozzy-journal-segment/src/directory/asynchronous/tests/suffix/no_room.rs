@@ -56,6 +56,10 @@ impl Ending {
                 self.selected &= !path.to_string_lossy().contains("CONFIGURATION");
                 "open"
             }
+            Operation::CreateFile { path, .. } => {
+                self.selected &= !path.to_string_lossy().contains("CONFIGURATION");
+                "create"
+            }
             Operation::Write { .. } => "write",
             Operation::Allocate { .. } => "allocate",
             Operation::SetLength { .. } => "set length",
@@ -86,7 +90,7 @@ impl Ending {
         }
         self.at = Some(name.to_owned());
         match operation {
-            Operation::Write { .. } => Effect::WriteThenError {
+            Operation::Write { .. } | Operation::CreateFile { .. } => Effect::WriteThenError {
                 bytes: 1,
                 error: self.error,
             },
@@ -174,6 +178,7 @@ fn a_voter_without_room_keeps_its_log_and_leaves_no_file() {
     assert!(steps.into_iter().eq(all_steps));
     let all_operations = [
         "allocate",
+        "create",
         "create directory",
         "link",
         "open",
@@ -458,8 +463,11 @@ fn giving_up_leaves_a_running_cleanup_its_files() {
     let begun = drive(&mut controller, journal.begin_suffix_replacement(request));
     let installer = begun.unwrap().unwrap();
     let finished = drive_with(&mut controller, Box::pin(installer.finish()), |operation| {
-        if matches!(operation, Operation::HardLink { .. }) {
-            Effect::FailBefore(io::ErrorKind::StorageFull)
+        if matches!(operation, Operation::CreateFile { .. }) {
+            Effect::WriteThenError {
+                bytes: 1,
+                error: io::ErrorKind::StorageFull,
+            }
         } else {
             Effect::Normal
         }
@@ -648,7 +656,7 @@ fn a_manifest_without_room_changes_nothing() {
             .unwrap();
         assert_eq!(journal.manifest.promised_view, promised);
     }
-    for step in ["open", "write", "sync"] {
+    for step in ["create", "sync"] {
         assert!(steps.contains(step), "{steps:?}");
     }
 }

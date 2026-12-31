@@ -61,7 +61,7 @@ fn owned_recovery_publication_failure_never_supplies_restart_evidence() {
             None,
             |operation| {
                 let matches = match kind {
-                    0 => matches!(operation, Operation::Write { .. }),
+                    0 => matches!(operation, Operation::CreateFile { .. }),
                     1 => matches!(operation, Operation::Sync { .. }),
                     _ => matches!(operation, Operation::Rename { .. }),
                 };

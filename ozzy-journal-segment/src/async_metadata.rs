@@ -10,8 +10,8 @@ pub(crate) use selected::Selected;
 #[cfg(test)]
 mod tests;
 
-use crate::directory::manifest_name;
 use crate::{CurrentReference, Digest, DirectoryError, Manifest, MetadataLimits, WriterError};
+use bytes::Bytes;
 use ozzy_io::Local;
 use std::{io, path::PathBuf};
 
@@ -160,18 +160,7 @@ impl Directory {
             .into());
         }
         self.begin()?;
-        let result = async {
-            let (next, bytes, digest) =
-                publication::prepare_manifest(&mut self.files, previous, next, limits).await?;
-            publication::install_immutable(
-                &mut self.files,
-                &manifest_name(next.generation),
-                &bytes,
-            )
-            .await?;
-            Ok((next, digest))
-        }
-        .await;
+        let result = publication::publish_manifest(&mut self.files, previous, next, limits).await;
         self.finish(result)
     }
 
@@ -180,10 +169,21 @@ impl Directory {
         &mut self,
         current: CurrentReference,
     ) -> Result<(), DirectoryError> {
-        let bytes = crate::encode_current(current)?;
+        let bytes = Bytes::copy_from_slice(&crate::encode_current(current)?);
+        let temporary = publication::current_temporary(current.generation);
+        self.prepare(&temporary, &bytes).await
+    }
+
+    /// Write a temporary that nothing refers to yet, in place of one that an
+    /// interrupted attempt left.
+    pub(crate) async fn prepare(
+        &mut self,
+        temporary: &str,
+        bytes: &Bytes,
+    ) -> Result<(), DirectoryError> {
+        self.files.check(temporary, bytes.len())?;
         self.begin()?;
-        let result =
-            publication::prepare_current(&mut self.files, current.generation, &bytes).await;
+        let result = publication::prepare(&mut self.files, temporary, bytes).await;
         self.finish(result)
     }
 
@@ -203,7 +203,7 @@ impl Directory {
         self.select_prepared(current.generation).await
     }
 
-    /// Install immutable metadata. Existing bytes must match exactly.
+    /// Install immutable metadata, refusing an existing file.
     pub(crate) async fn install_immutable(
         &mut self,
         name: &str,
@@ -211,7 +211,8 @@ impl Directory {
     ) -> Result<(), DirectoryError> {
         self.files.check(name, bytes.len())?;
         self.begin()?;
-        let result = publication::install_immutable(&mut self.files, name, bytes).await;
+        let bytes = Bytes::copy_from_slice(bytes);
+        let result = publication::install_immutable(&mut self.files, name, &bytes).await;
         self.finish(result)?;
         // The installation synchronized it with its name.
         self.configuration_durable |= name == crate::directory::CONFIGURATION_FILE;
@@ -224,7 +225,7 @@ impl Directory {
         &mut self,
         target: &str,
         temporary: &str,
-        bytes: &bytes::Bytes,
+        bytes: &Bytes,
     ) -> Result<(), DirectoryError> {
         self.files.check(target, bytes.len())?;
         self.files.check(temporary, bytes.len())?;

@@ -437,39 +437,13 @@ fn invalid_intended_configuration_never_creates_replacement_directory() {
 }
 
 #[test]
-fn conflicting_temporary_configuration_is_preserved_without_admitting_store() {
+fn a_temporary_configuration_that_an_attempt_left_is_replaced() {
     for bytes in [b"conflicting membership".as_slice(), &CONFIG[..8]] {
         let (mut controller, io) = setup(replacement());
-        let mut journal = drive(&mut controller, reopen_replacement(io.clone(), 3)).unwrap();
+        let mut journal = drive(&mut controller, reopen_replacement(io, 3)).unwrap();
         let authority = publication(&journal);
         let temporary = "/group/.CONFIGURATION.recovered.3.tmp";
         write_file(&mut controller, &journal.access, temporary, bytes);
-        let marker = controller
-            .image()
-            .bytes(Path::new("/group/CONFIGURATION"), false)
-            .unwrap()
-            .to_vec();
-        assert!(matches!(
-            drive(
-                &mut controller,
-                journal.publish_recovered_configuration(CONFIG, authority, recovery_limits())
-            ),
-            Err(RecoveryPublicationError::Directory(_))
-        ));
-        drop(journal);
-        let image = controller.crash(true).unwrap().0;
-        assert_eq!(image.bytes(Path::new(temporary), true).unwrap(), bytes);
-        assert_eq!(
-            image
-                .bytes(Path::new("/group/CONFIGURATION"), true)
-                .unwrap(),
-            marker
-        );
-        let (mut controller, io) = setup(image);
-        assert!(drive(&mut controller, open(io.clone(), 4)).is_err());
-        // A fresh writer makes progress without touching the earlier attempt.
-        let mut journal = drive(&mut controller, reopen_replacement(io, 5)).unwrap();
-        let authority = publication(&journal);
         drive(
             &mut controller,
             journal.publish_recovered_configuration(CONFIG, authority, recovery_limits()),
@@ -477,13 +451,11 @@ fn conflicting_temporary_configuration_is_preserved_without_admitting_store() {
         .unwrap()
         .unwrap();
         assert_eq!(journal.configuration(), Some(CONFIG));
-        assert_eq!(
-            controller
-                .image()
-                .bytes(Path::new(temporary), true)
-                .unwrap(),
-            bytes
-        );
+        drop(journal);
+        let image = controller.crash(true).unwrap().0;
+        assert!(!image.exists(Path::new(temporary), true));
+        let configuration = image.bytes(Path::new("/group/CONFIGURATION"), true);
+        assert_eq!(configuration.unwrap(), CONFIG);
     }
 }
 

@@ -47,6 +47,7 @@ impl Observed {
             Operation::Write { .. } => "write",
             // Its barrier takes nearly all of its time.
             Operation::Sync { .. } | Operation::WriteSynced { .. } => "sync",
+            Operation::CreateFile { .. } => "create",
             Operation::WriteBehind { .. } => "write_behind",
             Operation::RemoveFile { .. } | Operation::RemoveDirectory { .. } => "remove",
             Operation::CreateDirectory { .. } => "create_directory",
@@ -93,7 +94,7 @@ impl Observed {
         let (event, time) = match self.operation {
             "read" => (Event::IoRead, Event::IoReadMicros),
             "write" => (Event::IoWrite, Event::IoWriteMicros),
-            "sync" => (Event::IoSync, Event::IoSyncMicros),
+            "sync" | "create" => (Event::IoSync, Event::IoSyncMicros),
             _ => return,
         };
         ozzy_telemetry::event(event);
@@ -108,7 +109,7 @@ impl Observed {
         let probe = matches!(kind, io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists)
             && matches!(
                 self.operation,
-                "open" | "metadata" | "remove" | "rename" | "create_directory" | "list"
+                "open" | "create" | "metadata" | "remove" | "rename" | "create_directory" | "list"
             );
         let (event, level) = if probe {
             (Event::IoProbeMissed, Level::Info)

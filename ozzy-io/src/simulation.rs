@@ -582,11 +582,16 @@ impl Effect {
             )
             | (
                 Self::WriteThenError { .. },
-                Operation::Write { .. } | Operation::WriteSynced { .. },
+                Operation::Write { .. }
+                | Operation::WriteSynced { .. }
+                | Operation::CreateFile { .. },
             )
             | (
                 Self::SkipBarrier,
-                Operation::Sync { .. } | Operation::Write { .. } | Operation::WriteSynced { .. },
+                Operation::Sync { .. }
+                | Operation::Write { .. }
+                | Operation::WriteSynced { .. }
+                | Operation::CreateFile { .. },
             )
             | (Self::Normal | Self::FailBefore(_) | Self::FailAfter(_), _) => Ok(()),
             _ => Err(io::ErrorKind::InvalidInput.into()),

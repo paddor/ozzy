@@ -132,53 +132,39 @@ async fn pool_metadata_publication_is_selected_after_reopen() {
 }
 
 #[test]
-fn exact_immutable_reuse_conflicts_short_transfers_and_name_bounds() {
+fn immutable_files_take_short_transfers_and_refuse_other_names_and_existing_files() {
     let (mut controller, io) = setup(Image::default());
     let mut directory = drive(&mut controller, Directory::open("/".into(), io, limits())).unwrap();
-    let bytes = vec![7; 8192];
-    drive_with(
-        &mut controller,
-        directory.install_immutable("MANIFEST.1", &bytes),
-        |operation| {
-            if matches!(operation, Operation::Write { .. } | Operation::Read { .. }) {
-                Effect::Short(19)
-            } else {
-                Effect::Normal
-            }
-        },
-    )
-    .unwrap();
-    drive_with(
-        &mut controller,
-        directory.install_immutable("MANIFEST.1", &bytes),
-        |operation| {
-            if matches!(operation, Operation::Read { .. }) {
-                Effect::Short(13)
-            } else {
-                Effect::Normal
-            }
-        },
-    )
-    .unwrap();
+    // One is a single transfer, the other more than that.
+    for (name, length) in [("MANIFEST.1", 4096), ("MANIFEST.2", 8192)] {
+        let bytes = vec![7; length];
+        let mut created = 0;
+        drive_with(
+            &mut controller,
+            directory.install_immutable(name, &bytes),
+            |operation| {
+                created += usize::from(matches!(operation, Operation::CreateFile { .. }));
+                if matches!(operation, Operation::Write { .. }) {
+                    Effect::Short(19)
+                } else {
+                    Effect::Normal
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(created, 1);
+        let path = Path::new("/").join(name);
+        assert_eq!(controller.image().bytes(&path, true).unwrap(), bytes);
+    }
     for name in ["../bad", "group.lock", "a/b", "a\\b", ".", ".."] {
         assert!(drive(&mut controller, directory.install_immutable(name, b"bad")).is_err());
         assert!(!directory.is_faulted());
     }
     assert!(matches!(
-        drive(
-            &mut controller,
-            directory.install_immutable("MANIFEST.1", &[8; 8192])
-        ),
-        Err(DirectoryError::ImmutableConflict)
+        drive(&mut controller, directory.install_immutable("MANIFEST.1", &[7; 4096])),
+        Err(DirectoryError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists
     ));
     assert!(directory.is_faulted());
-    assert_eq!(
-        controller
-            .image()
-            .bytes(Path::new("/MANIFEST.1"), true)
-            .unwrap(),
-        bytes
-    );
 }
 
 async fn establish(directory: &mut Directory) {
@@ -322,8 +308,8 @@ fn publication_stopped_by_process_death_at_any_step_is_published_again() {
             drive(&mut controller, Directory::open("/".into(), io, limits())).unwrap();
         let expected = if selected.generation == 1 {
             // The restarted owner still selects the old manifest and
-            // publishes the same successor again. An unfinished manifest
-            // temporary makes it skip that generation.
+            // publishes the same successor again. It skips the generation of
+            // the manifest that the first attempt left.
             let published = drive(&mut controller, async {
                 let (next, _) = directory
                     .publish_manifest(&previous, next.clone(), metadata_limits())
@@ -363,6 +349,7 @@ fn unfinished_temporaries_with_other_bytes_are_replaced() {
             )
             .unwrap();
         }
+        let installed = bytes::Bytes::from_static(b"installed");
         let mut next = manifest();
         next.generation = 2;
         next.parent_generation = 1;
@@ -374,7 +361,7 @@ fn unfinished_temporaries_with_other_bytes_are_replaced() {
         drive(&mut controller, directory.select_current(current(&next))).unwrap();
         drive(
             &mut controller,
-            directory.install_immutable("X", b"installed"),
+            directory.replace("X", ".X.tmp", &installed),
         )
         .unwrap();
         let image = controller.image();

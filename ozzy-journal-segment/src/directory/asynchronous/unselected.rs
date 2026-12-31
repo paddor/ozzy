@@ -13,8 +13,8 @@ use super::{DirectoryError, Journal, Limits};
 use crate::async_files::Access;
 use crate::directory::{
     SPARE_SEGMENT, index_name_segment_id, manifest_name, parse_checkpoint_name,
-    parse_current_temporary_name, parse_manifest_name, parse_manifest_temporary_name,
-    parse_segment_name, validate_checkpoint_source,
+    parse_current_temporary_name, parse_manifest_name, parse_segment_name,
+    validate_checkpoint_source,
 };
 use crate::retention::PinRegistry;
 use crate::room::{NoRoom, room};
@@ -376,8 +376,7 @@ impl Reclaim<'_> {
                 {
                     continue;
                 }
-            } else if !parse_manifest_temporary_name(&entry.name)
-                .or_else(|| parse_current_temporary_name(&entry.name))
+            } else if !parse_current_temporary_name(&entry.name)
                 .is_some_and(|temporary| self.older_temporary(temporary))
             {
                 continue;

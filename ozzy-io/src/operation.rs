@@ -298,6 +298,16 @@ pub enum Operation {
         /// Backend path to an existing entry.
         path: PathBuf,
     },
+    /// Create a file, refusing an existing entry, write all of `data` to it,
+    /// and make that durable, as one job. Its name needs a barrier on the
+    /// directory. An error after its creation leaves the file with a part of
+    /// `data`, or all of it.
+    CreateFile {
+        /// Backend path to the target entry.
+        path: PathBuf,
+        /// All that the file is to hold.
+        data: Bytes,
+    },
     /// Create one directory, refusing an existing entry.
     CreateDirectory {
         /// Backend path to the target entry.
@@ -362,6 +372,7 @@ impl Operation {
                 .flatten()
                 .try_for_each(|offset| end_offset(offset, data.len() as u64).map(drop))
                 .map(|()| data.len()),
+            Self::CreateFile { path, data } => path.capacity().checked_add(data.len()),
             Self::ReadDirectory {
                 path,
                 max_entries,

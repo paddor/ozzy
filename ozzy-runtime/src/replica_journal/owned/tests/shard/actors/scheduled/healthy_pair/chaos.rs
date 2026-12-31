@@ -654,12 +654,12 @@ fn copies_agree_whatever_happens_to_them() {
 
 #[test]
 fn two_copies_serve_whatever_happened_before() {
-    few(Plan::Pair, 4);
+    few(Plan::Pair, 19);
 }
 
 #[test]
 fn a_copy_that_fell_behind_serves_with_the_one_that_is_left() {
-    few(Plan::Behind, 13);
+    few(Plan::Behind, 11);
 }
 
 mod stress {

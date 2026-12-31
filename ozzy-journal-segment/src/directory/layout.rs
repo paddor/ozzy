@@ -63,14 +63,6 @@ pub(crate) fn parse_manifest_name(name: &OsStr) -> Option<u64> {
     parse_decimal_name(name.to_str()?.strip_prefix("MANIFEST.")?)
 }
 
-pub(crate) fn parse_manifest_temporary_name(name: &OsStr) -> Option<u64> {
-    parse_decimal_name(
-        name.to_str()?
-            .strip_prefix(".MANIFEST.")?
-            .strip_suffix(".tmp")?,
-    )
-}
-
 pub(crate) fn parse_current_temporary_name(name: &OsStr) -> Option<u64> {
     parse_decimal_name(
         name.to_str()?

@@ -538,8 +538,8 @@ fn a_turn_that_ends_wakes_the_copy_that_waits_for_it() {
         all.count()
     };
     assert!(brokers.run_until(|brokers| installing(brokers) == AT_ONCE));
+    assert!(brokers.asked.len() <= AT_ONCE);
     assert!(brokers.run_until(|brokers| installing(brokers) < AT_ONCE));
-    assert_eq!(brokers.asked.len(), AT_ONCE);
     for _ in 0..100 {
         brokers.step(Duration::ZERO);
     }

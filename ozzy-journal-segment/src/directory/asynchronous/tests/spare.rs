@@ -462,7 +462,7 @@ fn a_roll_without_room_gives_the_spare_back() {
         assert_eq!(journal.writer.header().segment_id(), 2);
     }
     assert!(faults <= 2, "{faults}");
-    for step in ["open", "rename", "write", "sync", "link"] {
+    for step in ["open", "rename", "write", "sync", "create"] {
         assert!(steps.contains(step), "{steps:?}");
     }
 }

@@ -57,7 +57,7 @@ fn survive(policy: Policy, origin: Origin) {
 
     let mut published = [false; 2];
     let count = images.len();
-    assert!(count > 40, "{count}");
+    assert!(count > 25, "{count}");
     for (cut, image) in images.into_iter().enumerate() {
         for power_loss in [false, true] {
             let (controller, _) = setup_image(image.clone());

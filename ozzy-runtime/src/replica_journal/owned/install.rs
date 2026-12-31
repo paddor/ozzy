@@ -490,17 +490,17 @@ impl OwnedJournal {
         {
             return Err(JournalError::InstallationMismatch);
         }
-        let mut next = successor(manifest).ok_or(JournalError::InstallationMismatch)?;
-        next.accepted = position(ticket.through());
-        next.committed = next.accepted;
-        if let Err(full) = self
-            .journal
-            .ready_mut()?
-            .install_metadata(next, None)
-            .await?
-        {
-            self.faulted = false;
-            return Err(JournalError::refused(full));
+        let through = position(ticket.through());
+        // A view that had nothing left to confirm was installed with this.
+        if (manifest.accepted, manifest.committed) != (through, through) {
+            let mut next = successor(manifest).ok_or(JournalError::InstallationMismatch)?;
+            next.accepted = through;
+            next.committed = through;
+            let journal = self.journal.ready_mut()?;
+            if let Err(full) = journal.install_metadata(next, None).await? {
+                self.faulted = false;
+                return Err(JournalError::refused(full));
+            }
         }
         let selected = self.selected.take();
         self.retention.abandon();
