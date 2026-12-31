@@ -15,7 +15,7 @@ use std::{
 
 mod growth;
 use growth::Grown;
-pub(super) use growth::follow;
+pub(super) use growth::{Behind, follow};
 mod interest;
 use interest::Interest;
 mod waiting;
@@ -175,6 +175,8 @@ impl Registry {
         }
     }
 
+    /// The state of `topic`, made if there is none with as many partitions yet.
+    /// The one before learns of it, or why it cannot be had.
     pub(super) fn topic(&mut self, topic: TopicMetadata) -> Result<Arc<State>, BrokerLinkError> {
         let known = self.topics.get(&topic.id()).cloned();
         if let Some(state) = &known {
@@ -187,7 +189,21 @@ impl Registry {
                 return Err(BrokerLinkError::Response);
             }
         }
-        let held = known.as_ref().map_or(0, |state| state.partitions.len());
+        let made = self.install(topic, known.as_deref());
+        if let Some(known) = known {
+            let made = made.as_ref();
+            known.outgrown_by(made.cloned().map_err(BrokerLinkError::duplicate));
+        }
+        made
+    }
+
+    /// Have a state for `topic` in place of `known`, if there is room.
+    fn install(
+        &mut self,
+        topic: TopicMetadata,
+        known: Option<&State>,
+    ) -> Result<Arc<State>, BrokerLinkError> {
+        let held = known.map_or(0, |state| state.partitions.len());
         // Includes topic strings/endpoints, immutable partition tables, three
         // per-partition registrations and coalesced routes, and tree overhead.
         let charge = TopicRoutes::reservation_bytes(topic.partition_count())
@@ -220,10 +236,7 @@ impl Registry {
                 .chain((held..topic.partition_count()).map(|_| Arc::default()))
                 .collect(),
             topic: Arc::new(topic),
-            changed: known
-                .as_ref()
-                .map(|state| state.changed.clone())
-                .unwrap_or_default(),
+            changed: known.map_or_else(Arc::default, |state| state.changed.clone()),
             grown: Grown::default(),
         });
         self.topics.insert(state.topic.id(), state.clone());
@@ -232,9 +245,6 @@ impl Registry {
         }
         self.partitions = partitions;
         self.used = used;
-        if let Some(known) = known {
-            known.outgrown_by(Ok(state.clone()));
-        }
         Ok(state)
     }
 

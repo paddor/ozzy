@@ -656,11 +656,15 @@ groups, retention, deduplication, delay.
 - A broker makes the added partitions first, then has the records of the others say
   the new count. It serves the old count until it has all of them. After a restart
   between the two it goes on from the catalog.
-- Clients with the topic open hear of the new count, look the topic up again, and
-  use it: writers for the next record, readers of the whole topic from the first
-  record of an added partition, groups the same. A reader of named partitions
-  stays with those. A client whose own bounds are too small for the added
+- Clients that use a partition of the topic hear of the new count, look the topic
+  up again, and use it: writers for the next record, readers of the whole topic from
+  the first record of an added partition, groups the same. A reader of named
+  partitions stays with those. A client whose own bounds are too small for the added
   partitions gets an error from the next call.
+- A broker that is behind answers a lookup with the count it has. A client that
+  heard of more, or whose checkpoint or filter names more, waits for the other
+  connected brokers and takes the largest count. Otherwise it starts with what it
+  was told and gets the rest as added partitions, read from their first record.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.

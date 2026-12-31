@@ -401,7 +401,7 @@ pub const IMAGE_LIMITS: ImageLimits = ImageLimits {
     nodes: 4096,
     directory_entries: 16384,
     file_bytes: 16 * 1024 * 1024,
-    total_bytes: 256 * 1024 * 1024,
+    total_bytes: 384 * 1024 * 1024,
 };
 
 /// One bounded production file controller with an explicitly supplied image.

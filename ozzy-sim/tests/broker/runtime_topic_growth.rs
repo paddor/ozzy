@@ -2,9 +2,10 @@
 
 use super::clock::progress;
 use super::handover::{admins, ask, move_leader, refused};
-use super::runtime_topic_groups::member_links;
+use super::runtime_topic_groups::{member_config, member_links};
 use super::runtime_topics::{
-    PARTITIONS, cluster, cluster_on, links, read, settled, sorted, spec, write,
+    PARTITIONS, class, cluster, cluster_on, cluster_with, links, links_config, read, settled,
+    sorted, spec, write,
 };
 use super::*;
 use bytes::Bytes;
@@ -13,7 +14,8 @@ use ozzy_broker::{Broker, ChangeError, LogState, TopicSpec, TopicStatus};
 use ozzy_proto::{ConsumerMemberId, MessageId, TopicId};
 use ozzy_runtime::replicated::{
     BrokerLinks, GroupReader, GroupReaderConfig, GroupStart, ReaderStart, RecordInput, RetryPolicy,
-    SharedTopicWriter, SharedTopicWriterConfig, TopicReader, TopicReaderConfig,
+    SharedTopicWriter, SharedTopicWriterConfig, TopicCheckpoint, TopicReader, TopicReaderConfig,
+    WriterRuntime,
 };
 use std::collections::BTreeSet;
 
@@ -427,4 +429,148 @@ async fn a_topic_grows_on_a_full_device_once_there_is_room() {
     tokio::time::timeout(Duration::from_secs(60), test)
         .await
         .expect("a topic without room to grow made no bounded progress");
+}
+
+/// Partition writers take the threads of a client in turn, each of which has
+/// its own watches. One that hears of the partitions tells the writer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_writer_with_partitions_on_other_threads_alone_follows_its_topic() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let cluster = cluster(DeploymentMode::Three).await;
+        let created = create(&cluster).await;
+        let threads = 3.try_into().unwrap();
+        let context = cluster.runtime.context().clone();
+        let runtime = WriterRuntime::with_context_and_owners(context, threads).unwrap();
+        let config = links_config(&cluster, 4 * PARTITIONS as usize);
+        let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+        // This partition is the first thread's.
+        write(&links, "orders", 0, 1).await;
+        let mut writer = writer(&links).await;
+        let send = async |writer: &mut SharedTopicWriter, wave, number| {
+            let (input, body) = record(wave, number as u8);
+            let sent = writer.send_to_partition(input, number).await.unwrap();
+            sent.confirmed().await.unwrap();
+            body
+        };
+        let mut written = Vec::new();
+        for number in 0..2 {
+            written.push(send(&mut writer, 0, number).await);
+        }
+        grow(&cluster.brokers[0], &created).await;
+        let mut wave = 1;
+        while writer.metadata().partition_count() < GROWN as usize {
+            written.push(send(&mut writer, wave, 0).await);
+            wave = wave.checked_add(1).expect("it never hears of the new ones");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        written.extend(write_each(&mut writer, 255).await);
+        assert_eq!(
+            read(&links, "created", written.len()).await,
+            sorted(written)
+        );
+        writer.close().await.unwrap();
+        links.shutdown().await.unwrap();
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a writer on other threads made no bounded progress");
+}
+
+/// A broker without room does not have the added partitions, and answers first.
+/// A reader that names one of them asks the others.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reader_finds_partitions_that_one_broker_lacks() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let cluster = cluster(DeploymentMode::Three).await;
+        let created = create(&cluster).await;
+        let device = cluster.controls[0].clone();
+        device.limit_free_space(Some(0));
+        grow(&cluster.brokers[1], &created).await;
+        settled(&cluster.brokers[1..], &[ready(&created, GROWN)]).await;
+        assert_eq!(cluster.brokers[0].topics(), [ready(&created, PARTITIONS)]);
+        let numbers: Vec<u32> = (0..GROWN).collect();
+        let positions = numbers.iter().map(|&n| (n, ozzy_proto::Offset::new(0)));
+        let checkpoint = TopicCheckpoint {
+            topic: created.id,
+            positions: positions.collect(),
+        };
+        for (start, partitions) in [
+            (ReaderStart::Checkpoint(checkpoint), None),
+            (ReaderStart::Earliest, Some(numbers)),
+        ] {
+            let links = links(&cluster).await;
+            let config = TopicReaderConfig {
+                start,
+                partitions,
+                ..TopicReaderConfig::default()
+            };
+            let opened = TopicReader::open(links.clone(), "created", config);
+            opened.await.unwrap().close().await.unwrap();
+            links.shutdown().await.unwrap();
+        }
+        device.limit_free_space(None);
+        settled(&cluster.brokers, &[ready(&created, GROWN)]).await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a reader made no bounded progress with a broker behind");
+}
+
+/// The plan of a group names every partition, so it gets much larger than the
+/// topic needed at first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_group_reads_a_topic_that_gets_many_partitions() {
+    // Too many for a plan sized by the topic's first partition.
+    const MANY: u32 = 108;
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let class = ozzy_config::TopicClass {
+            max_partitions: MANY as usize,
+            segment_bytes: 1024 * 1024,
+            ..class()
+        };
+        let cluster = cluster_with(DeploymentMode::Single, None, class).await;
+        let topic = TopicSpec {
+            partitions: 1,
+            ..spec(1, "created")
+        };
+        assert_eq!(cluster.brokers[0].create_topic(&topic).await, Ok(()));
+        let mut config = links_config(&cluster, MANY as usize);
+        let append = config.append.as_mut().unwrap();
+        append.writers = MANY as usize;
+        append.bytes *= 8;
+        append.records *= 8;
+        let links = BrokerLinks::connect(&cluster.runtime, config);
+        let links = links.await.unwrap();
+        let mut written = write(&links, "created", 0, 3).await;
+        let mut config = member_config(&cluster, MANY as usize);
+        let (limits, reader) = (config.parameters.receive, config.reader.as_mut().unwrap());
+        reader.subscriptions = MANY as usize;
+        reader.bytes = reader.reservation_bytes(limits, 1).unwrap();
+        let own = BrokerLinks::connect(&cluster.runtime, config);
+        let own = own.await.unwrap();
+        let mut first = member(&own, GroupStart::Earliest).await;
+        let mut read = work(&mut [&mut first], 3).await;
+
+        let more = cluster.brokers[0].add_partitions(topic.id, MANY);
+        assert_eq!(more.await, Ok(()));
+        let mut writer = writer(&links).await;
+        let mut added = Vec::new();
+        for number in [MANY / 2, MANY - 1] {
+            let (input, body) = record(1, number as u8);
+            let sent = writer.send_to_partition(input, number).await;
+            sent.unwrap().confirmed().await.unwrap();
+            added.push(body);
+        }
+        read.extend(work(&mut [&mut first], added.len()).await);
+        written.extend(added);
+        assert_eq!(sorted(read), sorted(written));
+        writer.close().await.unwrap();
+        first.close().await.unwrap();
+        for links in [own, links] {
+            links.shutdown().await.unwrap();
+        }
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a group made no bounded progress with many partitions");
 }

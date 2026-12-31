@@ -1,8 +1,10 @@
 //! Writer-only broker links on the other SDK owners of a runtime.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::{BrokerLinkError, BrokerLinks, BrokerLinksConfig, LinkIds, WriterRuntime};
+use super::startup::Held;
+use super::{BrokerLinkError, BrokerLinks, BrokerLinksConfig, LinkIds, WriterRuntime, routing};
 
 /// One writer lane per SDK owner after the first. Each lane has its own
 /// sockets, link sessions, and APPEND reply registry on its owner thread, so
@@ -17,11 +19,13 @@ pub(super) struct WriterLanes {
 impl WriterLanes {
     /// Connect a lane on each SDK owner after the first when `config` writes.
     /// Lanes read nothing and draw fresh link identities and IDs; injected
-    /// deterministic IDs cover only the first owner.
+    /// deterministic IDs cover only the first owner. They tell `behind` of
+    /// topics to look up again.
     pub(super) async fn connect(
         runtime: &WriterRuntime,
         config: &BrokerLinksConfig,
         slots: usize,
+        behind: &UnboundedSender<routing::Behind>,
     ) -> Result<Self, BrokerLinkError> {
         let mut lanes = Vec::new();
         if config.append.is_some() {
@@ -31,12 +35,17 @@ impl WriterLanes {
                     reader: None,
                     ..config.clone()
                 };
+                let held = Held {
+                    behind: behind.clone(),
+                    lanes: Self::default(),
+                    outgrown: None,
+                };
                 let links = BrokerLinks::connect_owner(
                     &runtime.pinned(owner),
                     lane,
                     slots,
                     [LinkIds::random(), LinkIds::random()],
-                    Self::default(),
+                    held,
                 )
                 .await?;
                 lanes.push(links);

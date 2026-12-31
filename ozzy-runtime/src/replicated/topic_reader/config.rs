@@ -113,6 +113,22 @@ impl TopicReaderConfig {
         self.partitions.is_none() && !matches!(self.start, ReaderStart::RecordId { .. })
     }
 
+    /// How many partitions the topic has at least, by the numbers named here.
+    pub(super) fn named(&self) -> usize {
+        let started = match &self.start {
+            ReaderStart::Checkpoint(checkpoint) => &checkpoint.positions[..],
+            _ => &[],
+        };
+        let one = match self.start {
+            ReaderStart::RecordId { partition, .. } => Some(partition),
+            _ => None,
+        };
+        let numbers = started.iter().map(|&(number, _)| number);
+        let numbers = numbers.chain(one);
+        let numbers = numbers.chain(self.partitions.iter().flatten().copied());
+        numbers.max().map_or(0, |last| last as usize + 1)
+    }
+
     /// Distinct existing partitions to read: the filter, else the record-ID
     /// partition, else all. A record-ID start reads only its partition, and a
     /// checkpoint must cover exactly these partitions of this topic. Without
@@ -151,6 +167,14 @@ impl TopicReaderConfig {
             }
         }
         Ok(selected)
+    }
+}
+
+pub(super) fn check_refresh(refresh: Duration) -> Result<(), TopicReaderError> {
+    if (Duration::from_millis(1)..=Duration::from_hours(24)).contains(&refresh) {
+        Ok(())
+    } else {
+        Err(TopicReaderError::Configuration)
     }
 }
 

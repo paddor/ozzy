@@ -2,6 +2,7 @@
 
 mod closing;
 mod config;
+use config::check_refresh;
 pub use config::{PartitionPosition, ReaderStart, TopicCheckpoint, TopicReaderConfig};
 mod cursor;
 mod decoder;
@@ -92,14 +93,6 @@ pub struct TopicReader {
     closing: Option<std::sync::Arc<Closing>>,
     /// How far it got when it closed.
     last: Option<(TopicCheckpoint, TopicReaderStats)>,
-}
-
-fn check_refresh(refresh: Duration) -> Result<(), TopicReaderError> {
-    if (Duration::from_millis(1)..=Duration::from_hours(24)).contains(&refresh) {
-        Ok(())
-    } else {
-        Err(TopicReaderError::Configuration)
-    }
 }
 
 /// Ready once its task is polled again, whatever woke it.
@@ -207,7 +200,8 @@ impl TopicReader {
 
     /// Know the partitions the topic has by now. A reader of the whole topic
     /// reads those it got since from their first record: none of them was
-    /// there when it chose where to start. Costs a load while there are none.
+    /// there when it chose where to start, or the broker that answered was
+    /// behind. Costs a load while there are none.
     pub(in crate::replicated) fn follow(&mut self) -> Result<(), TopicReaderError> {
         let Some(routes) = self.routes.grown()? else {
             return Ok(());
@@ -246,7 +240,8 @@ impl TopicReader {
         config: TopicReaderConfig,
     ) -> Result<Self, TopicReaderError> {
         check_refresh(config.refresh)?;
-        let routes = links.reader_routes(links.topic(topic).await?).await?;
+        let metadata = links.topic_with(topic, config.named()).await?;
+        let routes = links.reader_routes(metadata).await?;
         let selected = config.selected(routes.metadata())?;
         let mut reader = Self::sources(routes, config.refresh)?;
         reader.whole = config.whole();
@@ -320,7 +315,6 @@ impl TopicReader {
         if self.failed || self.closed {
             return Err(TopicReaderError::Closed);
         }
-        let known = |cursors: &[Cursor]| cursors.iter().all(|cursor| cursor.position().is_some());
         loop {
             let waiting: Vec<u32> = (self.cursors.iter())
                 .filter(|cursor| cursor.position().is_none())
@@ -330,11 +324,17 @@ impl TopicReader {
                 return Ok(());
             }
             let gate = |number| waiting.contains(&number);
+            // The topic may get more partitions meanwhile, to wait for too.
+            let count = self.cursors.len();
+            let known = |cursors: &[Cursor]| {
+                let known = cursors.iter().all(|cursor| cursor.position().is_some());
+                known || cursors.len() != count
+            };
             let never = std::pin::pin!(std::future::pending::<std::convert::Infallible>());
             match self.wait(&gate, &known, never).await {
                 // Its partition's subscription is accepted now.
                 Ok(Ok(Some(record))) => self.parked.push(record),
-                Ok(Ok(None)) => return Ok(()),
+                Ok(Ok(None)) => {}
                 Ok(Err(error)) => return Err(error),
                 Err(never) => match never {},
             }

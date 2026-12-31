@@ -123,9 +123,9 @@ struct Shared {
     /// A partition's routing interest was raised or refreshed.
     interests: StateSignal,
     failure: OnceLock<String>,
-    /// Topics a broker has with more partitions than this client knows, and how
-    /// many, to be looked up again. At most one entry per count.
-    outgrown: mpsc::UnboundedSender<(Arc<routing::State>, usize)>,
+    /// Topics a broker has with more partitions than this client knows, to be
+    /// looked up again. At most one entry per count.
+    outgrown: mpsc::UnboundedSender<routing::Behind>,
     request_ids: LinkIds,
     appends: Arc<append::Registry>,
     readers: readers::Admission,
@@ -174,7 +174,7 @@ impl Shared {
         config: &BrokerLinksConfig,
         owner: tokio::runtime::Handle,
         request_ids: LinkIds,
-        outgrown: mpsc::UnboundedSender<(Arc<routing::State>, usize)>,
+        outgrown: mpsc::UnboundedSender<routing::Behind>,
     ) -> Result<Self, BrokerLinkError> {
         Ok(Self {
             local: config.local,
@@ -211,8 +211,14 @@ impl BrokerLinks {
         request_ids: LinkIds,
     ) -> Result<Self, BrokerLinkError> {
         let slots = validate(&config)?;
-        let lanes = WriterLanes::connect(runtime, &config, slots).await?;
-        Self::connect_owner(runtime, config, slots, [link_ids, request_ids], lanes).await
+        let (behind, outgrown) = mpsc::unbounded_channel();
+        let lanes = WriterLanes::connect(runtime, &config, slots, &behind).await?;
+        let held = startup::Held {
+            behind,
+            lanes,
+            outgrown: Some(outgrown),
+        };
+        Self::connect_owner(runtime, config, slots, [link_ids, request_ids], held).await
     }
 
     /// Start one owner's links on `runtime`'s owner thread.
@@ -220,15 +226,16 @@ impl BrokerLinks {
         runtime: &WriterRuntime,
         config: BrokerLinksConfig,
         slots: usize,
-        [link_ids, request_ids]: [LinkIds; 2],
-        lanes: WriterLanes,
+        ids: [LinkIds; 2],
+        held: startup::Held,
     ) -> Result<Self, BrokerLinkError> {
         let sdk = runtime.clone();
         runtime
             .on_owner(move || async move {
-                let (startup, sessions) = Startup::open(sdk, config, slots, link_ids, request_ids)?;
+                let behind = held.behind.clone();
+                let (startup, sessions) = Startup::open(sdk, config, slots, ids, behind)?;
                 let brokers = startup.connect(slots).await?;
-                startup.spawn(sessions, brokers, lanes)
+                startup.spawn(sessions, brokers, held)
             })
             .await
             .ok_or(BrokerLinkError::Closed)?

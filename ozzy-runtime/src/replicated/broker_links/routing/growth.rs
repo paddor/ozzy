@@ -1,5 +1,6 @@
 //! Topics that got more partitions. A watch tells how many its topic has; the
-//! client then looks the topic up again.
+//! client then looks the topic up again. Writer lanes have watches of their own
+//! and leave the lookup to the links that hold them.
 
 use super::super::{BrokerLinkError, BrokerLinks, Inner, Shared};
 use super::{Arc, Ordering, State};
@@ -10,38 +11,54 @@ use tokio::sync::mpsc;
 /// What came after a topic's state.
 #[derive(Debug, Default)]
 pub(super) struct Grown {
-    /// The state with more partitions, or why this client cannot have it.
-    next: OnceLock<Result<Arc<State>, BrokerLinkError>>,
+    /// The state with more partitions.
+    next: OnceLock<Arc<State>>,
+    /// Why this client could not have one at first. There may be room since.
+    refused: OnceLock<BrokerLinkError>,
     /// The most partitions a broker told of, which are being looked up.
     told: AtomicUsize,
 }
 
+/// To look a topic up again: its state, and how many partitions a broker told
+/// of.
+pub(in crate::replicated::broker_links) type Behind = (Arc<State>, usize);
+
 impl State {
-    /// The topic has more partitions, with which `next` knows it.
+    /// The topic has more partitions, with which `next` knows it, or which this
+    /// client cannot have.
     pub(super) fn outgrown_by(&self, next: Result<Arc<Self>, BrokerLinkError>) {
-        if self.grown.next.set(next).is_ok() {
+        let told = match next {
+            Ok(next) => self.grown.next.set(next).is_ok(),
+            Err(refused) => self.grown.refused.set(refused).is_ok(),
+        };
+        if told {
             self.changed.notify_changed();
         }
     }
 
     /// The newest state of the topic, if this is not it.
-    pub(super) fn grown(&self) -> Result<Option<Arc<Self>>, BrokerLinkError> {
-        let mut newest = None;
-        let mut state = self;
-        while let Some(next) = state.grown.next.get() {
-            let next = next.as_ref().map_err(BrokerLinkError::duplicate)?;
-            state = next;
-            newest = Some(next);
+    fn newest(&self) -> Option<&Arc<Self>> {
+        let mut newest = self.grown.next.get()?;
+        while let Some(next) = newest.grown.next.get() {
+            newest = next;
         }
-        Ok(newest.cloned())
+        Some(newest)
+    }
+
+    /// The newest state of the topic, if this is not it. If it is, but the topic
+    /// has more partitions, why this client cannot have those.
+    pub(super) fn grown(&self) -> Result<Option<Arc<Self>>, BrokerLinkError> {
+        match (self.newest(), self.grown.refused.get()) {
+            (None, Some(refused)) => Err(refused.duplicate()),
+            (newest, _) => Ok(newest.cloned()),
+        }
     }
 
     /// What to look up again when a broker has the topic of `watched` with this
     /// many `partitions`: the state that is behind, unless a broker told of as
     /// many before.
-    pub(super) fn behind(watched: &Arc<Self>, partitions: u32) -> Option<(Arc<Self>, usize)> {
-        let newer = watched.grown().ok()?;
-        let state = newer.as_ref().unwrap_or(watched);
+    pub(super) fn behind(watched: &Arc<Self>, partitions: u32) -> Option<Behind> {
+        let state = watched.newest().unwrap_or(watched);
         let partitions = partitions as usize;
         let more = partitions > state.partitions.len()
             && state.grown.told.fetch_max(partitions, Ordering::Relaxed) < partitions;
@@ -63,7 +80,7 @@ impl Shared {
 /// Look up each topic that comes over `outgrown` again, until `links` close.
 pub(in crate::replicated::broker_links) async fn follow(
     links: Weak<Inner>,
-    mut outgrown: mpsc::UnboundedReceiver<(Arc<State>, usize)>,
+    mut outgrown: mpsc::UnboundedReceiver<Behind>,
 ) {
     while let Some((state, partitions)) = outgrown.recv().await {
         tokio::task::spawn_local(look_up(links.clone(), state, partitions));
@@ -75,22 +92,18 @@ pub(in crate::replicated::broker_links) async fn follow(
 /// the one that told of the last.
 async fn look_up(links: Weak<Inner>, mut state: Arc<State>, partitions: usize) {
     while let Some(links) = links.upgrade().map(BrokerLinks) {
-        match state.grown() {
-            Ok(Some(newer)) => state = newer,
-            Ok(None) => {}
-            Err(_) => return,
+        if let Some(newer) = state.newest().cloned() {
+            state = newer;
         }
         if state.partitions.len() >= partitions {
             return;
         }
         let known = &state.topic;
-        match links.topic(known.name()).await {
+        match links.topic_with(known.name(), partitions).await {
             Ok(topic) if topic.extends(known) => {
                 let enough = topic.partition_count() >= partitions;
-                if let Err(error) = links.routes(topic).await {
-                    return state.outgrown_by(Err(error));
-                }
-                if enough {
+                // Routes that cannot take them say so.
+                if links.routes(topic).await.is_err() || enough {
                     return;
                 }
             }
@@ -104,7 +117,11 @@ async fn look_up(links: Weak<Inner>, mut state: Arc<State>, partitions: usize) {
                 ..
             }) => return,
             Err(error @ BrokerLinkError::Partitions { .. }) => {
-                return state.outgrown_by(Err(error));
+                // A lane's state is not the one that callers have.
+                if let Ok(routes) = links.routes((**known).clone()).await {
+                    routes.state.outgrown_by(Err(error));
+                }
+                return;
             }
             Err(_) if links.0.shared.stop.is_closed() => return,
             Err(_) => {}

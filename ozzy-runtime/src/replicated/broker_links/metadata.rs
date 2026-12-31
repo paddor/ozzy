@@ -39,6 +39,17 @@ impl BrokerLinks {
     /// connected broker may; one that still brings its topics back is
     /// asked again.
     pub async fn topic(&self, name: &str) -> Result<TopicMetadata, BrokerLinkError> {
+        self.topic_with(name, 0).await
+    }
+
+    /// [`Self::topic`] by a client that has heard of this many `partitions`. A
+    /// broker that has just started may not have heard of them all yet: the
+    /// other connected ones get to answer then, and the most count.
+    pub(in crate::replicated) async fn topic_with(
+        &self,
+        name: &str,
+        partitions: usize,
+    ) -> Result<TopicMetadata, BrokerLinkError> {
         if name.is_empty() || name.len() > 128 {
             return Err(BrokerLinkError::Configuration);
         }
@@ -49,10 +60,17 @@ impl BrokerLinks {
             .map(|&broker| async move { (broker, self.topic_from(broker, name, deadline).await) })
             .collect::<FuturesUnordered<_>>();
         let mut failure = BrokerLinkError::Timeout;
+        let mut fewer: Option<TopicMetadata> = None;
         while let Some((broker, result)) = attempts.next().await {
             waiting.retain(|other| *other != broker);
             match result {
-                Ok(metadata) => return Ok(metadata),
+                Ok(metadata) if metadata.partition_count() >= partitions => return Ok(metadata),
+                Ok(metadata) => {
+                    let most = fewer.as_ref().map_or(0, TopicMetadata::partition_count);
+                    if metadata.partition_count() > most {
+                        fewer = Some(metadata);
+                    }
+                }
                 // What a broker answered tells more than a silent one.
                 Err(error @ BrokerLinkError::Rejected { .. }) => failure = error,
                 Err(error @ (BrokerLinkError::Timeout | BrokerLinkError::Session)) => {
@@ -62,13 +80,15 @@ impl BrokerLinks {
                 }
                 Err(error) => return Err(error),
             }
-            // A refusal stands once no connected broker is left to answer.
+            // What was answered stands once no connected broker is left to ask.
             let refused = matches!(failure, BrokerLinkError::Rejected { .. });
-            if refused && !waiting.iter().any(|&other| self.session(other).is_some()) {
+            if (refused || fewer.is_some())
+                && !waiting.iter().any(|&other| self.session(other).is_some())
+            {
                 break;
             }
         }
-        Err(failure)
+        fewer.ok_or(failure)
     }
 
     async fn topic_from(

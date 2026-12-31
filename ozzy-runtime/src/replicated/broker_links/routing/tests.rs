@@ -152,13 +152,18 @@ fn a_topic_with_more_partitions_replaces_the_one_known() {
             Err(BrokerLinkError::Response)
         ));
     }
-    // Without room for the others, it stays as it was.
-    assert!(matches!(
-        registry.topic(grown(1, 5)),
-        Err(BrokerLinkError::Partitions { .. })
-    ));
-    assert!(third.grown().unwrap().is_none());
-    assert_eq!(registry.partitions, 5);
+    // Without room for the others, it stays as it was and says why.
+    let full = |known: Result<_, _>| matches!(known, Err(BrokerLinkError::Partitions { .. }));
+    assert!(full(registry.topic(grown(1, 5)).map(Some)));
+    assert_eq!((registry.partitions, third.changed.generation()), (5, 3));
+    assert!(full(third.grown()));
+    assert!(Arc::ptr_eq(&first.grown().unwrap().unwrap(), &third));
+    // Another topic may give its room back.
+    registry.forget(TopicId::from_bytes([2; 16])).unwrap();
+    let fourth = registry.topic(grown(1, 5)).unwrap();
+    for state in [&first, &third] {
+        assert!(Arc::ptr_eq(&state.grown().unwrap().unwrap(), &fourth));
+    }
 }
 
 /// A topic may get more partitions while the ones before are looked up. That
