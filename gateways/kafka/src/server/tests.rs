@@ -20,6 +20,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 mod altering;
 mod fetch;
 mod groups;
+mod growing;
 mod pipelined;
 mod produce;
 mod topics;

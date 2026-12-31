@@ -246,13 +246,13 @@ async fn append_batch(client: &mut Client, topic: &str, index: i32, batch: &[u8]
 
 /// Append one batch to partition `index` of `topic`: the code and the
 /// base offset.
-async fn append(client: &mut Client, topic: &str, index: i32) -> (i16, i64) {
+pub(super) async fn append(client: &mut Client, topic: &str, index: i32) -> (i16, i64) {
     append_batch(client, topic, index, &batch(topic)).await
 }
 
 /// Append one batch to partition `index` of `topic`, again after each
 /// error a Kafka client retries on: the base offset.
-async fn append_retried(client: &mut Client, topic: &str, index: i32) -> i64 {
+pub(super) async fn append_retried(client: &mut Client, topic: &str, index: i32) -> i64 {
     deliver(client, topic, index, &batch(topic)).await
 }
 
@@ -278,7 +278,7 @@ async fn deliver(client: &mut Client, topic: &str, index: i32, batch: &[u8]) -> 
 }
 
 /// Run `test` against another gateway, beside broker `index`.
-async fn beside(fixture: &Fixture, index: usize, test: impl AsyncFnOnce(SocketAddr)) {
+pub(super) async fn beside(fixture: &Fixture, index: usize, test: impl AsyncFnOnce(SocketAddr)) {
     let (links, cluster, listener) = gateway(&fixture.brokers, index).await;
     let address = listener.local_addr().unwrap();
     tokio::select! {
@@ -293,7 +293,7 @@ async fn beside(fixture: &Fixture, index: usize, test: impl AsyncFnOnce(SocketAd
 
 /// The broker that leads partition `index` of `topic`, once the gateway
 /// knows it.
-async fn leader(client: &mut Client, topic: &str, index: usize) -> usize {
+pub(super) async fn leader(client: &mut Client, topic: &str, index: usize) -> usize {
     loop {
         let read = client.metadata(9, Some(&[topic])).await;
         let partition = read.topics[0].partitions.get(index);

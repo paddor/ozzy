@@ -10,7 +10,7 @@ use ozzy_proto::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, atomic::AtomicBool, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
 };
 
 mod growth;

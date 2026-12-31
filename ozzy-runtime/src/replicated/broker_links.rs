@@ -123,9 +123,9 @@ struct Shared {
     /// A partition's routing interest was raised or refreshed.
     interests: StateSignal,
     failure: OnceLock<String>,
-    /// Topics a broker has with more partitions than this client knows, to be
-    /// looked up again. At most one entry per state of a topic.
-    outgrown: mpsc::UnboundedSender<Arc<routing::State>>,
+    /// Topics a broker has with more partitions than this client knows, and how
+    /// many, to be looked up again. At most one entry per count.
+    outgrown: mpsc::UnboundedSender<(Arc<routing::State>, usize)>,
     request_ids: LinkIds,
     appends: Arc<append::Registry>,
     readers: readers::Admission,
@@ -174,7 +174,7 @@ impl Shared {
         config: &BrokerLinksConfig,
         owner: tokio::runtime::Handle,
         request_ids: LinkIds,
-        outgrown: mpsc::UnboundedSender<Arc<routing::State>>,
+        outgrown: mpsc::UnboundedSender<(Arc<routing::State>, usize)>,
     ) -> Result<Self, BrokerLinkError> {
         Ok(Self {
             local: config.local,

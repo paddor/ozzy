@@ -161,6 +161,27 @@ fn a_topic_with_more_partitions_replaces_the_one_known() {
     assert_eq!(registry.partitions, 5);
 }
 
+/// A topic may get more partitions while the ones before are looked up. That
+/// lookup then has too few, and nobody tells of the others again.
+#[test]
+fn each_count_a_broker_tells_of_is_looked_up_once() {
+    let mut registry = Registry::new(5, 1 << 20);
+    let first = registry.topic(topic(1, 2, 7)).unwrap();
+    let asked = |watched, partitions| {
+        let behind = State::behind(watched, partitions);
+        behind.map(|(state, partitions)| (state.partitions.len(), partitions))
+    };
+    assert_eq!(asked(&first, 2), None);
+    assert_eq!(asked(&first, 3), Some((2, 3)));
+    assert_eq!(asked(&first, 3), None);
+    assert_eq!(asked(&first, 5), Some((2, 5)));
+    assert_eq!(asked(&first, 4), None);
+    // A watch goes on with the state it began with.
+    registry.topic(grown(1, 3)).unwrap();
+    assert_eq!(asked(&first, 3), None);
+    assert_eq!(asked(&first, 4), Some((3, 4)));
+}
+
 #[test]
 fn a_forgotten_topic_gives_back_its_room_and_its_groups() {
     let mut registry = Registry::new(4, 65536);

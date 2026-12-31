@@ -351,6 +351,11 @@ async fn a_user_does_with_topics_what_its_rights_allow() {
         let named = reader.metadata(9, Some(&["made-one", "missing"])).await;
         let named: Vec<_> = named.topics.iter().map(|topic| topic.error).collect();
         assert_eq!(named, [error::TOPIC_AUTHORIZATION_FAILED; 2]);
+        let more = [("made-one", 2), ("other", 2)];
+        let denied = [error::TOPIC_AUTHORIZATION_FAILED; 2];
+        assert_eq!(reader.grow(3, &more, false).await, denied);
+        let grown = maker.grow(3, &more, false).await;
+        assert_eq!(grown, [error::NONE, error::TOPIC_AUTHORIZATION_FAILED]);
         let id = made[0].id;
         let gone = reader
             .delete(6, &[(None, id), (Some("made-one"), [0; 16])])

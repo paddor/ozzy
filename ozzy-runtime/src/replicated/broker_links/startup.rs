@@ -62,7 +62,7 @@ pub(super) struct Startup {
     data: Arc<IdentitySocket>,
     readers: Rc<readers::Registry>,
     /// Topics to look up again.
-    outgrown: mpsc::UnboundedReceiver<Arc<routing::State>>,
+    outgrown: mpsc::UnboundedReceiver<(Arc<routing::State>, usize)>,
 }
 
 /// Owners started for each configured broker, in configuration order.
