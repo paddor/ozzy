@@ -30,7 +30,7 @@ fn a_record_waits_for_the_next_segment_and_not_for_a_full_device() {
         let mut buffer = actor.lease_proposal_buffer().unwrap();
         buffer.prepare_append(request(12, 7, 1)).unwrap();
         let mut submitter = actor.take_submitter().unwrap();
-        let mut reply = Box::pin(submitter.try_submit(buffer).unwrap());
+        let mut reply = std::pin::pin!(submitter.try_submit(buffer).unwrap());
         for _ in 0..100 {
             actor::pump(&mut actor);
             assert!(
