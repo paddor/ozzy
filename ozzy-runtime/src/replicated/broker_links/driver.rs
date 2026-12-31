@@ -1,6 +1,6 @@
 use crate::memory::hold;
 use crate::transport::Frames;
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -114,6 +114,7 @@ pub(super) struct Driver {
     /// Control connection generation the links reflect; `None` before the
     /// first snapshot.
     seen: Option<u64>,
+    replaying: Replaying,
     registrations: mpsc::Receiver<Registration>,
     inboxes: mpsc::Receiver<readers::Registration>,
     links: Vec<LinkState>,
@@ -121,6 +122,38 @@ pub(super) struct Driver {
     shared: Arc<Shared>,
     cursor: usize,
     paused: paused::Paused,
+}
+
+/// The data connections that replayed records come over.
+#[derive(Debug, Default)]
+struct Replaying {
+    /// Data connection generation `newest` reflects.
+    seen: Option<u64>,
+    /// The newest connection to each broker so far, which may be gone.
+    newest: BTreeMap<NodeId, u64>,
+}
+
+impl Replaying {
+    /// End every replay from a broker that has a new connection. Records on the
+    /// old one, or sent while there was none, may be lost, and the reader of a
+    /// quiet partition would not notice.
+    async fn synchronize(
+        &mut self,
+        data: &IdentitySocket,
+        readers: &readers::Registry,
+    ) -> Result<(), BrokerLinkError> {
+        let generation = data.connections_generation();
+        if self.seen == Some(generation) {
+            return Ok(());
+        }
+        self.seen = Some(generation);
+        for (broker, connection) in crate::transport::live_peers(data.connections().await?) {
+            if self.newest.insert(broker, connection) != Some(connection) {
+                readers.end_replays(broker);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Driver {
@@ -139,6 +172,7 @@ impl Driver {
             control,
             data,
             seen: None,
+            replaying: Replaying::default(),
             registrations,
             inboxes,
             links,
@@ -307,6 +341,9 @@ impl Driver {
             }
             // Connection changes fence root sessions before their queued input.
             self.synchronize().await?;
+            self.replaying
+                .synchronize(&self.data, &self.local.readers)
+                .await?;
             // A source paused after this turn's retry needs the wait raised
             // before it may sleep.
             if self.turn()? | std::mem::take(&mut self.paused.again) {
@@ -449,6 +486,10 @@ impl Driver {
             received = self.control.recv_from() => Event::Control(received?),
             received = self.data.recv_with_receipt(None) => Event::Data(received?),
             changed = self.control.connections_changed(self.seen.unwrap_or_default()) => {
+                changed?;
+                Event::Wake
+            }
+            changed = self.data.connections_changed(self.replaying.seen.unwrap_or_default()) => {
                 changed?;
                 Event::Wake
             }

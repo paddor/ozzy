@@ -66,8 +66,8 @@ struct Seen {
     verified: Option<RouteGeneration>,
     /// The route read under a generation.
     route: Option<(RouteGeneration, Option<RouteState>)>,
-    /// Last route that named a leader, as view and broker.
-    leader: Option<(u64, NodeId)>,
+    /// The last leader a route named: its view, the broker, and the link to it.
+    leader: Option<(u64, NodeId, Option<LinkSessionId>)>,
 }
 
 impl Seen {
@@ -292,7 +292,7 @@ impl Cursor {
         let accepted = self.accepted;
         let route = self.seen.route(routes, self.number, input.1)?;
         self.check_source(routes, route.as_ref())?;
-        self.follow_leader(route.as_ref(), now);
+        self.follow_leader(links, route.as_ref(), now);
         self.poll_returns(routes, cx)?;
         self.poll_opening(links, routes, now, cx)?;
         if self.selected.is_none() {
@@ -352,8 +352,9 @@ impl Cursor {
         self.due = now.saturating_add(self.refresh.saturating_mul(refreshes));
     }
 
-    /// Whether the SDK owner canceled this replay: the cursor was not read
-    /// for a while, with a full inbox, and others waited behind it.
+    /// Whether the SDK owner ended this replay: the cursor was not read for a
+    /// while, with a full inbox, and others waited behind it, or the connection
+    /// it came over is gone.
     fn replay_ended(&self) -> bool {
         self.selected.is_some_and(|(_, _, selected)| {
             !self.received.input.inbox.selects(selected.subscription)
@@ -389,10 +390,13 @@ impl Cursor {
         Ok(())
     }
 
-    /// A partition that waits for a leader subscribes as soon as a route
-    /// names one, not at its next refresh.
-    fn follow_leader(&mut self, route: Option<&RouteState>, now: Duration) {
-        let leader = route.and_then(|route| route.leader.map(|leader| (route.view, leader)));
+    /// A partition that waits for a leader subscribes as soon as a route names
+    /// one and there is a link to it, not at its next refresh.
+    fn follow_leader(&mut self, links: &BrokerLinks, route: Option<&RouteState>, now: Duration) {
+        let leader = route.and_then(|route| {
+            let leader = route.leader?;
+            Some((route.view, leader, links.session(leader)))
+        });
         if leader != self.seen.leader {
             self.seen.leader = leader;
             if leader.is_some() && self.selected.is_none() && self.opening.is_none() {

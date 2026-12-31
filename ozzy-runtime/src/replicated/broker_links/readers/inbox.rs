@@ -330,6 +330,13 @@ impl Inbox {
         selected
     }
 
+    /// Driver: no frame of the selected generation enters any more. The cursor
+    /// selects a new one.
+    pub(super) fn end_replay(&self) {
+        self.selected.store(None);
+        self.changed();
+    }
+
     pub(super) fn matches_records(
         &self,
         broker: NodeId,
