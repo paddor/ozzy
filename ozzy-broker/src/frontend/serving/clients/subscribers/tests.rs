@@ -76,7 +76,7 @@ fn a_cancel_or_a_new_subscription_within_the_grace_keeps_the_connection() {
     subscribe(&mut held, 1);
     assert_eq!(held.check(&grants), NONE);
     cancel(&mut held, 1);
-    assert_eq!(held.check(&grants), [1], "PUB counts repeated SUBSCRIBEs");
+    assert_eq!(held.check(&grants), NONE, "one CANCEL ends every repeat");
 
     let mut held = holding(reader);
     assert_eq!(held.check(&grants), NONE);
@@ -124,13 +124,13 @@ fn a_topic_whose_incarnation_ended_is_harmless_to_hold() {
 }
 
 #[test]
-fn a_rebuild_counts_repeats_and_keeps_the_grace() {
+fn a_rebuild_keeps_the_grace() {
     let reader = node(1);
     let grants = grants(&[]);
     let mut held = holding(reader);
     assert_eq!(held.check(&grants), NONE);
     held.rebuild([
-        (1, Some(reader), vec![topic(), topic()]),
+        (1, Some(reader), vec![topic()]),
         (3, Some(reader), vec![topic()]),
         (4, None, vec![topic()]),
     ]);
@@ -138,30 +138,20 @@ fn a_rebuild_counts_repeats_and_keeps_the_grace() {
         held.connections.keys().copied().collect::<Vec<_>>(),
         [1, 3, 4]
     );
-    cancel(&mut held, 1);
     assert_eq!(held.check(&grants), [1], "a lag does not restart the grace");
     assert_eq!(held.check(&grants), [3, 4]);
 }
 
-/// Each connection's topics with their counts.
-fn table(held: &Held) -> Vec<Vec<(Bytes, u32)>> {
-    (held.connections.values())
-        .map(|connection| {
-            (connection.topics.iter())
-                .map(|(topic, count)| (topic.clone(), *count))
-                .collect()
-        })
-        .collect()
-}
-
-/// Watch until the table matches `topics`, each held once by one connection.
+/// Watch until the table has one connection, which holds `topics`.
 async fn until(subscribers: &mut Subscribers<'_>, topics: &[[u8; 32]]) {
-    let expected = vec![
-        (topics.iter())
-            .map(|topic| (Bytes::copy_from_slice(topic), 1))
-            .collect::<Vec<_>>(),
-    ];
-    while table(&subscribers.held) != expected {
+    let expected = (topics.iter())
+        .map(|topic| Bytes::copy_from_slice(topic))
+        .collect::<BTreeSet<_>>();
+    let holds = |held: &Held| {
+        let mut connections = held.connections.values();
+        connections.next().is_some_and(|one| one.topics == expected) && connections.next().is_none()
+    };
+    while !holds(&subscribers.held) {
         let watched = subscribers.next().await;
         subscribers.turn(watched).await.unwrap();
     }
@@ -233,7 +223,13 @@ async fn a_client_whose_rights_changed_loses_its_topics_at_once() {
             sockets.push(socket);
         }
         let mut subscribers = Subscribers::new(&publisher, &grants, monitor);
-        while table(&subscribers.held).iter().flatten().count() < 2 {
+        let held = |subscribers: &Subscribers<'_>| {
+            let connections = subscribers.held.connections.values();
+            connections
+                .map(|connection| connection.topics.len())
+                .sum::<usize>()
+        };
+        while held(&subscribers) < 2 {
             let watched = subscribers.next().await;
             subscribers.turn(watched).await.unwrap();
         }

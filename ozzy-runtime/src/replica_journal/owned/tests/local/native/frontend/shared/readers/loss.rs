@@ -2,6 +2,7 @@
 
 use super::wake::{open_writer, repeat_publication, wait_for_request};
 use super::*;
+use omq_tokio::{MonitorEvent, MonitorStream};
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_last_publication_lost_to_a_full_inbox_is_replayed_without_waiting() {
@@ -125,4 +126,56 @@ async fn lost_connection() {
     harness.drive(writer.close(), true).await.unwrap();
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
+}
+
+/// Readers of one client share a SUB socket for each broker. While another one
+/// opens and closes, the first must not lose their live topic even for a
+/// moment: it would miss a record published then until it asks again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reader_keeps_its_live_topic_while_another_opens_and_closes() {
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(shared_topic()))
+        .await
+        .unwrap();
+}
+
+async fn shared_topic() {
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((2, 4))).await;
+    let mut monitor = harness.publisher.monitor();
+    let mut writer = open_writer(&mut harness, &links).await;
+    let open = || TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
+    let mut first = harness.drive(open(), true).await.unwrap();
+    subscribed(&mut harness, &mut first, &mut monitor).await;
+    let mut second = harness.drive(open(), true).await.unwrap();
+    subscribed(&mut harness, &mut second, &mut monitor).await;
+    harness.drive(second.close(), true).await.unwrap();
+
+    pressure::append(&mut harness, &mut writer, 0).await;
+    let record = harness.drive(first.next(), true).await.unwrap();
+    assert_eq!(record.offset, Offset::ZERO);
+    drop(record);
+    assert_eq!(clock.now(), Duration::ZERO, "no timer was needed");
+    let quiet = monitor.try_recv();
+    assert!(quiet.is_err(), "the topic was held all along: {quiet:?}");
+    harness.drive(first.close(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
+/// Wait on `reader` until its client subscribes to a live topic.
+async fn subscribed(harness: &mut Harness, reader: &mut TopicReader, monitor: &mut MonitorStream) {
+    let subscribed = async {
+        let mut next = pin!(reader.next());
+        loop {
+            tokio::select! {
+                record = &mut next => panic!("no record was written: {record:?}"),
+                event = monitor.recv() => match event.unwrap() {
+                    MonitorEvent::SubscribeReceived { .. } => return,
+                    MonitorEvent::UnsubscribeReceived { .. } => panic!("a gap before it"),
+                    _ => {}
+                }
+            }
+        }
+    };
+    harness.drive(subscribed, true).await;
 }

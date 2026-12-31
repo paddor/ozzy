@@ -284,7 +284,9 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 - Going live cancels only the replay stream, so the grant and the SUBSCRIBE
   stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,
   which the broker may have refused or revoked meanwhile; a replay that
-  repairs a gap keeps it. The SUB cancels the topic once the subscription
+  repairs a gap keeps it. Readers of one partition share the SUBSCRIBE of
+  their SUB, so a renewal sends another one and no CANCEL: the topic's other
+  readers miss nothing. The SUB cancels the topic once its last subscription
   ends, before the broker closes a connection that keeps it.
 - `TopicReaderConfig::refresh` sets how often a partition without a leader
   asks for its route. A live partition checks for a lost final record after

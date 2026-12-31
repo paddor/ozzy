@@ -123,14 +123,16 @@ impl Driver {
             self.prefixes.remove(&prefix);
             return Ok(true);
         }
-        let renewed = (self.desired.iter()).find(|&(p, token)| self.prefixes.get(p) != Some(token));
+        let renewed = (self.desired.iter())
+            .find(|&(p, token)| self.prefixes.get(p).is_none_or(|sent| sent < token));
         if let Some((prefix, &token)) = renewed {
             let prefix = prefix.clone();
-            if self.prefixes.contains_key(&prefix) {
-                self.socket.unsubscribe(prefix.clone()).await?;
-            }
             self.socket.subscribe(prefix.clone()).await?;
-            self.prefixes.insert(prefix, token);
+            // SUB counts its subscriptions and cancels only the last one, so
+            // the topic's other readers miss nothing during a renewal.
+            if self.prefixes.insert(prefix.clone(), token).is_some() {
+                self.socket.unsubscribe(prefix).await?;
+            }
             return Ok(true);
         }
         self.updating = false;

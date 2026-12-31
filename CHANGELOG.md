@@ -33,6 +33,9 @@
 - A Kafka gateway with several threads frees the room of every deleted topic for
   new ones. A thread only freed that of topics it had looked up itself, and
   otherwise answered `INVALID_TOPIC_EXCEPTION` for a new topic.
+- A record no longer reaches a reader up to two seconds late because another
+  reader of the same partition opened or closed in the same client or Kafka
+  gateway when it was written.
 
 ## [0.17.1] - 2026-12-31
 
