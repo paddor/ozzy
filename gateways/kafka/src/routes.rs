@@ -3,6 +3,7 @@
 //! SDK back, so topics may come and go for as long as the gateway runs.
 
 use crate::api::error;
+use crate::writers::Led;
 use ozzy::{BrokerLinkError, BrokerLinks, TopicId, nack, replicated::TopicRoutes};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -36,12 +37,17 @@ impl Routes {
     }
 
     /// The routes of topic `name`, from the cache or a broker. The error
-    /// is the Kafka code of the topic's answer. The groups topic is the
-    /// gateway's own: to Kafka clients it does not exist.
+    /// is the Kafka code of the topic's answer. The gateways' own topics do
+    /// not exist to Kafka clients.
     pub async fn get(&self, name: &str) -> Result<TopicRoutes, i16> {
-        if name == crate::groups::topic::NAME {
+        if crate::own(name) {
             return Err(error::UNKNOWN_TOPIC_OR_PARTITION);
         }
+        self.resolve(name).await
+    }
+
+    /// The routes of topic `name`, also of one of the gateways' own.
+    async fn resolve(&self, name: &str) -> Result<TopicRoutes, i16> {
         if let Some(routes) = self.cached(name) {
             return Ok(routes);
         }
@@ -108,6 +114,19 @@ impl Routes {
                 Err(error::UNKNOWN_TOPIC_OR_PARTITION)
             }
         }
+    }
+
+    /// The partition of `name`, one of the gateways' own topics, that has what
+    /// is said of `key`.
+    pub async fn coordinator(&self, name: &str, key: &str, deadline: Instant) -> Result<Led, i16> {
+        let resolved = tokio::time::timeout_at(deadline, self.resolve(name));
+        let routes = resolved.await.map_err(|_| error::LEADER_NOT_AVAILABLE)??;
+        let metadata = routes.metadata();
+        Ok(Led {
+            topic: metadata.id(),
+            number: metadata.coordinator(key).number,
+            partitions: metadata.partition_count(),
+        })
     }
 
     /// Drop the cached routes of `name`, which may be gone, so the next

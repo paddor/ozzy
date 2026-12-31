@@ -15,6 +15,7 @@ use crate::listing::{self, List};
 use crate::membership::{self, Find, Found, Heartbeat, Join, Leave, Sync};
 use crate::offsets::{self, Commit};
 use crate::rights::Rights;
+use crate::transactions::Transactions;
 use crate::users::Directory;
 use crate::wire::{Reader, Writer};
 use bytes::Bytes;
@@ -79,6 +80,8 @@ impl Bound {
 #[derive(Debug)]
 pub struct Answering<'g> {
     groups: &'g Groups,
+    /// Without a transactions topic, none.
+    transactions: Option<&'g Transactions>,
     brokers: &'g Brokers,
     /// Where to look users up; without it the network is trusted.
     users: Option<Directory>,
@@ -87,11 +90,11 @@ pub struct Answering<'g> {
 }
 
 impl<'g> Answering<'g> {
-    /// Answer from `groups` the requests that come to `bound`, and tell
-    /// clients of other coordinators from `brokers`. Clients are those of
+    /// Answer from the groups and transactions the requests that come to
+    /// `bound`, and tell clients of other coordinators from `brokers`. Clients are those of
     /// `users`, or everybody without it.
     pub const fn new(
-        groups: &'g Groups,
+        (groups, transactions): (&'g Groups, Option<&'g Transactions>),
         brokers: &'g Brokers,
         users: Option<Directory>,
         bound: Bound,
@@ -99,6 +102,7 @@ impl<'g> Answering<'g> {
     ) -> Self {
         Self {
             groups,
+            transactions,
             brokers,
             users,
             bound,
@@ -106,10 +110,10 @@ impl<'g> Answering<'g> {
         }
     }
 
-    /// Keep the groups and answer their requests until the future is
-    /// dropped.
+    /// Keep the groups and transactions, and answer their requests, until the
+    /// future is dropped.
     pub async fn serve(&self) -> Infallible {
-        let mut run = pin!(self.groups.run());
+        let mut run = pin!(self.run());
         let mut answering = FuturesUnordered::new();
         // What ends each request before it is answered.
         let mut running = BTreeMap::new();
@@ -167,6 +171,16 @@ impl<'g> Answering<'g> {
         }
     }
 
+    async fn run(&self) -> Infallible {
+        match self.transactions {
+            Some(transactions) => tokio::select! {
+                never = self.groups.run() => never,
+                never = transactions.run() => never,
+            },
+            None => self.groups.run().await,
+        }
+    }
+
     /// The framed answer to a request, empty if it closes the connection.
     async fn answer(&self, [peer, user, request]: [Bytes; 3]) -> Bytes {
         let text = |part| std::str::from_utf8(part).unwrap_or_default();
@@ -174,7 +188,7 @@ impl<'g> Answering<'g> {
             Some(rights) => {
                 let client = Sender {
                     peer: text(&peer),
-                    groups: Permitted::new(self.groups, rights),
+                    groups: Permitted::new(self.groups, self.transactions, rights),
                 };
                 self.respond(&request, &client).await.unwrap_or_default()
             }
@@ -206,6 +220,13 @@ impl<'g> Answering<'g> {
             | Api::SyncGroup => {
                 let member = self.member(&header, &mut reader, &mut writer, sender);
                 member.await?;
+            }
+            Api::InitProducerId | Api::AddPartitionsToTxn | Api::AddOffsetsToTxn | Api::EndTxn => {
+                let (transactions, rights) = sender.groups.transactions();
+                let transactions = transactions.ok_or(Refused::Close)?;
+                let most = self.bounds.request_partitions;
+                let body = (&mut reader, &mut writer);
+                (transactions.answer(&header, body, rights, most)).await?;
             }
             _ => {
                 let stored = self.stored(&header, &mut reader, &mut writer, &sender.groups);
@@ -285,6 +306,12 @@ impl<'g> Answering<'g> {
                 let codes = groups.commit(&asked).await;
                 let topics = coded(&asked.topics, |p| p.partition, codes);
                 offsets::write_commit(writer, version, &topics);
+            }
+            Api::TxnOffsetCommit => {
+                let (id, asked) = Commit::read_transactional(reader, version, partitions)?;
+                let codes = groups.commit_transactional(id, &asked).await;
+                let topics = coded(&asked.topics, |p| p.partition, codes);
+                offsets::write_transactional(writer, version, &topics);
             }
             Api::OffsetFetch => {
                 let asked = offsets::read_fetch(reader, version, partitions)?;

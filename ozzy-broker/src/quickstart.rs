@@ -29,6 +29,8 @@ const TOPIC: &str = "orders";
 const DELAYED: &str = "delayed";
 /// Where Kafka gateways keep consumer groups.
 const GROUPS: &str = ozzy_proto::access::KAFKA_GROUPS_TOPIC;
+/// Where they keep transactions, with what is not committed yet.
+const TRANSACTIONS: &str = ozzy_proto::access::KAFKA_TRANSACTIONS_TOPIC;
 
 /// Files of one quickstart directory.
 struct Paths {
@@ -191,7 +193,7 @@ fn provision(paths: Paths, three: bool) -> Result<Paths, StartupError> {
     Ok(paths)
 }
 
-/// Small segments and retention, so formatting writes 160 MiB per broker and a
+/// Small segments and retention, so formatting writes 192 MiB per broker and a
 /// long demo keeps at most about 1 GiB per topic, also on three brokers.
 fn deployment_text(data: &Path, three: bool, ports: &Ports) -> Result<String, StartupError> {
     let root = data.to_str().ok_or_else(|| {
@@ -240,6 +242,15 @@ max_append_bytes = 1048576
 
 [topics.{GROUPS}.retention]
 max_bytes = 67108864
+
+# Transactions of Kafka clients, with what is not committed yet.
+[topics.{TRANSACTIONS}]
+partitions = 4
+segment_bytes = 8388608
+max_append_bytes = 1048576
+
+[topics.{TRANSACTIONS}.retention]
+max_bytes = 134217728
 
 # Room for topics created while the brokers run, as in ozzy-tui.
 [runtime_topics]
@@ -334,11 +345,12 @@ mod tests {
         assert_eq!(deployment.deployment().topics[TOPIC].partitions, 4);
         assert!(deployment.deployment().topics[TOPIC].delay.is_none());
         assert!(deployment.deployment().runtime_topics.is_some());
-        // What a Kafka gateway needs to serve groups.
+        // What a Kafka gateway needs to serve groups and transactions.
         let broker = &deployment.deployment().brokers["local"];
         let kafka = broker.endpoints.kafka.as_deref();
         assert_eq!(kafka, Some("tcp://127.0.0.1:7205"));
         assert!(deployment.deployment().topics.contains_key(GROUPS));
+        assert!(deployment.deployment().topics.contains_key(TRANSACTIONS));
         assert_eq!(
             deployment.deployment().topics[DELAYED]
                 .delay

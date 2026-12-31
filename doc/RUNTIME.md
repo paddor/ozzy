@@ -763,7 +763,8 @@ principal, admin, or broker that holds the key.
 
 - `write`, `read`, and `manage` hold for the topics their patterns name. A
   pattern is an exact name, or a prefix and `*`. None covers a topic whose name
-  starts with `_`: those are for brokers. `kafka-groups` needs its exact name.
+  starts with `_`: those are for brokers. `kafka-groups` and
+  `kafka-transactions` need their exact names.
 - Admins, whom the configuration names, have every right, and only they set and
   remove principals. A `gateway` lists them, to know its Kafka users.
 - Brokers do not use `groups`, the consumer groups a user may use through a

@@ -145,8 +145,9 @@ password = ""
   replaces, which is the catalog offset of the entry that set it last. Of two
   concurrent edits the second therefore fails instead of undoing the first.
 - A topic pattern is an exact name, or a prefix followed by `*`. Patterns never
-  match names that start with `_`. Only its exact name matches `kafka-groups`:
-  whoever writes that topic changes the groups of every Kafka user.
+  match names that start with `_`. Only their exact names match `kafka-groups` and
+  `kafka-transactions`: whoever writes those topics changes the groups and
+  transactions of every Kafka user.
 - Two keys on one principal allow rotation without a gap. A broker has one key:
   replacing it needs a restart and new client configuration.
 - Admins have every right on every topic, and only they change principals.

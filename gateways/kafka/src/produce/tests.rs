@@ -71,31 +71,6 @@ pub(crate) fn answer(reader: &mut Reader<'_>, version: i16) -> Vec<(String, Vec<
     topics
 }
 
-/// The body of an `InitProducerId` request.
-pub(crate) fn init_body(writer: &mut Writer<'_>, version: i16, transaction: Option<&str>) {
-    let flexible = version >= 2;
-    writer.nullable_string(transaction, flexible);
-    writer.i32(60_000);
-    if version >= 3 {
-        writer.i64(sentinel::NO_PRODUCER_ID);
-        writer.i16(sentinel::NO_PRODUCER_EPOCH);
-    }
-    writer.tags(flexible);
-}
-
-/// The error, producer ID, and epoch of an `InitProducerId` answer body.
-pub(crate) fn init_answer(reader: &mut Reader<'_>, version: i16) -> (i16, i64, i16) {
-    assert_eq!(reader.i32(), Ok(0), "no throttling");
-    let read = (
-        reader.i16().unwrap(),
-        reader.i64().unwrap(),
-        reader.i16().unwrap(),
-    );
-    reader.tags(version >= 2).unwrap();
-    assert_eq!(reader.remaining(), 0);
-    read
-}
-
 fn written(version: i16, topics: &[Asked<'_>]) -> Vec<u8> {
     let mut out = Vec::new();
     body(
@@ -122,7 +97,7 @@ fn a_request_gives_each_partitions_batches_in_every_version() {
             (request.acks, request.timeout_ms),
             (sentinel::ACKS_ALL, 1500)
         );
-        assert!(!request.transactional);
+        assert_eq!(request.transaction, None);
         let read: Vec<_> = (request.topics.iter())
             .map(|(name, partitions)| {
                 let partitions = partitions.iter().map(|p| (p.index, p.records));
@@ -134,7 +109,7 @@ fn a_request_gives_each_partitions_batches_in_every_version() {
         let mut out = Vec::new();
         body(&mut Writer::new(&mut out), version, (Some("tx"), 1, 0), &[]);
         let request = Request::read(&mut Reader::new(&out), version, 3).unwrap();
-        assert!(request.transactional);
+        assert_eq!(request.transaction, Some("tx"));
     }
 }
 
@@ -187,43 +162,8 @@ fn answers_read_back_in_every_version() {
             .collect();
         assert_eq!(read, expected);
     }
-    for version in 0..=4 {
-        for transaction in [None, Some("tx")] {
-            let mut out = Vec::new();
-            init_body(&mut Writer::new(&mut out), version, transaction);
-            let mut reader = Reader::new(&out);
-            assert_eq!(read_init(&mut reader, version), Ok(transaction.is_some()));
-            assert_eq!(reader.remaining(), 0);
-            for length in 0..out.len() {
-                let cut = read_init(&mut Reader::new(&out[..length]), version);
-                assert_eq!(cut, Err(Malformed));
-            }
-        }
-        let mut out = Vec::new();
-        write_init(&mut Writer::new(&mut out), version, error::NONE, 77);
-        assert_eq!(
-            init_answer(&mut Reader::new(&out), version),
-            (error::NONE, 77, 0)
-        );
-        let mut out = Vec::new();
-        write_init(
-            &mut Writer::new(&mut out),
-            version,
-            error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
-            sentinel::NO_PRODUCER_ID,
-        );
-        assert_eq!(
-            init_answer(&mut Reader::new(&out), version),
-            (
-                error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
-                sentinel::NO_PRODUCER_ID,
-                sentinel::NO_PRODUCER_EPOCH
-            )
-        );
-    }
 }
 
-/// Bytes written out by hand from Kafka's protocol guide.
 #[test]
 fn the_layouts_match_kafka_byte_for_byte() {
     #[rustfmt::skip]
@@ -304,21 +244,4 @@ fn the_layouts_match_kafka_byte_for_byte() {
         0x00, 0x00, 0x00, 0x00, 0x00,                   // throttle time, tags
     ];
     assert_eq!(written(9), answer_9);
-
-    // InitProducerId 4: no transaction, 60 s, no current ID or epoch.
-    #[rustfmt::skip]
-    let init = [
-        0x00, 0x00, 0x00, 0xea, 0x60,
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
-    ];
-    assert_eq!(read_init(&mut Reader::new(&init), 4), Ok(false));
-    let mut out = Vec::new();
-    write_init(&mut Writer::new(&mut out), 4, error::NONE, 258);
-    #[rustfmt::skip]
-    let init_answer = [
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,             // throttle time, no error
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, // producer ID 258
-        0x00, 0x00, 0x00,                               // epoch 0, tags
-    ];
-    assert_eq!(out, init_answer);
 }

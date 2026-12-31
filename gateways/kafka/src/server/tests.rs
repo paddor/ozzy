@@ -24,9 +24,12 @@ mod growing;
 mod pipelined;
 mod produce;
 mod topics;
+mod transactions;
 mod users;
 
 const TOPIC: &str = "orders";
+const GROUPS: &str = crate::groups::NAME;
+const TRANSACTIONS: &str = crate::transactions::NAME;
 const PARTITIONS: i32 = 4;
 
 /// A connection, encrypted or not.
@@ -142,7 +145,8 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     (fixture, listener)
 }
 
-/// The partitions a gateway routes and writes at once.
+/// The partitions a gateway routes and writes at once, if the deployment does
+/// not need more.
 const ROOM: usize = 8;
 
 /// The links, cluster view, and listener of a gateway beside broker
@@ -154,9 +158,14 @@ async fn gateway(
     let limit = ozzy_sim::client::DATA_LIMITS;
     let checked = &brokers.configs[index].0;
     let deployment = checked.deployment.deployment();
-    let mut config = ozzy_sim::client::links_config(checked, ROOM, SdkClock::default(), limit);
-    // As a gateway configures itself: a writer for each partition.
-    config.append.as_mut().unwrap().writers = ROOM;
+    let own = [GROUPS, TRANSACTIONS].map(|name| deployment.topics.get(name));
+    let own = own.map(|topic| topic.map_or(0, |topic| topic.partitions as usize));
+    let room = ROOM.max(PARTITIONS as usize + own[0] + own[1]);
+    let mut config = ozzy_sim::client::links_config(checked, room, SdkClock::default(), limit);
+    // As a gateway configures itself: a writer for each partition, and more for
+    // transactions.
+    let each = if own[1] == 0 { 1 } else { 3 };
+    config.append.as_mut().unwrap().writers = room * each;
     // Fetch and ListOffsets readers, and those still closing.
     let mut reader = config.reader.unwrap();
     reader.subscriptions = 64;
@@ -175,6 +184,7 @@ async fn gateway(
             .map(|(index, node)| (node, format!("gateway-{index}.test:{}", 9092 + index)))
             .collect(),
         topics: vec![(TOPIC.to_owned(), TOPIC_CONFIGS)],
+        transactions: own[1] != 0,
         class: class(deployment),
         cached_topics: 8,
         leader_wait: Duration::from_secs(10),
@@ -182,7 +192,7 @@ async fn gateway(
     let producing = Producing {
         writer: SharedTopicWriterConfig::new(limit),
         retry: RetryPolicy::default(),
-        partitions: ROOM,
+        partitions: room,
         wait: Duration::from_secs(20),
         batch_bytes: 32 * 1024,
         batch_records: 64,

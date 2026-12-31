@@ -5,8 +5,9 @@ use super::*;
 use crate::batch::tests::{Sent, encode, int, long};
 use crate::batch::{Producer, crc32c};
 use crate::produce::Appended;
-use crate::produce::tests::{Asked, answer, body, init_answer, init_body};
+use crate::produce::tests::{Asked, answer, body};
 use crate::record;
+use crate::transactions::request::tests::{init_answer, init_body};
 use ozzy::{MessageId, TopicReader, TopicReaderConfig};
 
 /// What a native reader got: partition, offset, message ID, and the Kafka
@@ -44,7 +45,7 @@ impl Client {
             .await
     }
 
-    async fn produce_with(
+    pub(super) async fn produce_with(
         &mut self,
         version: i16,
         settings: (Option<&str>, i16, i32),
@@ -84,7 +85,7 @@ impl Client {
     ) -> (i16, i64, i16) {
         let correlation = 3000 + i32::from(version);
         let asked = request_of(Api::InitProducerId, version, correlation, |writer| {
-            init_body(writer, version, transaction);
+            init_body(writer, version, transaction, None);
         });
         self.send(&asked).await;
         let (echoed, bytes) = self.answer().await;

@@ -20,6 +20,10 @@ pub fn internal_topic(topic: &str) -> bool {
 /// wildcard names it: whoever writes it changes any group.
 pub const KAFKA_GROUPS_TOPIC: &str = "kafka-groups";
 
+/// The topic where Kafka gateways keep every user's transactions, with what is
+/// not committed yet. No wildcard names it either.
+pub const KAFKA_TRANSACTIONS_TOPIC: &str = "kafka-transactions";
+
 /// What a client command does to its topic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopicRight {
@@ -37,10 +41,11 @@ pub struct TopicPattern(String);
 
 impl TopicPattern {
     /// Whether the pattern names `topic`. Never true for a topic the brokers
-    /// keep for themselves, and for [`KAFKA_GROUPS_TOPIC`] only by its name.
+    /// keep for themselves, and for [`KAFKA_GROUPS_TOPIC`] and
+    /// [`KAFKA_TRANSACTIONS_TOPIC`] only by their names.
     pub fn matches(&self, topic: &str) -> bool {
         match topic {
-            KAFKA_GROUPS_TOPIC => self.0 == topic,
+            KAFKA_GROUPS_TOPIC | KAFKA_TRANSACTIONS_TOPIC => self.0 == topic,
             _ => !internal_topic(topic) && matches(&self.0, topic),
         }
     }

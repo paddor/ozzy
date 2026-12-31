@@ -5,40 +5,65 @@ use super::*;
 use crate::api::tests::advertised_with_groups;
 use crate::coordinator::Limits as GroupLimits;
 use crate::groups::answering::{Answering, Bound, Bounds};
-use crate::groups::{Groups, Keeping, asking::Asking, topic};
+use crate::groups::{Groups, asking::Asking};
+use crate::leading::Keeping;
 use crate::membership::tests::{join_request, read_join_answer, sync_request};
 use crate::membership::{Join, JoinAnswer, Sync};
+use crate::transactions::Transactions;
 use crate::users::Directory;
+use crate::writing::Sending;
 
 /// Brokers with a groups topic beside the orders topic.
 pub(super) async fn with_groups_topic(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
+    with_own_topics(mode, &[(GROUPS, 4)]).await
+}
+
+/// Brokers with the gateways' `own` topics beside the orders topic, each with
+/// this many partitions.
+pub(super) async fn with_own_topics(
+    mode: DeploymentMode,
+    own: &[(&str, u32)],
+) -> ozzy_sim::broker::Cluster {
     ozzy_sim::broker::Cluster::configured(mode, None, |config| {
-        let mut groups = config.topics["orders"].clone();
-        groups.partitions = 4;
-        groups.retention = ozzy_config::TopicRetention {
-            max_age_secs: None,
-            max_bytes: Some(8 * 1024 * 1024),
-        };
-        groups.deduplication = None;
-        groups.delay = None;
-        config.topics.insert(topic::NAME.to_owned(), groups);
+        for (name, partitions) in own {
+            let mut topic = config.topics["orders"].clone();
+            topic.partitions = *partitions;
+            topic.retention = ozzy_config::TopicRetention {
+                max_age_secs: None,
+                max_bytes: Some(8 * 1024 * 1024),
+            };
+            topic.deduplication = None;
+            topic.delay = None;
+            config.topics.insert((*name).to_owned(), topic);
+        }
     })
     .await
 }
 
 pub(super) fn keeping() -> Keeping {
     Keeping {
-        limits: GroupLimits {
-            initial_delay: Duration::from_millis(50),
-            min_session: Duration::from_millis(100),
-            ..GroupLimits::default()
+        sending: Sending {
+            writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
+            retry: RetryPolicy::default(),
+            wait: Duration::from_secs(15),
         },
-        writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
-        retry: RetryPolicy::default(),
         load_wait: Duration::from_secs(20),
-        store_wait: Duration::from_secs(15),
         sweep: Duration::from_secs(60),
     }
+}
+
+pub(super) fn group_limits() -> GroupLimits {
+    GroupLimits {
+        initial_delay: Duration::from_millis(50),
+        min_session: Duration::from_millis(100),
+        ..GroupLimits::default()
+    }
+}
+
+/// Fresh groups of a gateway beside broker 0.
+pub(super) fn fresh(fixture: &Fixture) -> Groups {
+    let node = fixture.brokers.node(0);
+    Groups::new(fixture.links.clone(), node, group_limits(), keeping())
 }
 
 /// Run `test` against a gateway with fresh groups on `listener`, as a
@@ -48,12 +73,12 @@ async fn with_groups(
     listener: TcpListener,
     test: impl AsyncFnOnce(SocketAddr, &Groups),
 ) {
-    let groups = Groups::new(fixture.links.clone(), fixture.brokers.node(0), keeping());
+    let groups = fresh(fixture);
     let address = listener.local_addr().unwrap();
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(address, &groups));
     let workers = vec![(listener, &fixture.cluster)];
     tokio::select! {
-        never = serve_grouped(fixture, workers, &groups, OPEN, Limits::default()) => match never {},
+        never = serve_grouped(fixture, workers, (&groups, None), OPEN, Limits::default()) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
     }
 }
@@ -62,15 +87,15 @@ async fn with_groups(
 type Entrance<'d> = (&'d Door, Option<Directory>);
 
 /// A trusted network's.
-const OPEN: Entrance<'static> = (&Door::Open, None);
+pub(super) const OPEN: Entrance<'static> = (&Door::Open, None);
 
 /// Serve each listener of `workers` with its cluster, as the connection
-/// workers of one gateway do, and answer their group requests from
-/// `groups`, all on this thread.
+/// workers of one gateway do, and answer their requests about groups and
+/// transactions from `kept`, all on this thread.
 pub(super) async fn serve_grouped(
     fixture: &Fixture,
     workers: Vec<(TcpListener, &Cluster)>,
-    groups: &Groups,
+    kept: (&Groups, Option<&Transactions>),
     (door, users): Entrance<'_>,
     limits: Limits,
 ) -> Infallible {
@@ -93,7 +118,7 @@ pub(super) async fn serve_grouped(
                 .unwrap(),
         );
     }
-    let answering = Answering::new(groups, fixture.cluster.brokers(), users, bound, bounds);
+    let answering = Answering::new(kept, fixture.cluster.brokers(), users, bound, bounds);
     let serving = (workers.into_iter().zip(&asking)).map(async |((listener, cluster), asking)| {
         let incoming = Incoming::Listener(listener);
         let served = serve(incoming, cluster, Some(asking), door, limits).await;
@@ -107,7 +132,7 @@ pub(super) async fn serve_grouped(
 
 impl Client {
     /// Send `body` as a request of `api` and give the answer's body.
-    async fn call(&mut self, api: Api, version: i16, body: &[u8]) -> Vec<u8> {
+    pub(super) async fn call(&mut self, api: Api, version: i16, body: &[u8]) -> Vec<u8> {
         self.send(&request_of(api, version, 7, |writer| writer.raw(body)))
             .await;
         let (correlation, mut bytes) = self.answer().await;
@@ -248,7 +273,7 @@ async fn a_group_forms_and_survives_a_gateway_restart() {
         let listed = versions_answer(&mut Reader::new(&bytes), 3);
         assert_eq!(listed, (error::NONE, advertised_with_groups()));
         // The groups topic is the gateway's own: Kafka clients cannot name it.
-        let named = client.metadata(9, Some(&[topic::NAME])).await;
+        let named = client.metadata(9, Some(&[GROUPS])).await;
         assert_eq!(named.topics[0].error, error::UNKNOWN_TOPIC_OR_PARTITION);
         let found = client.find("orders-app").await;
         assert_eq!(found, (error::NONE, 0, "gateway-0.test".to_owned(), 9092));
@@ -377,7 +402,7 @@ async fn only_the_gateway_beside_the_leader_coordinates_a_group() {
         while !(local && remote) {
             let name = format!("group-{index}");
             index += 1;
-            let Ok(node) = groups.coordinator(&name) else {
+            let Ok(node) = groups.leading.coordinator(&name) else {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 continue;
             };
@@ -386,7 +411,7 @@ async fn only_the_gateway_beside_the_leader_coordinates_a_group() {
                 .unwrap();
             let found = client.find(&name).await;
             let given = client.join(5, &join_of(&name, "")).await;
-            if groups.coordinator(&name) != Ok(node) {
+            if groups.leading.coordinator(&name) != Ok(node) {
                 continue;
             }
             let id = i32::try_from(position).unwrap();
@@ -438,7 +463,7 @@ async fn with_three_keeping(
     let groups: Vec<Groups> = (0..3)
         .map(|index| {
             let node = fixture.brokers.node(index);
-            Groups::new(fixture.links.clone(), node, keeping.clone())
+            Groups::new(fixture.links.clone(), node, group_limits(), keeping.clone())
         })
         .collect();
     let mut listeners = Vec::new();
@@ -449,7 +474,7 @@ async fn with_three_keeping(
     let serving = futures::future::join_all(listeners.into_iter().zip(&groups).map(
         async |(listener, groups)| {
             let workers = vec![(listener, &fixture.cluster)];
-            match serve_grouped(fixture, workers, groups, OPEN, Limits::default()).await {}
+            match serve_grouped(fixture, workers, (groups, None), OPEN, Limits::default()).await {}
         },
     ));
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&addresses, &groups));
@@ -465,11 +490,11 @@ async fn with_three_keeping(
 /// followers name the leader of the first view.
 async fn coordinating(fixture: &Fixture, groups: &[Groups], group: &str) -> usize {
     loop {
-        if let Ok(node) = groups[0].coordinator(group) {
+        if let Ok(node) = groups[0].leading.coordinator(group) {
             let index = (0..3)
                 .find(|index| fixture.brokers.node(*index) == node)
                 .unwrap();
-            if groups[index].coordinator(group) == Ok(node) {
+            if groups[index].leading.coordinator(group) == Ok(node) {
                 return index;
             }
         }

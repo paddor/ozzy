@@ -7,6 +7,7 @@
 
 use crate::api::sentinel;
 use crate::batch::{Header, Producer, Record};
+use crate::transactions::order::after;
 use crate::wire::{Reader, Writer};
 use bytes::Bytes;
 use ozzy::MessageId;
@@ -88,10 +89,7 @@ pub fn served<'a>(parts: &[&'a [u8]], joined: &'a mut Vec<u8>) -> Record<'a> {
 /// A retried batch gets the same IDs, through any gateway and across
 /// restarts, so a topic with deduplication keeps one copy.
 pub fn message_id(producer: Producer, index: usize) -> MessageId {
-    // Kafka sequences wrap from the largest `i32` to zero.
-    let index = i64::try_from(index).unwrap_or(i64::MAX);
-    let sequence = i64::from(producer.sequence).saturating_add(index);
-    let sequence = u32::try_from(sequence.rem_euclid(1 << 31)).unwrap_or(0);
+    let sequence = after(producer.sequence, index);
     let mut id = [0; 16];
     // Never zero, and apart from the IDs native producers make.
     id[..2].copy_from_slice(&[b'K', 1]);
@@ -99,6 +97,19 @@ pub fn message_id(producer: Producer, index: usize) -> MessageId {
     id[4..12].copy_from_slice(&producer.id.to_be_bytes());
     id[12..].copy_from_slice(&sequence.to_be_bytes());
     MessageId::from_bytes(id)
+}
+
+/// The sequence of the record with message ID `id`, if [`message_id`] made that
+/// for this `producer` and `epoch`.
+pub fn sequence(id: MessageId, producer: i64, epoch: i16) -> Option<i32> {
+    let sequence = <[u8; 4]>::try_from(&id.as_bytes()[12..]).ok()?;
+    let sequence = i32::from_be_bytes(sequence);
+    let producer = Producer {
+        id: producer,
+        epoch,
+        sequence,
+    };
+    (message_id(producer, 0) == id).then_some(sequence)
 }
 
 #[cfg(test)]

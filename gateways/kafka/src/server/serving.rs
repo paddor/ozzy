@@ -8,6 +8,7 @@ use crate::cluster::Cluster;
 use crate::cursors::Cursors;
 use crate::groups::asking::Asking;
 use crate::rights::Rights;
+use crate::transactions::{self, producer::By, request, request::InitRequest};
 use crate::wire::Reader;
 use crate::{altering, configs, fetch, metadata, produce, topics};
 use std::cell::Cell;
@@ -49,6 +50,7 @@ impl Shared<'_> {
     pub(super) const fn offered(&self) -> api::Offered {
         api::Offered {
             groups: self.groups.is_some(),
+            transactions: self.cluster.transacts(),
             sasl: matches!(self.door, Door::Users(_)),
         }
     }
@@ -94,14 +96,29 @@ pub(super) async fn respond<'c, 'k>(
         }
         Err(refused) => return Err(refused),
     };
-    if header.api.grouped() {
+    // Only one with a transactional ID is the owner's business.
+    let transactional = match header.api {
+        Api::InitProducerId if serving.shared.cluster.transacts() => {
+            let asked = InitRequest::read(&mut reader.clone(), header.version)?;
+            asked.id.is_some()
+        }
+        api => api.transactional(),
+    };
+    if header.api.grouped() || transactional {
         let client = serving.client;
         let groups = serving.shared.groups.ok_or(Refused::Close)?;
         // A group request that waits holds back the next one until it is
         // answered.
         let holds = matches!(
             header.api,
-            Api::JoinGroup | Api::SyncGroup | Api::OffsetCommit
+            Api::JoinGroup
+                | Api::SyncGroup
+                | Api::OffsetCommit
+                | Api::TxnOffsetCommit
+                | Api::InitProducerId
+                | Api::AddPartitionsToTxn
+                | Api::AddOffsetsToTxn
+                | Api::EndTxn
         );
         let admitted = holds.then_some(admitted);
         let answer = groups.ask(&client.peer, &client.rights, request).await?;
@@ -194,7 +211,11 @@ impl<'c> Serving<'c, '_> {
             | Api::DescribeGroups
             | Api::ListGroups
             | Api::DeleteGroups
-            | Api::OffsetDelete => return Err(Refused::Close),
+            | Api::OffsetDelete
+            | Api::AddPartitionsToTxn
+            | Api::AddOffsetsToTxn
+            | Api::EndTxn
+            | Api::TxnOffsetCommit => return Err(Refused::Close),
             Api::ApiVersions
             | Api::InitProducerId
             | Api::DescribeConfigs
@@ -252,8 +273,15 @@ impl<'c> Serving<'c, '_> {
                 topics::write_grow(writer, version, &grown);
             }
             Api::InitProducerId => {
-                let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);
-                produce::write_init(writer, version, code, id);
+                // The gateway has no transactions, or none are asked for.
+                let producer = match InitRequest::read(reader, version)?.id {
+                    Some(_) => Err(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
+                    None => Ok(By {
+                        producer: transactions::producer_id(),
+                        epoch: 0,
+                    }),
+                };
+                request::write_init(writer, version, producer);
             }
             Api::DescribeCluster => {
                 let asked = metadata::Describe::read(reader, version)?;

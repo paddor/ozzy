@@ -7,7 +7,6 @@ use super::topics::administered;
 use super::*;
 use crate::api::tests::{advertised_with_groups, with_sasl};
 use crate::batch::tests::encode;
-use crate::groups::Groups;
 use crate::sasl::Mechanism;
 use crate::scram::{Hash, tests::Client as ScramClient};
 use crate::server::signin::SignIn;
@@ -67,11 +66,7 @@ async fn guarded(
     publisher.publish(Some(Users::new(rows)));
     let door = SignIn::new(current, directory.clone(), &SecretKey::generate());
     let door = Door::Users(Box::new(door));
-    let groups = Groups::new(
-        fixture.links.clone(),
-        fixture.brokers.node(0),
-        super::groups::keeping(),
-    );
+    let groups = super::groups::fresh(&fixture);
     let guarded = Guarded {
         fixture: &fixture,
         connector,
@@ -80,7 +75,7 @@ async fn guarded(
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(&guarded));
     let workers = vec![(listener, &fixture.cluster)];
     tokio::select! {
-        never = serve_grouped(&fixture, workers, &groups, (&door, Some(directory)), limits) => match never {},
+        never = serve_grouped(&fixture, workers, (&groups, None), (&door, Some(directory)), limits) => match never {},
         finished = bounded => finished.expect("the gateway made no bounded progress"),
     }
     fixture.shutdown().await;

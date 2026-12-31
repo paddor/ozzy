@@ -21,6 +21,11 @@
   and read them from their first record. A topic never has fewer partitions again,
   and keys go to other partitions from then on, so the records of one key from
   before and after are in no order.
+- The Kafka gateway has transactions: producers with a `transactional.id`, and
+  offsets committed with what was made of the records. They need the topic
+  `kafka-transactions` in the deployment, which `ozzy quickstart` declares. Records
+  reach their topics when the transaction is committed, so every reader sees only
+  committed ones. A `*` pattern in a principal's rights does not cover that topic.
 
 ## [0.17.0] - 2026-12-31
 

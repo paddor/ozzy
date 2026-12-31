@@ -18,9 +18,10 @@ use crate::produce::{self, Appended};
 use crate::rights::Rights;
 use crate::routes::Routes;
 use crate::topics::{Create, Created, Delete, Deleted, Grow, Grown};
-use crate::writers::{Admitted, Led, Producing, Writers};
+use crate::transactions;
+use crate::writers::{Admitted, Led, Producing, Staging, Target, Writers};
 use ozzy::{
-    BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
+    BrokerLinkError, BrokerLinks, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
     TopicReader, TopicReaderConfig, TopicReaderError, admin::Admin, nack, replicated::TopicRoutes,
 };
 use ozzy_proto::access::TopicRight;
@@ -65,6 +66,8 @@ pub struct View {
     pub gateways: Vec<(NodeId, String)>,
     /// The topics of the deployment, with their configs.
     pub topics: Vec<(String, configs::Topic)>,
+    /// Whether the deployment has a transactions topic.
+    pub transactions: bool,
     /// What topics created at run time have.
     pub class: Class,
     /// Topics whose routes stay cached.
@@ -169,6 +172,7 @@ pub struct Cluster {
     catalog: Catalog,
     routes: Routes,
     leader_wait: Duration,
+    transactions: bool,
     writers: Writers,
     readers: Semaphore,
 }
@@ -192,6 +196,7 @@ impl Cluster {
             brokers,
             catalog: Catalog::new(view.topics, admin, view.class),
             leader_wait: view.leader_wait,
+            transactions: view.transactions,
             readers: Semaphore::new(readers.min(Semaphore::MAX_PERMITS)),
         })
     }
@@ -352,8 +357,11 @@ impl Cluster {
         rights: &Rights,
     ) -> Produced<'_, 'a> {
         let deadline = self.writers.deadline(request.timeout_ms);
+        let usable = |id| self.transactions && rights.uses(id);
         let refused = match request.acks {
-            _ if request.transactional => Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED),
+            _ if !request.transaction.is_none_or(usable) => {
+                Some(error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED)
+            }
             sentinel::ACKS_ALL..=1 => None,
             _ => Some(error::INVALID_REQUIRED_ACKS),
         };
@@ -365,7 +373,10 @@ impl Cluster {
             for partition in asked {
                 let admitted = match refused {
                     Some(code) => Err(code),
-                    None => self.admit(name, partition, deadline).await,
+                    None => {
+                        let to = (*name, request.transaction);
+                        self.admit(to, partition, deadline).await
+                    }
                 };
                 partitions.push((partition.index, admitted));
             }
@@ -379,11 +390,12 @@ impl Cluster {
         }
     }
 
-    /// Check and admit one partition's records. Only the gateway beside
-    /// the partition's leader takes them.
+    /// Check and admit one partition's records of this topic, by the producer
+    /// with this transactional ID. Only the gateway beside the partition's
+    /// leader takes them.
     async fn admit(
         &self,
-        name: &str,
+        (name, transaction): (&str, Option<&str>),
         partition: &produce::Partition<'_>,
         deadline: Instant,
     ) -> Result<Admitted, i16> {
@@ -394,7 +406,19 @@ impl Cluster {
             return Err(error::INVALID_RECORD);
         };
         let led = self.led(name, partition.index, deadline).await?;
-        self.writers.admit(name, led, batch, deadline).await
+        let to = match transaction {
+            _ if !batch.transactional => Target::Topic(name, led),
+            None => return Err(batch::Invalid::Transactional.code()),
+            Some(id) => Target::Staged(Staging {
+                led: (self.routes)
+                    .coordinator(transactions::NAME, id, deadline)
+                    .await?,
+                id,
+                topic: name,
+                partition: partition.index,
+            }),
+        };
+        self.writers.admit(to, batch, deadline).await
     }
 
     /// Partition `index` of topic `name`, if this gateway's broker leads it.
@@ -423,6 +447,11 @@ impl Cluster {
                 return Err(error::LEADER_NOT_AVAILABLE);
             }
         }
+    }
+
+    /// Whether the gateway has a transactions topic.
+    pub const fn transacts(&self) -> bool {
+        self.transactions
     }
 
     /// How long the gateway waits for a leader or a reader's subscription.
@@ -552,28 +581,5 @@ impl Cluster {
             Start::Timestamp(at) => listed(at, offset),
             _ => listed(sentinel::NO_TIMESTAMP, offset),
         }
-    }
-
-    /// The answer to an `InitProducerId`: the code and the new ID. The
-    /// gateway has no transactions.
-    pub fn init_producer(transactional: bool) -> (i16, i64) {
-        if transactional {
-            (
-                error::TRANSACTIONAL_ID_AUTHORIZATION_FAILED,
-                sentinel::NO_PRODUCER_ID,
-            )
-        } else {
-            (error::NONE, Self::producer_id())
-        }
-    }
-
-    /// A new ID for an idempotent producer: positive and random, so no
-    /// two gateways give the same.
-    fn producer_id() -> i64 {
-        let id = MessageId::new();
-        // The half of a UUIDv7 without its time.
-        let mut random = [0; 8];
-        random.copy_from_slice(&id.as_bytes()[8..]);
-        (i64::from_be_bytes(random) & i64::MAX).max(1)
     }
 }

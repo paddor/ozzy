@@ -123,7 +123,7 @@ fn a_topic_is_checked_against_the_deployment() {
     );
     // The gateways' own topic, which only the deployment declares.
     assert_eq!(
-        code(&asked(crate::groups::topic::NAME, 1, &[])),
+        code(&asked(crate::groups::NAME, 1, &[])),
         Err(error::INVALID_TOPIC_EXCEPTION)
     );
     for partitions in [0, -2, i32::MIN] {

@@ -37,6 +37,8 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
+import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -46,7 +48,8 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
  * Produces checked records through the Kafka gateway, then reads every
  * partition back from its start without a consumer group. Then two members
  * of a consumer group read them in turn: the second resumes where the first
- * committed, and the admin client sees the group's offsets.
+ * committed, and the admin client sees the group's offsets. Last, a
+ * transactional producer aborts and commits.
  *
  * <p>Usage: {@code Clients.java java BOOTSTRAP TOPIC COUNT CODECS}. CODECS
  * is a comma list (none, gzip, snappy, lz4, zstd); each codec produces COUNT
@@ -72,7 +75,9 @@ public class Clients {
         consume(bootstrap, topic, count * codecs.length, deadline);
         int total = count * codecs.length;
         groups(bootstrap, topic, total, deadline);
-        System.out.println("ok java produced=" + total + " consumed=" + total + " groups=ok");
+        transactions(bootstrap, topic, deadline);
+        System.out.println("ok java produced=" + total + " consumed=" + total
+            + " groups=ok transactions=ok");
     }
 
     static byte[] bytes(String text) {
@@ -226,6 +231,108 @@ public class Clients {
             checkConfigs(admin, topic);
             checkCluster(admin);
             checkTopics(admin);
+        }
+    }
+
+    static final int ROUNDS = 3;
+    static final int IN_ROUND = 300;
+
+    static KafkaProducer<byte[], byte[]> transactional(String bootstrap, String id) {
+        Properties props = config(bootstrap);
+        props.put("key.serializer", ByteArraySerializer.class.getName());
+        props.put("value.serializer", ByteArraySerializer.class.getName());
+        props.put("transactional.id", id);
+        KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(props);
+        producer.initTransactions();
+        return producer;
+    }
+
+    static void send(KafkaProducer<byte[], byte[]> producer, String topic, String what) {
+        for (int n = 0; n < IN_ROUND; n++) {
+            producer.send(new ProducerRecord<>(topic, n % 2, null, bytes(what + n)));
+        }
+    }
+
+    /**
+     * Records of an aborted transaction never show, those of committed ones once and in order, and
+     * the offsets committed with them count. A second producer with the ID fences the first.
+     */
+    static void transactions(String bootstrap, String source, long deadline) throws Exception {
+        String topic = "java-transactions";
+        String group = "group-java-transactions";
+        TopicPartition read = new TopicPartition(source, 0);
+        try (Admin admin = Admin.create(config(bootstrap));
+                KafkaConsumer<byte[], byte[]> member = member(bootstrap, group)) {
+            admin.createTopics(List.of(new NewTopic(topic, Optional.of(2), Optional.empty()))).all()
+                .get(30, TimeUnit.SECONDS);
+            awaitListed(admin, topic, true);
+            awaitPartitions(admin, topic, 2);
+            KafkaProducer<byte[], byte[]> first = transactional(bootstrap, group);
+            first.beginTransaction();
+            send(first, topic, "aborted-");
+            first.flush();
+            first.abortTransaction();
+            for (int round = 0; round < ROUNDS; round++) {
+                first.beginTransaction();
+                send(first, topic, round + "-");
+                first.sendOffsetsToTransaction(
+                    Map.of(read, new OffsetAndMetadata(round + 1)), member.groupMetadata());
+                first.commitTransaction();
+            }
+            checkCommitted(bootstrap, topic, deadline);
+            long stored = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata()
+                .get(30, TimeUnit.SECONDS).get(read).offset();
+            if (stored != ROUNDS) {
+                throw new IllegalStateException("committed offset " + stored);
+            }
+            first.beginTransaction();
+            send(first, topic, "fenced-");
+            first.flush();
+            KafkaProducer<byte[], byte[]> second = transactional(bootstrap, group);
+            try {
+                first.commitTransaction();
+                throw new IllegalStateException("a fenced producer committed");
+            } catch (ProducerFencedException | InvalidProducerEpochException fenced) {
+                first.close(Duration.ZERO);
+            }
+            second.beginTransaction();
+            second.commitTransaction();
+            second.close();
+            checkCommitted(bootstrap, topic, deadline);
+            admin.deleteConsumerGroups(List.of(group)).all().get(30, TimeUnit.SECONDS);
+            admin.deleteTopics(List.of(topic)).all().get(30, TimeUnit.SECONDS);
+            awaitListed(admin, topic, false);
+        }
+    }
+
+    /** Read all of the topic: each partition has the committed records in order, and nothing else. */
+    static void checkCommitted(String bootstrap, String topic, long deadline) {
+        Properties props = config(bootstrap);
+        props.put("key.deserializer", ByteArrayDeserializer.class.getName());
+        props.put("value.deserializer", ByteArrayDeserializer.class.getName());
+        props.put("isolation.level", "read_committed");
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(props)) {
+            for (int number = 0; number < 2; number++) {
+                TopicPartition partition = new TopicPartition(topic, number);
+                consumer.assign(List.of(partition));
+                consumer.seekToBeginning(List.of(partition));
+                List<String> found = new ArrayList<>();
+                long end = consumer.endOffsets(List.of(partition)).get(partition);
+                while (consumer.position(partition) < end && System.nanoTime() < deadline) {
+                    for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(500))) {
+                        found.add(new String(record.value(), StandardCharsets.UTF_8));
+                    }
+                }
+                List<String> wanted = new ArrayList<>();
+                for (int round = 0; round < ROUNDS; round++) {
+                    for (int n = number; n < IN_ROUND; n += 2) {
+                        wanted.add(round + "-" + n);
+                    }
+                }
+                if (!found.equals(wanted)) {
+                    throw new IllegalStateException(topic + " " + number + ": " + found);
+                }
+            }
         }
     }
 

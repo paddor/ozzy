@@ -1,0 +1,426 @@
+//! What is known of one transactional ID, and what its producer may do.
+//!
+//! The state is what the partition's records say, one after the other. A
+//! request either has its answer in the state, or needs a decision first: a
+//! record, which changes the state once it is read back.
+
+use super::order::{Span, distance};
+use super::record::{Decision, Idle, Staged, What};
+use crate::api::{error, sentinel};
+use ozzy::MessageId;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The last epoch a producer ID is given. The one after it fences that one.
+const LAST_EPOCH: i16 = i16::MAX - 1;
+
+/// Something of each partition, by topic.
+pub type Partitions<T> = BTreeMap<String, BTreeMap<i32, T>>;
+
+/// What a request comes to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step<T> {
+    /// This is its answer.
+    Answer(T),
+    /// This has to be decided first.
+    Decide(What),
+    /// The state has to change first.
+    Wait,
+}
+
+/// The producer a request says it comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct By {
+    /// Its ID.
+    pub producer: i64,
+    /// Its epoch.
+    pub epoch: i16,
+}
+
+/// Where a record is in its partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    /// Its offset.
+    pub offset: u64,
+    /// The bytes of the partition before it.
+    pub bytes: u64,
+    /// Its message ID.
+    pub message: MessageId,
+}
+
+/// One transactional ID.
+#[derive(Debug)]
+pub struct Producer {
+    idle: Idle,
+    /// The number of the last decision.
+    number: u64,
+    /// The message ID of its record.
+    decided: MessageId,
+    /// When it was made, in Unix milliseconds.
+    time: i64,
+    /// Where the record is that says all of the state while it is idle.
+    at: Place,
+    phase: Phase,
+    /// The sequence that comes next in each partition, as far as it is known:
+    /// earlier ones were in earlier transactions of the same epoch.
+    next: Partitions<i32>,
+}
+
+#[derive(Debug)]
+enum Phase {
+    /// No transaction.
+    Idle,
+    /// The transaction takes records and groups.
+    Open(Transaction),
+    /// What the transaction staged is on its way.
+    Ended {
+        commit: bool,
+        /// Where its end is.
+        end: Place,
+        transaction: Transaction,
+    },
+}
+
+/// A transaction that is not over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transaction {
+    /// Where its first record is.
+    pub start: Place,
+    /// When it began, in Unix milliseconds.
+    pub since: i64,
+    /// The producer it is of.
+    pub by: By,
+    /// The groups whose offsets it commits.
+    pub groups: BTreeSet<String>,
+    /// What it staged.
+    pub spans: Partitions<Span>,
+}
+
+/// A transaction that ended, to bring to its topics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// The transactional ID.
+    pub id: String,
+    /// The number of the decision that ended it.
+    pub number: u64,
+    /// Whether it was committed, not aborted.
+    pub commit: bool,
+    /// The producer's epoch from then on.
+    pub epoch: i16,
+    /// The offset of its end.
+    pub end: u64,
+    /// The transaction.
+    pub transaction: Transaction,
+    /// Whether some of it may be in its topics already.
+    pub resumed: bool,
+}
+
+impl Producer {
+    /// The state that `idle` alone says, by the record of `decision` at `at`.
+    pub const fn new(idle: Idle, decision: &Decision, at: Place) -> Self {
+        Self {
+            idle,
+            number: decision.number,
+            decided: at.message,
+            time: decision.time,
+            at,
+            phase: Phase::Idle,
+            next: BTreeMap::new(),
+        }
+    }
+
+    /// Whether `decision` drops the ID.
+    pub fn drops(&self, decision: &Decision) -> bool {
+        matches!((&decision.what, &self.phase), (What::Forget, Phase::Idle))
+            && decision.number == self.number + 1
+    }
+
+    /// The number that a decision about the ID needs now.
+    pub const fn next_number(&self) -> u64 {
+        self.number + 1
+    }
+
+    /// Take `decision`, by its record at `at`. `false` if it does not follow the
+    /// last one: another came first.
+    pub fn decide(&mut self, decision: &Decision, at: Place) -> bool {
+        if decision.number == self.number
+            && matches!((&decision.what, &self.phase), (What::Idle(_), Phase::Idle))
+        {
+            // Said again, before its first record goes.
+            self.at = at;
+            return false;
+        }
+        if decision.number != self.number + 1 || !self.take(&decision.what, decision.time, at) {
+            return false;
+        }
+        (self.number, self.decided, self.time) = (decision.number, at.message, decision.time);
+        true
+    }
+
+    fn take(&mut self, what: &What, time: i64, at: Place) -> bool {
+        match (what, &mut self.phase) {
+            (What::Idle(idle), Phase::Idle | Phase::Ended { .. }) => {
+                if (idle.producer, idle.epoch) != (self.idle.producer, self.idle.epoch) {
+                    self.next.clear();
+                }
+                (self.idle, self.at, self.phase) = (*idle, at, Phase::Idle);
+            }
+            (What::Open { group }, Phase::Idle) => {
+                self.phase = Phase::Open(Transaction {
+                    start: at,
+                    since: time,
+                    by: self.by(),
+                    groups: group.iter().cloned().collect(),
+                    spans: BTreeMap::new(),
+                });
+            }
+            (What::Open { group }, Phase::Open(transaction)) => {
+                transaction.groups.extend(group.clone());
+            }
+            (What::End { commit, epoch }, Phase::Open(transaction)) => {
+                for (topic, spans) in &transaction.spans {
+                    let next = self.next.entry(topic.clone()).or_default();
+                    next.extend(spans.iter().map(|(number, span)| (*number, span.end)));
+                }
+                self.idle.epoch = *epoch;
+                self.phase = Phase::Ended {
+                    commit: *commit,
+                    end: at,
+                    transaction: transaction.clone(),
+                };
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Take a staged record. It counts if it is of the open transaction and not
+    /// one of an earlier transaction that came again.
+    pub fn stage(&mut self, staged: &Staged<'_>) {
+        let Phase::Open(transaction) = &mut self.phase else {
+            return;
+        };
+        let (producer, sequence) = (staged.producer, staged.producer.sequence);
+        if (producer.id, producer.epoch) != (transaction.by.producer, transaction.by.epoch) {
+            return;
+        }
+        let next = self.next.get(staged.topic);
+        let next = next.and_then(|next| next.get(&staged.partition));
+        if next.is_some_and(|next| distance(*next, sequence).is_none()) {
+            return;
+        }
+        if !transaction.spans.contains_key(staged.topic) {
+            (transaction.spans).insert(staged.topic.to_owned(), BTreeMap::new());
+        }
+        if let Some(spans) = transaction.spans.get_mut(staged.topic) {
+            let span = (spans.entry(staged.partition)).or_insert_with(|| Span::one(sequence));
+            span.extend(sequence);
+        }
+    }
+
+    /// The transaction of this `id` to bring to its topics, if one ended.
+    pub fn ended(&self, id: &str, resumed: bool) -> Option<Ended> {
+        let Phase::Ended {
+            commit,
+            end,
+            transaction,
+        } = &self.phase
+        else {
+            return None;
+        };
+        Some(Ended {
+            id: id.to_owned(),
+            number: self.number,
+            commit: *commit,
+            epoch: self.idle.epoch,
+            end: end.offset,
+            transaction: transaction.clone(),
+            resumed,
+        })
+    }
+
+    /// What to decide once the transaction that ended is over, which was
+    /// `committed` in the end.
+    pub const fn over(&self, committed: bool) -> What {
+        What::Idle(Idle {
+            committed: Some(committed),
+            ..self.idle
+        })
+    }
+
+    /// What is due at `wall` Unix ms, by the number it has.
+    pub fn due(&self, wall: i64, written: u64, bounds: &Bounds) -> Option<Decision> {
+        let decide = |number, what| Decision {
+            number,
+            time: wall,
+            what,
+        };
+        match &self.phase {
+            Phase::Idle if self.time.saturating_add(bounds.idle_ms) <= wall => {
+                Some(decide(self.number + 1, What::Forget))
+            }
+            Phase::Idle if written - self.at.bytes > bounds.repeat_bytes => Some(Decision {
+                number: self.number,
+                time: self.time,
+                what: What::Idle(self.idle),
+            }),
+            Phase::Open(transaction) => {
+                let timeout = i64::from(self.idle.timeout_ms);
+                let late = transaction.since.saturating_add(timeout) <= wall;
+                let long = written - transaction.start.bytes > bounds.open_bytes;
+                (late || long).then(|| decide(self.number + 1, self.abort()))
+            }
+            Phase::Idle | Phase::Ended { .. } => None,
+        }
+    }
+
+    /// Abort the transaction, and refuse whatever its producer sends later.
+    const fn abort(&self) -> What {
+        What::End {
+            commit: false,
+            epoch: self.idle.epoch.saturating_add(1),
+        }
+    }
+
+    /// The producer as its requests name it.
+    const fn by(&self) -> By {
+        By {
+            producer: self.idle.producer,
+            epoch: self.idle.epoch,
+        }
+    }
+
+    fn check(&self, by: By) -> Result<(), i16> {
+        if by.producer != self.idle.producer {
+            Err(error::INVALID_PRODUCER_ID_MAPPING)
+        } else if by.epoch != self.idle.epoch {
+            Err(error::PRODUCER_FENCED)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What makes a decision due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// How long an ID may be idle, in milliseconds.
+    pub idle_ms: i64,
+    /// Bytes that may come after an idle ID's record before it is written again.
+    pub repeat_bytes: u64,
+    /// Bytes that may come after a transaction's first record before it is
+    /// aborted.
+    pub open_bytes: u64,
+}
+
+/// The state `id` has for a request of `by`, or the code that refuses it.
+fn known(state: Option<&Producer>, by: By) -> Result<&Producer, i16> {
+    let state = state.ok_or(error::INVALID_PRODUCER_ID_MAPPING)?;
+    state.check(by)?;
+    Ok(state)
+}
+
+/// Have the transaction of `by` take `group`, or just begin.
+pub fn open(state: Option<&Producer>, by: By, group: Option<&str>) -> Step<i16> {
+    let state = match known(state, by) {
+        Ok(state) => state,
+        Err(code) => return Step::Answer(code),
+    };
+    match &state.phase {
+        Phase::Ended { .. } => Step::Wait,
+        Phase::Open(transaction)
+            if group.is_none_or(|group| transaction.groups.contains(group)) =>
+        {
+            Step::Answer(error::NONE)
+        }
+        Phase::Idle | Phase::Open(_) => Step::Decide(What::Open {
+            group: group.map(str::to_owned),
+        }),
+    }
+}
+
+/// End the transaction of `by`. Answered once all of it is where it belongs, so
+/// a producer that heard of its commit can read it, and it cannot be lost.
+pub fn end(state: Option<&Producer>, by: By, commit: bool) -> Step<i16> {
+    let state = match known(state, by) {
+        Ok(state) => state,
+        Err(code) => return Step::Answer(code),
+    };
+    let ended = match &state.phase {
+        Phase::Open(_) => {
+            return Step::Decide(What::End {
+                commit,
+                epoch: by.epoch,
+            });
+        }
+        Phase::Ended { commit: ended, .. } if *ended == commit => return Step::Wait,
+        Phase::Ended { .. } => None,
+        Phase::Idle => state.idle.committed,
+    };
+    // A producer that got no answer asks again.
+    Step::Answer(if ended == Some(commit) {
+        error::NONE
+    } else {
+        error::INVALID_TXN_STATE
+    })
+}
+
+/// A request for the producer ID and epoch of a transactional ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Init {
+    /// How long its transactions may take, in milliseconds.
+    pub timeout_ms: i32,
+    /// The producer that wants a new epoch, if it had one.
+    pub by: Option<By>,
+    /// A producer ID that nobody has, in case it needs one.
+    pub fresh: i64,
+    /// Whether the producer's own transaction is aborted first, which raises its
+    /// epoch by one.
+    pub aborted: bool,
+}
+
+impl Init {
+    /// One step, after the decision with the message ID `sent`, if one was made
+    /// for it. The answer is a code, and the producer.
+    pub fn step(
+        &mut self,
+        state: Option<&Producer>,
+        sent: Option<MessageId>,
+    ) -> Step<Result<By, i16>> {
+        let Some(state) = state else {
+            return Step::Decide(What::Idle(Idle::new(self.fresh, self.timeout_ms)));
+        };
+        let idle = state.idle;
+        if let Phase::Idle = state.phase
+            && idle.committed.is_none()
+        {
+            let again = |by: By| by.producer == idle.producer && by.epoch == idle.before;
+            if sent == Some(state.decided) || self.by.is_some_and(again) {
+                return Step::Answer(Ok(state.by()));
+            }
+        }
+        let current = |by: By| {
+            let raised = self.aborted && by.epoch.saturating_add(1) == idle.epoch;
+            by.producer == idle.producer && (by.epoch == idle.epoch || raised)
+        };
+        if self.by.is_some_and(|by| !current(by)) {
+            return Step::Answer(Err(error::PRODUCER_FENCED));
+        }
+        match state.phase {
+            Phase::Ended { .. } => Step::Wait,
+            Phase::Open(_) => {
+                self.aborted = true;
+                Step::Decide(state.abort())
+            }
+            Phase::Idle if idle.epoch >= LAST_EPOCH => {
+                Step::Decide(What::Idle(Idle::new(self.fresh, self.timeout_ms)))
+            }
+            Phase::Idle => Step::Decide(What::Idle(Idle {
+                producer: idle.producer,
+                epoch: idle.epoch + 1,
+                before: (self.by).map_or(sentinel::NO_PRODUCER_EPOCH, |by| by.epoch),
+                timeout_ms: self.timeout_ms,
+                committed: None,
+            })),
+        }
+    }
+}

@@ -1,0 +1,709 @@
+//! Kafka transactions through the listener, on real brokers.
+
+use super::groups::offsets::commit_of;
+use super::groups::{OPEN, fresh, group_limits, keeping, serve_grouped, with_own_topics};
+use super::produce::{sample, stored};
+use super::*;
+use crate::api::tests::{advertised_with_groups, with_transactions as with_apis};
+use crate::batch::Producer;
+use crate::batch::tests::{Sent, encode};
+use crate::groups::Groups;
+use crate::membership;
+use crate::offsets::tests::transactional_request;
+use crate::offsets::{Commit, FetchGroup};
+use crate::produce::tests::Asked;
+use crate::record as stored_record;
+use crate::transactions::ledger;
+use crate::transactions::order::after;
+use crate::transactions::producer::By;
+use crate::transactions::record::{self, Decision, Idle, Staged, What};
+use crate::transactions::request::tests::{end_body, init_answer, init_body, offsets_body};
+use crate::transactions::request::tests::{partitions_body, reads_codes};
+use crate::transactions::{Rules, Transactions};
+use crate::wire::Writer;
+use bytes::Bytes;
+use ozzy::{MessageId, RecordInput, SharedTopicWriter};
+use std::cell::Cell;
+
+const ID: &str = "payments-1";
+const GROUP: &str = "payments";
+
+/// Codes after which a client asks again.
+const AGAIN: [i16; 3] = [
+    error::COORDINATOR_LOAD_IN_PROGRESS,
+    error::COORDINATOR_NOT_AVAILABLE,
+    error::CONCURRENT_TRANSACTIONS,
+];
+
+fn rules(producing: Producing) -> Rules {
+    let mut keeping = keeping();
+    keeping.sweep = Duration::from_millis(100);
+    Rules {
+        limits: ledger::Limits {
+            ids: 100,
+            idle: Duration::from_hours(1),
+            retention_bytes: 8 * 1024 * 1024,
+        },
+        max_timeout: Duration::from_mins(15),
+        wait: Duration::from_secs(5),
+        keeping,
+        copying: producing,
+    }
+}
+
+fn producing() -> Producing {
+    Producing {
+        writer: SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS),
+        retry: RetryPolicy::default(),
+        partitions: 8,
+        wait: Duration::from_secs(20),
+        batch_bytes: 32 * 1024,
+        batch_records: 64,
+        decoded_bytes: 1024 * 1024,
+    }
+}
+
+/// Brokers with the topics that transactions need.
+async fn brokers(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
+    with_own_topics(mode, &[(GROUPS, 2), (TRANSACTIONS, 2)]).await
+}
+
+/// Run `test` against a gateway that just started beside broker 0.
+async fn with_transactions(fixture: &Fixture, test: impl AsyncFnOnce(SocketAddr)) {
+    let groups = fresh(fixture);
+    let node = fixture.brokers.node(0);
+    let transactions = Transactions::new(fixture.links.clone(), node, rules(producing()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let bounded = tokio::time::timeout(Duration::from_secs(60), test(address));
+    let workers = vec![(listener, &fixture.cluster)];
+    let kept = (&groups, Some(&transactions));
+    tokio::select! {
+        never = serve_grouped(fixture, workers, kept, OPEN, Limits::default()) => match never {},
+        finished = bounded => finished.expect("the gateway made no bounded progress"),
+    }
+}
+
+/// A transactional producer with its connection.
+struct Transactional {
+    client: Client,
+    by: By,
+    /// The next sequence of partitions 0 and 1.
+    next: [i32; 2],
+}
+
+impl Transactional {
+    async fn new(address: SocketAddr) -> Self {
+        let mut client = Client::connect(address).await;
+        let by = client.start(ID, None).await.unwrap();
+        Self {
+            client,
+            by,
+            next: [0; 2],
+        }
+    }
+
+    /// Have the transaction take partitions 0 and 1 of the test topic.
+    async fn add(&mut self) -> Vec<i16> {
+        let by = (ID, self.by);
+        let topics = [(TOPIC, vec![0, 1])];
+        self.client.add_partitions(by, &topics).await
+    }
+
+    /// Send `records` for `partition`.
+    async fn send(&mut self, partition: usize, records: &[Sent]) -> (i16, i64) {
+        let batch = self.batch(partition, records);
+        self.next[partition] = after(self.next[partition], records.len());
+        self.put(partition, &batch).await
+    }
+
+    fn batch(&self, partition: usize, records: &[Sent]) -> Vec<u8> {
+        let producer = Producer {
+            id: self.by.producer,
+            epoch: self.by.epoch,
+            sequence: self.next[partition],
+        };
+        encode(Some(producer), 0x10, 1, records)
+    }
+
+    async fn put(&mut self, partition: usize, batch: &[u8]) -> (i16, i64) {
+        let topics: [Asked<'_>; 1] = [(TOPIC, vec![(partition as i32, Some(batch))])];
+        let settings = (Some(ID), sentinel::ACKS_ALL, 15_000);
+        let answer = self.client.produce_with(9, settings, &topics).await;
+        (answer[0].1[0].error, answer[0].1[0].base_offset)
+    }
+
+    async fn end(&mut self, commit: bool) -> i16 {
+        self.client.end(ID, self.by, commit).await
+    }
+}
+
+impl Client {
+    /// The answer to a request of `api` in `version`, asked again while its
+    /// `codes` say so.
+    async fn coordinated(
+        &mut self,
+        api: Api,
+        version: i16,
+        body: impl Fn(&mut Writer<'_>),
+        codes: impl Fn(&[u8]) -> Vec<i16>,
+    ) -> (Vec<u8>, Vec<i16>) {
+        let mut out = Vec::new();
+        body(&mut Writer::new(&mut out));
+        loop {
+            let answer = self.call(api, version, &out).await;
+            let codes = codes(&answer);
+            if !codes.iter().any(|code| AGAIN.contains(code)) {
+                return (answer, codes);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The producer that `InitProducerId` gives `id`, asked by `by`.
+    async fn start(&mut self, id: &str, by: Option<By>) -> Result<By, i16> {
+        let read = |answer: &[u8]| init_answer(&mut Reader::new(answer), 4);
+        let body = |writer: &mut Writer<'_>| init_body(writer, 4, Some(id), by);
+        let asked = self.coordinated(Api::InitProducerId, 4, body, |answer| vec![read(answer).0]);
+        let (code, producer, epoch) = read(&asked.await.0);
+        (code == error::NONE)
+            .then_some(By { producer, epoch })
+            .ok_or(code)
+    }
+
+    async fn add_partitions(&mut self, by: (&str, By), topics: &[(&str, Vec<i32>)]) -> Vec<i16> {
+        let body = |writer: &mut Writer<'_>| partitions_body(writer, 3, by, topics);
+        let asked = self.coordinated(Api::AddPartitionsToTxn, 3, body, reads_codes);
+        asked.await.1
+    }
+
+    async fn add_offsets(&mut self, by: (&str, By), group: &str) -> i16 {
+        let body = |writer: &mut Writer<'_>| offsets_body(writer, 3, by, group);
+        let asked = self.coordinated(Api::AddOffsetsToTxn, 3, body, one_code);
+        asked.await.1[0]
+    }
+
+    async fn end(&mut self, id: &str, by: By, commit: bool) -> i16 {
+        let body = |writer: &mut Writer<'_>| end_body(writer, 3, (id, by), commit);
+        let asked = self.coordinated(Api::EndTxn, 3, body, one_code);
+        asked.await.1[0]
+    }
+
+    /// The codes of a `TxnOffsetCommit` of `commit`.
+    async fn commit_with(&mut self, id: &str, commit: &Commit<'_>) -> Vec<i16> {
+        let body = transactional_request(3, id, commit);
+        let body = |writer: &mut Writer<'_>| writer.raw(&body);
+        let asked = self.coordinated(Api::TxnOffsetCommit, 3, body, reads_codes);
+        asked.await.1
+    }
+
+    /// The code and offset of partition 0 for [`GROUP`], as a consumer asks
+    /// that wants no offsets of open transactions.
+    async fn stable(&mut self) -> (i16, i64) {
+        let asked = [FetchGroup {
+            group: GROUP,
+            topics: Some(vec![(TOPIC, vec![0])]),
+            stable: true,
+        }];
+        let body = crate::offsets::tests::fetch_request(8, &asked);
+        let answer = self.call(Api::OffsetFetch, 8, &body).await;
+        let mut reader = Reader::new(&answer);
+        reader.i32().unwrap();
+        reader.count(true, 1).unwrap();
+        reader.string(true).unwrap();
+        reader.count(true, 1).unwrap();
+        reader.string(true).unwrap();
+        reader.count(true, 1).unwrap();
+        reader.i32().unwrap();
+        let offset = reader.i64().unwrap();
+        reader.i32().unwrap();
+        reader.nullable_string(true).unwrap();
+        (reader.i16().unwrap(), offset)
+    }
+}
+
+/// The code of an answer that has nothing else.
+fn one_code(answer: &[u8]) -> Vec<i16> {
+    vec![i16::from_be_bytes([answer[4], answer[5]])]
+}
+
+/// A commit of `offset` for [`GROUP`] in the transaction of `by`.
+fn commit_by(by: By, offset: i64) -> Commit<'static> {
+    let mut commit = commit_of(GROUP, sentinel::NO_GENERATION, "", offset);
+    commit.transaction = Some((by.producer, by.epoch));
+    commit
+}
+
+/// The records of `reads` in partition `partition`.
+fn records(reads: &[super::produce::Read], partition: u32) -> Vec<Sent> {
+    let of = reads.iter().filter(|read| read.partition == partition);
+    of.map(|read| read.record.clone()).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_committed_transaction_appears_whole_and_an_aborted_one_never() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    with_transactions(&fixture, async |address| {
+        let mut producer = Transactional::new(address).await;
+        let listed = {
+            producer.client.send(&versions_request(3, 1)).await;
+            let (_, bytes) = producer.client.answer().await;
+            versions_answer(&mut Reader::new(&bytes), 3)
+        };
+        let expected = with_apis(advertised_with_groups());
+        assert_eq!(listed, (error::NONE, expected));
+        // Aborted first: nothing of it may ever show.
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        let staged = producer.send(0, &sample("aborted")).await;
+        assert_eq!(staged, (error::NONE, sentinel::NO_OFFSET));
+        assert_eq!(producer.end(false).await, error::NONE);
+        assert_eq!(producer.end(false).await, error::NONE, "asked again");
+        // Nothing was sent, which is no error.
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        assert_eq!(producer.end(true).await, error::NONE);
+        // A record outside of transactions, before the committed ones.
+        let plain = encode(None, 0, 1, &sample("plain"));
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        for tag in ["one", "two"] {
+            for partition in [0, 1] {
+                let staged = producer.send(partition, &sample(tag)).await;
+                assert_eq!(staged, (error::NONE, sentinel::NO_OFFSET));
+            }
+        }
+        // The producer got no answer and sends its last batch again.
+        producer.next[1] -= 3;
+        let again = producer.send(1, &sample("two")).await;
+        assert_eq!(again.0, error::NONE);
+        let mut other = Client::connect(address).await;
+        assert_eq!(other.append(9, 0, &plain).await, (error::NONE, 0));
+        assert_eq!(producer.end(true).await, error::NONE);
+        let read = fixture.read(15).await;
+        // The answer to the commit came after all of it.
+        let latest = [0, 1].map(|partition| (partition, sentinel::LATEST_TIMESTAMP));
+        let listed = other.list(6, &[(TOPIC, latest.into())]).await;
+        let ends: Vec<_> = listed.iter().map(|listed| listed.offset).collect();
+        assert_eq!(ends, [9, 6]);
+        let both = [sample("one"), sample("two")].concat();
+        let both = stored(1, &both);
+        let first = [stored(1, &sample("plain")), both.clone()].concat();
+        assert_eq!(records(&read, 0), first);
+        assert_eq!(records(&read, 1), both);
+        let producer = Producer {
+            id: producer.by.producer,
+            epoch: producer.by.epoch,
+            sequence: 0,
+        };
+        let ids = read.iter().filter(|read| read.partition == 1);
+        let ids: Vec<_> = ids.map(|read| read.id).collect();
+        let expected = (0..6).map(|index| stored_record::message_id(producer, index));
+        assert_eq!(ids, Vec::from_iter(expected), "a retry finds them by these");
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+/// The pattern that Kafka calls exactly-once: a program reads, writes, and
+/// commits how far it read, all in one transaction.
+#[tokio::test(flavor = "current_thread")]
+async fn offsets_count_with_the_transaction_that_commits_them() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    with_transactions(&fixture, async |address| {
+        let mut producer = Transactional::new(address).await;
+        let mut group = Client::connect(address).await;
+        let plain = commit_of(GROUP, sentinel::NO_GENERATION, "", 3);
+        assert_eq!(group.commit(&plain).await, [error::NONE; 2]);
+        for (commit, offset, after) in [(false, 5, 3), (true, 7, 7), (true, 9, 9)] {
+            assert_eq!(producer.add().await, [error::NONE; 2]);
+            let by = (ID, producer.by);
+            let added = producer.client.add_offsets(by, GROUP).await;
+            assert_eq!(added, error::NONE);
+            assert_eq!(producer.send(0, &sample("out")).await.0, error::NONE);
+            let before = group.stable().await;
+            let given = commit_by(producer.by, offset);
+            assert_eq!(group.commit_with(ID, &given).await, [error::NONE; 2]);
+            // Open: a consumer that would start from there has to wait.
+            let open = group.stable().await;
+            assert_eq!(open.0, error::UNSTABLE_OFFSET_COMMIT);
+            assert_eq!(group.offsets(GROUP).await.1[0].1, before.1);
+            assert_eq!(producer.end(commit).await, error::NONE);
+            // The mark is in the groups topic, and its coordinator reads it.
+            let mut stable = group.stable().await;
+            while stable.0 == error::UNSTABLE_OFFSET_COMMIT {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                stable = group.stable().await;
+            }
+            assert_eq!(stable, (error::NONE, after));
+        }
+        // A producer that is fenced for the group: a later one has it.
+        let old = producer.by;
+        producer.by = producer.client.start(ID, None).await.unwrap();
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        let by = (ID, producer.by);
+        assert_eq!(producer.client.add_offsets(by, GROUP).await, error::NONE);
+        assert_eq!(producer.end(true).await, error::NONE);
+        loop {
+            let late = group.commit_with(ID, &commit_by(old, 1)).await;
+            if late == [error::INVALID_PRODUCER_EPOCH; 2] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(group.offsets(GROUP).await.1[0].1, 9);
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_producer_with_the_id_fences_the_first() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    with_transactions(&fixture, async |address| {
+        let mut first = Transactional::new(address).await;
+        assert_eq!(first.add().await, [error::NONE; 2]);
+        assert_eq!(first.send(0, &sample("first")).await.0, error::NONE);
+        let mut second = Transactional::new(address).await;
+        assert_eq!(second.by.producer, first.by.producer);
+        assert!(second.by.epoch > first.by.epoch);
+        // Its transaction was aborted.
+        assert_eq!(first.end(true).await, error::PRODUCER_FENCED);
+        let refused = first.add().await;
+        assert_eq!(refused, [error::PRODUCER_FENCED; 2]);
+        let raised = first.client.start(ID, Some(first.by)).await;
+        assert_eq!(raised, Err(error::PRODUCER_FENCED));
+        assert_eq!(second.add().await, [error::NONE; 2]);
+        // Whatever it still sends stays out.
+        assert_eq!(first.send(0, &sample("late")).await.0, error::NONE);
+        assert_eq!(second.send(0, &sample("second")).await.0, error::NONE);
+        assert_eq!(second.end(true).await, error::NONE);
+        let read = fixture.read(3).await;
+        assert_eq!(records(&read, 0), stored(1, &sample("second")));
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn what_does_not_fit_a_transaction_is_refused() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    with_transactions(&fixture, async |address| {
+        let mut producer = Transactional::new(address).await;
+        let nothing = producer.end(true).await;
+        assert_eq!(nothing, error::INVALID_TXN_STATE);
+        let by = (ID, producer.by);
+        // The gateways' own topics, for nobody.
+        let topics = [(TOPIC, vec![0]), (GROUPS, vec![0])];
+        let refused = producer.client.add_partitions(by, &topics).await;
+        let expected = [
+            error::OPERATION_NOT_ATTEMPTED,
+            error::UNKNOWN_TOPIC_OR_PARTITION,
+        ];
+        assert_eq!(refused, expected);
+        let none = producer.client.add_offsets(by, "").await;
+        assert_eq!(none, error::INVALID_GROUP_ID);
+        // An ID that has no producer, and a timeout nobody gets.
+        let unknown = producer.client.end("nobody", producer.by, true).await;
+        assert_eq!(unknown, error::INVALID_PRODUCER_ID_MAPPING);
+        for timeout in [0, -1, 15 * 60 * 1000 + 1] {
+            let mut body = Vec::new();
+            let mut writer = Writer::new(&mut body);
+            writer.nullable_string(Some(ID), true);
+            writer.i32(timeout);
+            writer.tags(true);
+            let answer = producer.client.call(Api::InitProducerId, 2, &body).await;
+            let refused = init_answer(&mut Reader::new(&answer), 2);
+            assert_eq!(refused.0, error::INVALID_TRANSACTION_TIMEOUT);
+        }
+        // A transactional batch in a request that names no ID.
+        let batch = producer.batch(0, &sample("odd"));
+        let odd = producer.client.append(9, 0, &batch).await;
+        assert_eq!(odd, (error::INVALID_TXN_STATE, sentinel::NO_OFFSET));
+        // The topic of the transactions is not there for clients.
+        let named = producer.client.metadata(9, Some(&[TRANSACTIONS])).await;
+        assert_eq!(named.topics[0].error, error::UNKNOWN_TOPIC_OR_PARTITION);
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+/// Write to `topic` what a gateway wrote that is gone.
+async fn left(fixture: &Fixture, topic: &str, number: u32, records: Vec<(MessageId, Vec<Bytes>)>) {
+    let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
+    let retry = RetryPolicy::default();
+    let writer = SharedTopicWriter::open(&fixture.links, topic, config, retry);
+    let mut writer = writer.await.unwrap();
+    for (id, parts) in records {
+        let input = RecordInput::multipart(id, parts);
+        let sent = writer.send_to_partition(input, number).await.unwrap();
+        sent.confirmed().await.unwrap();
+    }
+}
+
+/// The gateway that coordinated a transaction stopped between its end and its
+/// last record. The next one adds what is missing, once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_transaction_half_way_to_its_topics_is_finished() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    let metadata = fixture.links.topic(TRANSACTIONS).await.unwrap();
+    let number = metadata.coordinator(ID).number;
+    let by = By {
+        producer: 77,
+        epoch: 0,
+    };
+    let at = |sequence| Producer {
+        id: by.producer,
+        epoch: by.epoch,
+        sequence,
+    };
+    let decision = |number, what| {
+        let time = crate::leading::wall();
+        let decision = Decision { number, time, what };
+        (MessageId::new(), vec![record::decision(ID, &decision)])
+    };
+    let kafka = |sequence: i32| {
+        let value = format!("value-{sequence}").into_bytes();
+        let sent = Sent {
+            timestamp_delta: 0,
+            key: None,
+            value: Some(value),
+            headers: Vec::new(),
+        };
+        let batch = encode(None, 0, 1, std::slice::from_ref(&sent));
+        let mut decoded = Vec::new();
+        let batches = crate::batch::batches(&batch).unwrap();
+        let read = batches[0].records(&mut decoded, 4096).unwrap();
+        stored_record::parts(&read[0])
+    };
+    let staged = |sequence| {
+        let header = record::staged(&Staged {
+            id: ID,
+            producer: at(sequence),
+            topic: TOPIC,
+            partition: 1,
+        });
+        let parts = std::iter::once(header).chain(kafka(sequence));
+        (MessageId::new(), parts.collect())
+    };
+    let mut records = vec![
+        decision(1, What::Idle(Idle::new(by.producer, 60_000))),
+        decision(2, What::Open { group: None }),
+    ];
+    // Two batches that were in flight together changed places, and one of them
+    // is there twice.
+    records.extend([3, 4, 0, 1, 2, 3, 4].map(staged));
+    let end = What::End {
+        commit: true,
+        epoch: 0,
+    };
+    records.push(decision(3, end));
+    left(&fixture, TRANSACTIONS, number, records).await;
+    let there = [0, 1].map(|sequence| {
+        let id = stored_record::message_id(at(sequence), 0);
+        (id, Vec::from_iter(kafka(sequence)))
+    });
+    left(&fixture, TOPIC, 1, there.into()).await;
+    with_transactions(&fixture, async |address| {
+        let read = fixture.read(5).await;
+        let values = read.iter().map(|read| read.record.value.clone().unwrap());
+        let expected = (0..5).map(|sequence| format!("value-{sequence}").into_bytes());
+        assert_eq!(Vec::from_iter(values), Vec::from_iter(expected));
+        // The producer's next one comes behind, and nothing between.
+        let mut client = Client::connect(address).await;
+        assert_eq!(client.end(ID, by, true).await, error::NONE);
+        let mut producer = Transactional {
+            client,
+            by,
+            next: [0, 5],
+        };
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        assert_eq!(producer.send(1, &sample("next")).await.0, error::NONE);
+        assert_eq!(producer.end(true).await, error::NONE);
+        let read = fixture.read(8).await;
+        assert_eq!(records_of(&read[5..]), stored(1, &sample("next")));
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+fn records_of(reads: &[super::produce::Read]) -> Vec<Sent> {
+    records(reads, 1)
+}
+
+/// One gateway beside each broker, given to `test` by their addresses.
+async fn with_three(fixture: &Fixture, test: impl AsyncFnOnce(&[SocketAddr])) {
+    let (mut links, mut addresses, mut gateways) = (Vec::new(), Vec::new(), Vec::new());
+    for index in 0..3 {
+        let (own, cluster, listener) = gateway(&fixture.brokers, index).await;
+        let node = fixture.brokers.node(index);
+        let groups = Groups::new(own.clone(), node, group_limits(), keeping());
+        let transactions = Transactions::new(own.clone(), node, rules(producing()));
+        links.push(own);
+        addresses.push(listener.local_addr().unwrap());
+        gateways.push((cluster, listener, groups, transactions));
+    }
+    let serving = (gateways.into_iter()).map(async |(cluster, listener, groups, transactions)| {
+        let workers = vec![(listener, &cluster)];
+        let kept = (&groups, Some(&transactions));
+        match serve_grouped(fixture, workers, kept, OPEN, Limits::default()).await {}
+    });
+    let bounded = tokio::time::timeout(Duration::from_secs(60), test(&addresses));
+    tokio::select! {
+        _ = futures::future::join_all(serving) => unreachable!(),
+        finished = bounded => finished.expect("the gateways made no bounded progress"),
+    }
+    for links in links {
+        links.shutdown().await.unwrap();
+    }
+}
+
+/// A program that finds its coordinators as Kafka clients do.
+struct Program<'a> {
+    addresses: &'a [SocketAddr],
+    by: By,
+    next: i32,
+}
+
+impl Program<'_> {
+    /// The gateway that coordinates `key`, a group or a transactional ID by
+    /// `kind`.
+    async fn find(&self, key: &str, kind: i8) -> usize {
+        let mut client = Client::connect(self.addresses[0]).await;
+        loop {
+            let mut body = Vec::new();
+            let mut writer = Writer::new(&mut body);
+            writer.string(key, false);
+            writer.i8(kind);
+            let answer = client.call(Api::FindCoordinator, 1, &body).await;
+            let mut reader = Reader::new(&answer);
+            reader.i32().unwrap();
+            let code = reader.i16().unwrap();
+            reader.nullable_string(false).unwrap();
+            if code == error::NONE {
+                return usize::try_from(reader.i32().unwrap()).unwrap();
+            }
+            assert_eq!(code, error::COORDINATOR_NOT_AVAILABLE);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Have the coordinator of `key` answer `ask` with codes, and any later
+    /// one that has the lead then, until none of them says to ask again.
+    async fn ask(&self, (key, kind): (&str, i8), ask: impl AsyncFn(&mut Client) -> Vec<i16>) {
+        loop {
+            let index = self.find(key, kind).await;
+            let mut client = Client::connect(self.addresses[index]).await;
+            let codes = ask(&mut client).await;
+            if codes.iter().all(|code| *code == error::NONE) {
+                return;
+            }
+            let moved = [error::NOT_COORDINATOR, error::COORDINATOR_NOT_AVAILABLE];
+            assert!(codes.iter().all(|code| moved.contains(code)), "{codes:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Send `records` for partition 0 until they are taken.
+    async fn send(&mut self, records: &[Sent]) {
+        let producer = Producer {
+            id: self.by.producer,
+            epoch: self.by.epoch,
+            sequence: self.next,
+        };
+        let batch = encode(Some(producer), 0x10, 1, records);
+        self.next = after(self.next, records.len());
+        loop {
+            let mut client = Client::connect(self.addresses[0]).await;
+            let known = client.metadata(9, Some(&[TOPIC])).await;
+            let partitions = &known.topics[0].partitions;
+            let leader = partitions.iter().find(|given| given.index == 0);
+            let leader = leader.and_then(|given| usize::try_from(given.leader).ok());
+            let Some(leader) = leader else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            };
+            let mut client = Client::connect(self.addresses[leader]).await;
+            let topics: [Asked<'_>; 1] = [(TOPIC, vec![(0, Some(&batch[..]))])];
+            let settings = (Some(ID), sentinel::ACKS_ALL, 2000);
+            let answer = client.produce_with(9, settings, &topics).await;
+            match answer[0].1[0].error {
+                error::NONE => return,
+                code => assert_ne!(code, error::INVALID_TXN_STATE),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// Each round of a program reads up to an offset, writes what it made of that,
+/// and commits both. The broker beside its coordinator is cut off at another
+/// step each time. Every round counts once.
+#[tokio::test(flavor = "current_thread")]
+async fn each_transaction_counts_once_while_its_coordinator_changes() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    with_three(&fixture, async |addresses| {
+        let by = Cell::new(None);
+        let mut program = Program {
+            addresses,
+            by: By {
+                producer: 0,
+                epoch: 0,
+            },
+            next: 0,
+        };
+        let id = (ID, membership::TRANSACTION_KEY);
+        let begun = program.ask(id, async |client| match client.start(ID, None).await {
+            Ok(given) => {
+                by.set(Some(given));
+                vec![error::NONE]
+            }
+            Err(code) => vec![code],
+        });
+        begun.await;
+        program.by = by.get().unwrap();
+        let mut expected = Vec::new();
+        for round in 0..5 {
+            let coordinator = program.find(ID, membership::TRANSACTION_KEY).await;
+            let cut = async |step| {
+                if step == round {
+                    fixture.brokers.isolate(coordinator, true);
+                }
+            };
+            let by = (ID, program.by);
+            let topics = [(TOPIC, vec![0])];
+            cut(0).await;
+            let add = async |client: &mut Client| client.add_partitions(by, &topics).await;
+            program.ask(id, add).await;
+            cut(1).await;
+            for part in 0..2 {
+                let records = sample(&format!("{round}-{part}"));
+                program.send(&records).await;
+                expected.extend(stored(1, &records));
+            }
+            cut(2).await;
+            let add = async |client: &mut Client| vec![client.add_offsets(by, GROUP).await];
+            program.ask(id, add).await;
+            let offset = i64::from(round) + 1;
+            let given = commit_by(program.by, offset);
+            let commit = async |client: &mut Client| client.commit_with(ID, &given).await;
+            program.ask((GROUP, membership::GROUP_KEY), commit).await;
+            cut(3).await;
+            let end = async |client: &mut Client| vec![client.end(ID, by.1, true).await];
+            program.ask(id, end).await;
+            fixture.brokers.isolate(coordinator, false);
+            let read = fixture.read(expected.len()).await;
+            assert_eq!(records(&read, 0), expected, "round {round}");
+            let known = Cell::new((0, 0));
+            let stable = async |client: &mut Client| {
+                known.set(client.stable().await);
+                match known.get().0 {
+                    error::UNSTABLE_OFFSET_COMMIT => vec![error::COORDINATOR_NOT_AVAILABLE],
+                    error::COORDINATOR_LOAD_IN_PROGRESS => vec![error::COORDINATOR_NOT_AVAILABLE],
+                    code => vec![code],
+                }
+            };
+            program.ask((GROUP, membership::GROUP_KEY), stable).await;
+            assert_eq!(known.get(), (error::NONE, offset), "round {round}");
+        }
+    })
+    .await;
+    fixture.shutdown().await;
+}

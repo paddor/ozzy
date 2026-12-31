@@ -1,5 +1,4 @@
-//! Produce requests and answers, versions 3 to 9, and `InitProducerId`,
-//! versions 0 to 5.
+//! Produce requests and answers, versions 3 to 9.
 
 use crate::api::{Api, sentinel};
 use crate::wire::{Malformed, Reader, Writer};
@@ -16,8 +15,8 @@ pub struct Partition<'a> {
 /// A Produce request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request<'a> {
-    /// Whether the producer is transactional.
-    pub transactional: bool,
+    /// The transactional ID, if the producer has one.
+    pub transaction: Option<&'a str>,
     /// -1 and 1 wait for confirmation; 0 gets no answer.
     pub acks: i16,
     /// How long the producer waits for confirmation, in milliseconds.
@@ -30,7 +29,7 @@ impl<'a> Request<'a> {
     /// Read a request body that names at most `most` partitions.
     pub fn read(reader: &mut Reader<'a>, version: i16, most: usize) -> Result<Self, Malformed> {
         let flexible = Api::Produce.flexible(version);
-        let transactional = reader.nullable_string(flexible)?.is_some();
+        let transaction = reader.nullable_string(flexible)?;
         let (acks, timeout_ms) = (reader.i16()?, reader.i32()?);
         // A partition takes its number and a length.
         let topics = reader.topics(flexible, 5, most, |reader| {
@@ -41,7 +40,7 @@ impl<'a> Request<'a> {
         })?;
         reader.tags(flexible)?;
         Ok(Self {
-            transactional,
+            transaction,
             acks,
             timeout_ms,
             topics,
@@ -82,34 +81,6 @@ pub fn write(writer: &mut Writer<'_>, version: i16, topics: &[(&str, Vec<Appende
     // Throttle time: the gateway never throttles.
     writer.i32(0);
     writer.tags(flexible);
-}
-
-/// Read the body of an `InitProducerId` request: whether it names a
-/// transaction.
-pub fn read_init(reader: &mut Reader<'_>, version: i16) -> Result<bool, Malformed> {
-    let flexible = Api::InitProducerId.flexible(version);
-    let transactional = reader.nullable_string(flexible)?.is_some();
-    let _transaction_timeout_ms = reader.i32()?;
-    if version >= 3 {
-        // A producer that asks again after an error gets a new ID.
-        let (_producer_id, _producer_epoch) = (reader.i64()?, reader.i16()?);
-    }
-    reader.tags(flexible)?;
-    Ok(transactional)
-}
-
-/// Write the body of an `InitProducerId` answer.
-pub fn write_init(writer: &mut Writer<'_>, version: i16, error: i16, producer: i64) {
-    // Throttle time: the gateway never throttles.
-    writer.i32(0);
-    writer.i16(error);
-    writer.i64(producer);
-    writer.i16(if producer < 0 {
-        sentinel::NO_PRODUCER_EPOCH
-    } else {
-        0
-    });
-    writer.tags(Api::InitProducerId.flexible(version));
 }
 
 #[cfg(test)]

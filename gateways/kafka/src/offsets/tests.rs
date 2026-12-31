@@ -43,6 +43,7 @@ fn sample_commit(version: i16) -> Commit<'static> {
         generation: 3,
         member: "m",
         instance: (version >= 7).then_some("i"),
+        transaction: None,
         topics: vec![
             (
                 "a",
@@ -87,6 +88,78 @@ fn commit_requests_are_read_in_every_version() {
             let read = Commit::read(&mut Reader::new(&bytes[..cut]), version, 3);
             assert_eq!(read, Err(Malformed), "version {version} cut at {cut}");
         }
+    }
+}
+
+/// The body of a `TxnOffsetCommit` request for the transactional ID `id`.
+pub(crate) fn transactional_request(version: i16, id: &str, commit: &Commit<'_>) -> Vec<u8> {
+    let flexible = version >= 3;
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out);
+    writer.string(id, flexible);
+    writer.string(commit.group, flexible);
+    let (producer, epoch) = commit.transaction.unwrap();
+    writer.i64(producer);
+    writer.i16(epoch);
+    if version >= 3 {
+        writer.i32(commit.generation);
+        writer.string(commit.member, flexible);
+        writer.nullable_string(commit.instance, flexible);
+    }
+    writer.count(Some(commit.topics.len()), flexible);
+    for (name, partitions) in &commit.topics {
+        writer.string(name, flexible);
+        writer.count(Some(partitions.len()), flexible);
+        for given in partitions {
+            writer.i32(given.partition);
+            writer.i64(given.offset);
+            if version >= 2 {
+                writer.i32(given.epoch);
+            }
+            writer.nullable_string(given.metadata, flexible);
+            writer.tags(flexible);
+        }
+        writer.tags(flexible);
+    }
+    writer.tags(flexible);
+    out
+}
+
+#[test]
+fn transactional_commits_are_read_in_every_version() {
+    for version in 0..=3 {
+        let mut commit = sample_commit(9);
+        commit.transaction = Some((77, 2));
+        if version < 3 {
+            (commit.generation, commit.member, commit.instance) =
+                (sentinel::NO_GENERATION, "", None);
+        }
+        if version < 2 {
+            let given = commit.topics.iter_mut().flat_map(|(_, given)| given);
+            given.for_each(|given| given.epoch = sentinel::NO_EPOCH);
+        }
+        let bytes = transactional_request(version, "tx", &commit);
+        let mut reader = Reader::new(&bytes);
+        let read = Commit::read_transactional(&mut reader, version, 3);
+        assert_eq!(read, Ok(("tx", commit)), "version {version}");
+        assert_eq!(reader.remaining(), 0);
+        for cut in 0..bytes.len() {
+            let read = Commit::read_transactional(&mut Reader::new(&bytes[..cut]), version, 3);
+            assert_eq!(read, Err(Malformed), "version {version} cut at {cut}");
+        }
+        let mut out = Vec::new();
+        let topics = [("a", vec![(0, error::NONE), (1, error::ILLEGAL_GENERATION)])];
+        write_transactional(&mut Writer::new(&mut out), version, &topics);
+        let expected: &[u8] = if version >= 3 {
+            &[
+                0, 0, 0, 0, 2, 2, b'a', 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 22, 0, 0, 0,
+            ]
+        } else {
+            &[
+                0, 0, 0, 0, 0, 0, 0, 1, 0, 1, b'a', 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 22,
+            ]
+        };
+        assert_eq!(out, expected, "version {version}");
     }
 }
 
@@ -163,7 +236,7 @@ pub(crate) fn fetch_request(version: i16, groups: &[FetchGroup<'_>]) -> Vec<u8> 
         }
     }
     if version >= 7 {
-        writer.bool(false);
+        writer.bool(groups.iter().any(|group| group.stable));
     }
     writer.tags(flexible);
     out
@@ -171,15 +244,18 @@ pub(crate) fn fetch_request(version: i16, groups: &[FetchGroup<'_>]) -> Vec<u8> 
 
 #[test]
 fn fetch_requests_are_read_in_every_version() {
-    let named = FetchGroup {
+    let mut named = FetchGroup {
         group: "g",
         topics: Some(vec![("a", vec![0, 1]), ("b", vec![])]),
+        stable: false,
     };
-    let all = FetchGroup {
+    let mut all = FetchGroup {
         group: "h",
         topics: None,
+        stable: false,
     };
     for version in 1..=9 {
+        (named.stable, all.stable) = (version >= 7, version >= 7);
         let cases = match version {
             1 => vec![vec![named.clone()]],
             2..=7 => vec![vec![named.clone()], vec![all.clone()]],
@@ -210,7 +286,8 @@ fn fetch_requests_are_read_in_every_version() {
         read_fetch(&mut Reader::new(bytes), 2, 8),
         Ok(vec![FetchGroup {
             group: "g",
-            topics: None
+            topics: None,
+            stable: false,
         }])
     );
 }

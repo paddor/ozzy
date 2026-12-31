@@ -97,8 +97,23 @@ pub mod error {
     pub const UNKNOWN_TOPIC_ID: i16 = 100;
     /// A batch of a record format before version 2.
     pub const UNSUPPORTED_FOR_MESSAGE_FORMAT: i16 = 43;
-    /// A transactional or control batch: the gateway has no transactions.
+    /// What a producer asks for does not go with what its transaction is at, or
+    /// the gateway has no transactions.
     pub const INVALID_TXN_STATE: i16 = 48;
+    /// Another partition of the request was refused.
+    pub const OPERATION_NOT_ATTEMPTED: i16 = 55;
+    /// A newer producer has the transactional ID, or its transaction timed out.
+    pub const INVALID_PRODUCER_EPOCH: i16 = 47;
+    /// The transactional ID has another producer ID.
+    pub const INVALID_PRODUCER_ID_MAPPING: i16 = 49;
+    /// The transaction timeout is not one the gateway allows.
+    pub const INVALID_TRANSACTION_TIMEOUT: i16 = 50;
+    /// The transactional ID's last request or transaction is not done yet.
+    pub const CONCURRENT_TRANSACTIONS: i16 = 51;
+    /// A transaction that is not over may change the committed offset.
+    pub const UNSTABLE_OFFSET_COMMIT: i16 = 88;
+    /// A newer producer has the transactional ID.
+    pub const PRODUCER_FENCED: i16 = 90;
     /// A batch compressed with a codec Kafka does not define.
     pub const UNSUPPORTED_COMPRESSION_TYPE: i16 = 76;
 }
@@ -185,6 +200,14 @@ pub enum Api {
     DeleteTopics,
     /// An ID for an idempotent producer.
     InitProducerId,
+    /// The partitions a transaction writes to.
+    AddPartitionsToTxn,
+    /// The group whose offsets a transaction commits.
+    AddOffsetsToTxn,
+    /// Commit or abort a transaction.
+    EndTxn,
+    /// Offsets a transaction commits.
+    TxnOffsetCommit,
     /// Topics' configs.
     DescribeConfigs,
     /// Set all configs of topics anew.
@@ -205,7 +228,7 @@ pub enum Api {
 
 impl Api {
     /// Every API, by ascending key.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::Produce,
         Self::Fetch,
         Self::ListOffsets,
@@ -224,6 +247,10 @@ impl Api {
         Self::CreateTopics,
         Self::DeleteTopics,
         Self::InitProducerId,
+        Self::AddPartitionsToTxn,
+        Self::AddOffsetsToTxn,
+        Self::EndTxn,
+        Self::TxnOffsetCommit,
         Self::DescribeConfigs,
         Self::AlterConfigs,
         Self::SaslAuthenticate,
@@ -255,6 +282,10 @@ impl Api {
             Self::CreateTopics => 19,
             Self::DeleteTopics => 20,
             Self::InitProducerId => 22,
+            Self::AddPartitionsToTxn => 24,
+            Self::AddOffsetsToTxn => 25,
+            Self::EndTxn => 26,
+            Self::TxnOffsetCommit => 28,
             Self::DescribeConfigs => 32,
             Self::AlterConfigs => 33,
             Self::SaslAuthenticate => 36,
@@ -281,7 +312,12 @@ impl Api {
             Self::LeaveGroup | Self::SyncGroup | Self::ListGroups | Self::InitProducerId => (0, 5),
             Self::DescribeGroups | Self::DeleteTopics => (0, 6),
             Self::CreateTopics => (0, 7),
-            Self::ApiVersions | Self::CreatePartitions => (0, 3),
+            Self::ApiVersions
+            | Self::CreatePartitions
+            | Self::AddPartitionsToTxn
+            | Self::AddOffsetsToTxn
+            | Self::EndTxn
+            | Self::TxnOffsetCommit => (0, 3),
             Self::SaslHandshake => (1, 1),
             Self::DeleteGroups
             | Self::DescribeCluster
@@ -305,7 +341,13 @@ impl Api {
             | Self::SyncGroup
             | Self::DescribeConfigs
             | Self::DeleteTopics => 4,
-            Self::FindCoordinator | Self::ApiVersions | Self::ListGroups => 3,
+            Self::FindCoordinator
+            | Self::ApiVersions
+            | Self::ListGroups
+            | Self::AddPartitionsToTxn
+            | Self::AddOffsetsToTxn
+            | Self::EndTxn
+            | Self::TxnOffsetCommit => 3,
             Self::InitProducerId
             | Self::DeleteGroups
             | Self::SaslAuthenticate
@@ -334,6 +376,15 @@ impl Api {
                 | Self::ListGroups
                 | Self::DeleteGroups
                 | Self::OffsetDelete
+        )
+    }
+
+    /// Whether the API serves transactions, which a gateway without a
+    /// transactions topic does not offer.
+    pub const fn transactional(self) -> bool {
+        matches!(
+            self,
+            Self::AddPartitionsToTxn | Self::AddOffsetsToTxn | Self::EndTxn | Self::TxnOffsetCommit
         )
     }
 
@@ -460,6 +511,8 @@ pub fn read_versions(reader: &mut Reader<'_>, version: i16) -> Result<(), Malfor
 pub struct Offered {
     /// Consumer groups, kept in a groups topic.
     pub groups: bool,
+    /// Transactions, kept in a transactions topic.
+    pub transactions: bool,
     /// Signing in.
     pub sasl: bool,
 }
@@ -468,9 +521,11 @@ pub struct Offered {
 pub fn write_versions(writer: &mut Writer<'_>, version: i16, error: i16, offered: Offered) {
     let flexible = Api::ApiVersions.flexible(version);
     writer.i16(error);
-    let listed = Api::ALL
-        .into_iter()
-        .filter(|api| (offered.groups || !api.grouped()) && (offered.sasl || !api.signs_in()));
+    let listed = Api::ALL.into_iter().filter(|api| {
+        (offered.groups || !api.grouped())
+            && (offered.transactions || !api.transactional())
+            && (offered.sasl || !api.signs_in())
+    });
     writer.count(Some(listed.clone().count()), flexible);
     for api in listed {
         let (first, last) = api.versions();

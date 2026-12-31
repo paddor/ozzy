@@ -5,9 +5,9 @@ clients point `bootstrap.servers` at it; it translates their requests into
 `ozzy` SDK calls. It owns no journal: Ozzy keeps record identity, retries,
 persistence, and confirmation.
 
-Status: in progress. Clients can find the cluster, produce, fetch, join
-consumer groups, commit offsets, delete groups, and create and delete
-topics through it.
+Status: in progress. Clients can find the cluster, produce, fetch, use
+transactions, join consumer groups, commit offsets, delete groups, and create
+and delete topics through it.
 
 ## Shape
 
@@ -48,7 +48,8 @@ Either `--trusted-transport` or `--tls-cert` with `--tls-key` is required:
 `--key FILE` names the gateway's secret key file, in a deployment whose brokers
 have a `public_key`. The gateway then acts as the principal that holds the key.
 Give that principal no more than its Kafka clients may do together, and `read`
-and `write` on `kafka-groups` for consumer groups. For topics created at run
+and `write` on `kafka-groups` for consumer groups and on `kafka-transactions`
+for [transactions](#transactions). For topics created at run
 time it needs `observe` to see them, and `manage` to create and delete them.
 
 `--compression raw|lz4|zstd` picks how the gateway's APPENDs are stored,
@@ -59,8 +60,9 @@ It does not depend on how producers compress their batches.
 default. The gateway hands each connection it accepts to the next worker,
 where it stays. A worker takes 1024 connections. More wait, which the gateway
 logs, and time out in the client unless others close in time. The gateway
-raises its limit of open files to the hard limit for them. Consumer groups keep
-a thread of their own, which every worker sends its group requests to.
+raises its limit of open files to the hard limit for them. Consumer groups and
+transactions keep a thread of their own, which every worker sends their requests
+to.
 
 The certificate and key files are PEM. The certificate comes first in its file,
 then those that lead to a root. The gateway looks for changed files every
@@ -78,7 +80,8 @@ admin makes the gateways' principal, then one for each user:
 ```sh
 ozzy-admin --config deployment.toml --broker broker-1 --key admin.key \
   set-principal gateways --public-key '<printed by ozzy keygen>' --gateway \
-  --read '*' --read kafka-groups --write '*' --write kafka-groups \
+  --read '*' --read kafka-groups --read kafka-transactions \
+  --write '*' --write kafka-groups --write kafka-transactions \
   --manage '*' --observe
 ozzy-admin --config deployment.toml --broker broker-1 --key admin.key \
   set-principal billing --password-file billing.password \
@@ -98,22 +101,24 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 - `--gateway` lets the gateways' principal list the users. Each gateway asks its
   broker once a second.
 - The gateway also needs every right that any of its users has. A user can do
-  no more than both allow. `*` does not cover `kafka-groups`, which only the
-  gateways should have rights on.
+  no more than both allow. `*` does not cover `kafka-groups` and
+  `kafka-transactions`, which only the gateways should have rights on.
 
 | Right | Requests |
 | --- | --- |
-| `write` | Produce |
-| `read` | Fetch, `ListOffsets`, and the topics of `OffsetCommit`, `OffsetFetch`, and `OffsetDelete` |
+| `write` | Produce, and the topics of `AddPartitionsToTxn` |
+| `read` | Fetch, `ListOffsets`, and the topics of `OffsetCommit`, `TxnOffsetCommit`, `OffsetFetch`, and `OffsetDelete` |
 | `manage` | `CreateTopics`, `CreatePartitions`, `DeleteTopics`, `AlterConfigs`, `IncrementalAlterConfigs` |
 | any of these on a topic | Metadata, `DescribeConfigs` |
 | a `--group` pattern that covers the group | Every request about a consumer group |
-| none | `ApiVersions`, `InitProducerId`, `DescribeCluster` |
+| a `--group` pattern that covers the transactional ID | Every request about a transaction |
+| none | `ApiVersions`, `InitProducerId` without a transactional ID, `DescribeCluster` |
 
 - A topic without the right answers error 29, whether or not it exists. It is
   not in the list of every topic. Deleting it by ID answers error 100, as for no
   topic's ID.
-- A group without the right answers error 30 and is not listed.
+- A group without the right answers error 30 and is not listed. A transactional
+  ID without it answers error 53.
 - When a user's principal changes in any way or is removed, its connections
   close. Clients connect again, under the new rights.
 - Without a list from its broker for 30 to 35 seconds, the gateway closes every
@@ -189,6 +194,10 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 | `CreateTopics` (19) | 0 to 7 |
 | `DeleteTopics` (20) | 0 to 6 |
 | `InitProducerId` (22) | 0 to 5 |
+| `AddPartitionsToTxn` (24) | 0 to 3, with transactions |
+| `AddOffsetsToTxn` (25) | 0 to 3, with transactions |
+| `EndTxn` (26) | 0 to 3, with transactions |
+| `TxnOffsetCommit` (28) | 0 to 3, with transactions |
 | `DescribeConfigs` (32) | 0 to 4 |
 | `AlterConfigs` (33) | 0 to 2 |
 | `SaslAuthenticate` (36) | 0 to 2, with users |
@@ -201,6 +210,7 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 - A version is listed once a test covers it.
 - "With groups": only when the deployment has a groups topic. Without
   one these APIs are not listed and close the connection.
+- "With transactions": only when it has a transactions topic too.
 - "With users": only when users sign in. Once a client has, they close its
   connection.
 - An `ApiVersions` request of another version gets the version 0 answer
@@ -242,16 +252,16 @@ owns how it is stored.
 | A batch over 8 MiB decoded, or over 32,768 records | 10 |
 | `acks` other than -1, 0, 1 | 21 |
 | Batch of an older format | 43 |
-| Transactional or control batch | 48 |
-| Request with a transactional ID | 53 |
+| Control batch, or a transactional batch in a request without a transactional ID | 48 |
+| Request with a transactional ID, without a transactions topic | 53 |
 | Batch compressed with a codec Kafka does not define | 76 |
 | No batch, several batches, or an empty one | 87 |
 
 - A refused batch appends nothing. Other partitions of the request are
   not affected. A producer splits a batch refused with error 10 and
   sends the halves.
-- `InitProducerId` gives a random positive ID with epoch 0. With a
-  transactional ID it answers error 53.
+- `InitProducerId` gives a random positive ID with epoch 0. For one with a
+  transactional ID see [transactions](#transactions).
 - An idempotent producer's records get message IDs derived from producer
   ID, epoch, and sequence. On a topic with deduplication a retried batch
   is stored once, through any gateway. On any other topic a retry can
@@ -279,11 +289,12 @@ owns how it is stored.
   with leader epoch -1 and no producer. The first record of an answer
   comes even when it is larger than the bounds, as Kafka sends it.
 - The high watermark is the confirmed end the reader knows. Records past
-  it are never served. The last stable offset is the same; the log start
-  offset is -1.
+  it are never served. The last stable offset is the same, since a topic has
+  no records of open transactions; the log start offset is -1.
 - There are no fetch sessions: the answer's session ID is 0, and each
-  Fetch names its partitions in full. The isolation level, rack, and
-  leader epochs in a request are not checked.
+  Fetch names its partitions in full. The rack and leader epochs in a request
+  are not checked, and every consumer gets what one with
+  `isolation.level=read_committed` does.
 
 | Answer | Error |
 | --- | --- |
@@ -475,6 +486,61 @@ default:
 | Metadata of one committed offset | 4,096 bytes. Longer gets error 12 |
 | Wait for the brokers to take a `kafka-groups` record, and again to confirm it | 15 s each. Past it the request gets error 15; the record may still land |
 | Records of one `kafka-groups` partition | An eighth of its `max_bytes`, 8 MiB for 64 MiB. A new offset beyond that gets error -1 |
+
+## Transactions
+
+The gateways keep transactions in the topic `kafka-transactions`. Declare it in
+the deployment TOML, beside the groups topic. Without it the gateway refuses
+transactional producers and says so at start. Kafka clients cannot list, read,
+or write it.
+
+```toml
+[topics.kafka-transactions]
+partitions = 16
+segment_bytes = 67_108_864       # 64 MiB
+max_append_bytes = 1_048_576     # 1 MiB
+
+[topics.kafka-transactions.retention]
+max_bytes = 536_870_912          # 512 MiB: 8 segments
+```
+
+- What a transaction sends is stored in this topic first. `EndTxn` with a commit
+  has the gateway write it to its topics and commit the offsets, and is answered
+  once all of that is stored. An aborted transaction never reaches a topic.
+- So no reader sees a record of an open or aborted transaction, native readers
+  included, and none has to wait for open transactions. A consumer needs no
+  `isolation.level`.
+- Each transactional record is written twice. It becomes visible at the commit,
+  not when it was sent, so its offset is not known before: Produce answers with
+  offset -1.
+- A commit takes longer the more the transaction sent. Kafka clients wait
+  `max.block.ms` (60 s) for it and then ask again.
+- `max_bytes` holds what is sent within transactions, committed or not. One whose
+  first record has half of it behind it in the partition is aborted. Give it at
+  least twice of what all transactions of a partition send in the time that the
+  longest is open.
+- A transactional ID's coordinator is the gateway beside the leader of its
+  partition of `kafka-transactions`. When the leader moves, the gateway beside
+  the new one goes on with its transactions, also one that was half-way to its
+  topics.
+- A new producer with an ID fences the one before: its requests answer error 90,
+  or 47 in older versions, and what it still sends is ignored.
+- On topics with deduplication each record of a transaction is stored once, also
+  when the coordinator moves during the commit. On others some can be stored
+  twice then.
+- Topics that were deleted before the commit are left out of it.
+- Transactions of KIP-890, where a client leaves out `AddPartitionsToTxn`, are not
+  offered. Kafka 4 clients use the older ones then.
+- [doc/KAFKA.md](../../doc/KAFKA.md#transactions-topic) owns the records.
+
+| Transaction bound | Default |
+| --- | --- |
+| Timeout a producer may ask for | 15 min. More answers error 50 |
+| Transactional IDs of one `kafka-transactions` partition | 65,536. A new one beyond that gets error 15 |
+| Time an ID is kept without transactions | 7 days |
+| Wait for a decision, or for the end of the ID's last transaction | 5 s. Past it the request gets error 51, and the client asks again |
+| Transactions brought to their topics at once | 32 |
+| Record bytes | 1 MiB less the staged record's header: the names of its ID and topic, and 28 bytes |
 
 ## Clients
 

@@ -14,9 +14,13 @@ mod threads;
 
 use crate::cluster::{Brokers, Cluster, View};
 use crate::coordinator::Limits;
+use crate::declared::Declared;
 use crate::groups::answering::{Answering, Bound, Bounds};
-use crate::groups::{Groups, Keeping, asking::Asking, topic::Declared};
+use crate::groups::{Groups, asking::Asking};
+use crate::leading::Keeping;
 use crate::server::signin::Signing;
+use crate::transactions::{COPIES, Rules, Transactions, ledger};
+use crate::writing::Sending;
 use crate::{Settings, server, tls::Files, users::Directory, writers::Producing};
 use entrance::Entrance;
 use ozzy::{
@@ -61,20 +65,47 @@ const READER_QUEUE: usize = 4;
 /// confirmed.
 const DECODED_BYTES: usize = 64 * 1024 * 1024;
 
-/// How the gateway keeps the groups of the groups topic `declared`,
-/// writing them as `writer` says.
-fn keeping(declared: &Declared, writer: &SharedTopicWriterConfig) -> Keeping {
+/// Writers of a partition besides the workers' in a gateway with transactions:
+/// one that brings them to their topics, and one of the topic that keeps them.
+const TRANSACTIONAL: usize = 2;
+
+/// How the gateway keeps the partitions of a topic of its own, writing them as
+/// `writer` says and looking after them every `sweep`.
+fn keeping(writer: &SharedTopicWriterConfig, sweep: Duration) -> Keeping {
     Keeping {
-        limits: Limits {
-            retention_bytes: declared.max_bytes.unwrap_or_default(),
-            record_bytes: writer.limits.max_record_bytes,
-            ..Limits::default()
+        sending: Sending {
+            writer: writer.clone(),
+            retry: RetryPolicy::default(),
+            wait: Duration::from_secs(15),
         },
-        writer: writer.clone(),
-        retry: RetryPolicy::default(),
         load_wait: Duration::from_secs(60),
-        store_wait: Duration::from_secs(15),
-        sweep: Duration::from_secs(60),
+        sweep,
+    }
+}
+
+/// The bounds of the groups in the topic `declared`, with records of at most
+/// `record_bytes`.
+fn limits(declared: &Declared, record_bytes: usize) -> Limits {
+    Limits {
+        retention_bytes: declared.max_bytes.unwrap_or_default(),
+        record_bytes,
+        ..Limits::default()
+    }
+}
+
+/// How the gateway keeps transactions in the topic `declared`, and brings them
+/// to their topics as `copying` says.
+fn rules(declared: &Declared, copying: Producing) -> Rules {
+    Rules {
+        limits: ledger::Limits {
+            ids: 65_536,
+            idle: Duration::from_hours(24 * 7),
+            retention_bytes: declared.max_bytes.unwrap_or_default(),
+        },
+        max_timeout: Duration::from_mins(15),
+        wait: Duration::from_secs(5),
+        keeping: keeping(&copying.writer, Duration::from_secs(1)),
+        copying,
     }
 }
 
@@ -86,7 +117,9 @@ pub struct Gateway {
     /// How each worker appends.
     producing: Producing,
     /// Without a groups topic, none.
-    keeping: Option<Keeping>,
+    groups: Option<Declared>,
+    /// Without a transactions topic, none.
+    transactions: Option<Declared>,
     local: NodeId,
     /// The admin endpoint of the gateway's broker, if it has one.
     admin: Option<Address>,
@@ -127,7 +160,17 @@ impl Gateway {
         // leaves room for those still closing. Each worker writes to a
         // partition as a producer of its own.
         let partitions = settings.partitions.max(1);
-        let consumers = (2 * READERS).div_ceil(partitions);
+        let own =
+            |topic: &Option<Declared>| topic.as_ref().map_or(0, |topic| topic.partitions as usize);
+        let (kept, count) = match own(&settings.transactions) {
+            0 => (own(&settings.groups), count),
+            // It may read each partition that it brings something to first.
+            staged => (
+                own(&settings.groups) + staged + COPIES,
+                count + TRANSACTIONAL,
+            ),
+        };
+        let consumers = (2 * (READERS + kept)).div_ceil(partitions);
         let config = Config::new(
             settings.target.clone(),
             [PACKET_BYTES, PACKET_BYTES, RECORDS, PARTS, RECORDS, PARTS],
@@ -147,9 +190,8 @@ impl Gateway {
             view.local,
             view.cluster.clone(),
         )?;
-        let keeping = (settings.groups).map(|declared| keeping(&declared, &config.writer));
         // The rest of a worker's room for writers is for the groups topic.
-        let kept = (settings.groups.as_ref()).map_or(0, |topic| topic.partitions as usize);
+        let kept = own(&settings.groups);
         let producing = Producing {
             writer: config.writer,
             retry: RetryPolicy::default(),
@@ -157,13 +199,14 @@ impl Gateway {
             wait: Duration::from_secs(30),
             batch_bytes: BATCH_BYTES,
             batch_records: BATCH_RECORDS,
-            decoded_bytes: DECODED_BYTES / count,
+            decoded_bytes: DECODED_BYTES / workers.get(),
         };
         Ok(Self {
             links,
             view,
             producing,
-            keeping,
+            groups: settings.groups,
+            transactions: settings.transactions,
             local: settings.node,
             admin: settings.admin.clone(),
             users: settings.users.clone(),
@@ -175,7 +218,7 @@ impl Gateway {
     /// Whether the gateway serves consumer groups: only with a groups
     /// topic.
     pub const fn grouped(&self) -> bool {
-        self.keeping.is_some()
+        self.groups.is_some()
     }
 
     /// Serve the Kafka clients `listener` accepts, and keep the groups, on
@@ -190,8 +233,8 @@ impl Gateway {
         let outstanding = limits.connections * limits.pipelined;
         let entrance = self.entrance().await?;
         let mut threads = Threads::default();
-        let groups = match &self.keeping {
-            Some(keeping) => {
+        let groups = match &self.groups {
+            Some(declared) => {
                 let bounds = Bounds {
                     request_topics: limits.request_topics,
                     request_partitions: limits.request_partitions,
@@ -200,10 +243,7 @@ impl Gateway {
                     leader_wait: self.view.leader_wait,
                 };
                 let users = entrance.directory();
-                Some(
-                    self.keep(&mut threads, keeping.clone(), users, bounds)
-                        .await?,
-                )
+                Some(self.keep(&mut threads, declared, users, bounds).await?)
             }
             None => None,
         };
@@ -253,12 +293,12 @@ impl Gateway {
         }
     }
 
-    /// Start the owner of the groups on a thread, kept as `keeping` says, for
-    /// `users`. Gives where workers connect.
+    /// Start the owner of the groups in topic `declared`, and of the
+    /// transactions, on a thread, for `users`. Gives where workers connect.
     async fn keep(
         &self,
         threads: &mut Threads,
-        keeping: Keeping,
+        declared: &Declared,
         users: Option<Directory>,
         bounds: Bounds,
     ) -> io::Result<Endpoint> {
@@ -267,11 +307,17 @@ impl Gateway {
             .map_err(io::Error::other)?;
         let endpoint = bound.endpoint.clone();
         let (links, view, local) = (self.links.clone(), self.view.clone(), self.local);
+        let writer = &self.producing.writer;
+        let limits = limits(declared, writer.limits.max_record_bytes);
+        let keeping = keeping(writer, Duration::from_secs(60));
+        let rules = (self.transactions).map(|declared| rules(&declared, self.producing.clone()));
         threads.spawn("kafka/groups", move || async move {
             let brokers = Brokers::new(links.clone(), &view.gateways, view.local, view.cluster);
             let brokers = brokers.map_err(|failure| failure.to_string())?;
-            let groups = Groups::new(links, local, keeping);
-            match Answering::new(&groups, &brokers, users, bound, bounds)
+            let groups = Groups::new(links.clone(), local, limits, keeping);
+            let transactions = rules.map(|rules| Transactions::new(links, local, rules));
+            let kept = (&groups, transactions.as_ref());
+            match Answering::new(kept, &brokers, users, bound, bounds)
                 .serve()
                 .await {}
         })?;
