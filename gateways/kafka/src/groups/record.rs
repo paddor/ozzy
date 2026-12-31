@@ -323,7 +323,23 @@ pub fn read(parts: &[Bytes]) -> Result<Option<Said>, Malformed> {
         Some(Ok(offset)) => Some(u64::from_be_bytes(offset)),
         Some(Err(_)) => return Err(Malformed),
     };
-    let key = match reader.i8()?.cast_unsigned() {
+    let key = read_key(&mut reader)?;
+    if reader.remaining() != 0 {
+        return Err(Malformed);
+    }
+    let value = match parts.get(1) {
+        None => None,
+        Some(value) => Some(read_value(&key, value)?),
+    };
+    Ok(Some(Said {
+        key,
+        value,
+        repeats,
+    }))
+}
+
+fn read_key(reader: &mut Reader<'_>) -> Result<Key, Malformed> {
+    Ok(match reader.i8()?.cast_unsigned() {
         GROUP => Key::Group(reader.string(false)?.to_owned()),
         OFFSET => Key::Offset(OffsetKey {
             group: reader.string(false)?.to_owned(),
@@ -341,20 +357,13 @@ pub fn read(parts: &[Bytes]) -> Result<Option<Said>, Malformed> {
             producer: reader.i64()?,
         }),
         _ => return Err(Malformed),
-    };
-    if reader.remaining() != 0 {
-        return Err(Malformed);
-    }
-    let said = |value| Said {
-        key: key.clone(),
-        value,
-        repeats,
-    };
-    let Some(value) = parts.get(1) else {
-        return Ok(Some(said(None)));
-    };
+    })
+}
+
+/// What `value` says of `key`.
+fn read_value(key: &Key, value: &[u8]) -> Result<Value, Malformed> {
     let mut reader = Reader::new(value);
-    let value = match &key {
+    let value = match key {
         Key::Group(group) => Value::Group(read_image(group.clone(), &mut reader)?),
         Key::Offset(_) => Value::Offset(read_offset(&mut reader)?),
         Key::Pending(_) => Value::Pending(Pending {
@@ -371,7 +380,7 @@ pub fn read(parts: &[Bytes]) -> Result<Option<Said>, Malformed> {
     if reader.remaining() != 0 {
         return Err(Malformed);
     }
-    Ok(Some(said(Some(value))))
+    Ok(value)
 }
 
 fn read_offset(reader: &mut Reader<'_>) -> Result<Committed, Malformed> {

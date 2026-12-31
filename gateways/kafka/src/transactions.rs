@@ -28,9 +28,10 @@ use copying::Copier;
 use futures::{StreamExt, stream::FuturesUnordered};
 use ledger::{Asked, Ledger, Limits};
 use ozzy::{BrokerLinks, MessageId, NodeId};
+use ozzy_io::signal::DataSignal;
 use producer::{By, Ended, Init, Producer, Step};
 use std::{convert::Infallible, pin::pin, rc::Rc, time::Duration};
-use tokio::{sync::Notify, time::Instant};
+use tokio::time::Instant;
 
 /// The topic that holds what transactions are at. Every gateway uses the same.
 pub const NAME: &str = ozzy_proto::access::KAFKA_TRANSACTIONS_TOPIC;
@@ -67,7 +68,7 @@ pub struct Transactions {
     leading: Leading<Ledger>,
     copier: Copier,
     /// Told of transactions that ended.
-    work: Rc<Notify>,
+    work: Rc<DataSignal>,
 }
 
 impl Transactions {
@@ -160,17 +161,18 @@ impl Transactions {
         let mut run = pin!(self.leading.run(make));
         let mut concluding = FuturesUnordered::new();
         loop {
-            self.leading.each(|number, load, ledger| {
+            let mut take = |number, load, ledger: &mut Ledger| {
                 while concluding.len() < COPIES
                     && let Some(ended) = ledger.work()
                 {
                     concluding.push(self.conclude(number, load, ended));
                 }
-            });
+            };
+            self.work.drain(|| self.leading.each(&mut take));
             tokio::select! {
                 never = &mut run => match never {},
                 Some(()) = concluding.next() => {}
-                () = self.work.notified() => {}
+                () = self.work.ready() => {}
             }
         }
     }

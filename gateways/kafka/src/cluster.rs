@@ -371,12 +371,11 @@ impl Cluster {
             let refused = refused.or((!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED));
             let mut partitions = Vec::with_capacity(asked.len());
             for partition in asked {
-                let admitted = match refused {
-                    Some(code) => Err(code),
-                    None => {
-                        let to = (*name, request.transaction);
-                        self.admit(to, partition, deadline).await
-                    }
+                let admitted = if let Some(code) = refused {
+                    Err(code)
+                } else {
+                    let to = (*name, request.transaction);
+                    self.admit(to, partition, deadline).await
                 };
                 partitions.push((partition.index, admitted));
             }

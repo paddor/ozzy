@@ -31,27 +31,15 @@ impl Transactions {
             }
             Api::AddPartitionsToTxn => {
                 let asked = AddPartitions::read(reader, version, most)?;
-                let refused = |topic: &str| {
-                    let known = !crate::own(topic);
-                    if !known {
-                        Some(error::UNKNOWN_TOPIC_OR_PARTITION)
-                    } else if rights.allows(TopicRight::Write, topic) {
-                        None
-                    } else {
-                        Some(error::TOPIC_AUTHORIZATION_FAILED)
-                    }
-                };
-                let all = asked
-                    .topics
-                    .iter()
-                    .all(|(topic, _)| refused(topic).is_none());
+                let mut topics = asked.topics.iter();
+                let all = topics.all(|(topic, _)| refused(rights, topic).is_none());
                 let code = match allowed(rights, asked.id) {
                     Err(code) => code,
                     Ok(()) if all => self.open(asked.id, asked.by, None).await,
                     Ok(()) => error::OPERATION_NOT_ATTEMPTED,
                 };
                 let codes = |topic: &str| match code {
-                    error::OPERATION_NOT_ATTEMPTED => refused(topic).unwrap_or(code),
+                    error::OPERATION_NOT_ATTEMPTED => refused(rights, topic).unwrap_or(code),
                     _ => code,
                 };
                 request::write_partitions(writer, version, &asked.topics, codes);
@@ -78,6 +66,15 @@ impl Transactions {
         }
         Ok(())
     }
+}
+
+/// Why a client with `rights` cannot write to `topic` in a transaction, if so.
+fn refused(rights: &Rights, topic: &str) -> Option<i16> {
+    if crate::own(topic) {
+        return Some(error::UNKNOWN_TOPIC_OR_PARTITION);
+    }
+    let allowed = rights.allows(TopicRight::Write, topic);
+    (!allowed).then_some(error::TOPIC_AUTHORIZATION_FAILED)
 }
 
 /// Refuses the transactional ID `id` unless a client with `rights` may use it.

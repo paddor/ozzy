@@ -1,7 +1,7 @@
 //! Kafka transactions through the listener, on real brokers.
 
 use super::groups::offsets::commit_of;
-use super::groups::{OPEN, fresh, group_limits, keeping, serve_grouped, with_own_topics};
+use super::groups::{OPEN, declare, fresh, group_limits, keeping, serve_grouped, with_own_topics};
 use super::produce::{sample, stored};
 use super::*;
 use crate::api::tests::{advertised_with_groups, with_transactions as with_apis};
@@ -132,7 +132,8 @@ impl Transactional {
     }
 
     async fn put(&mut self, partition: usize, batch: &[u8]) -> (i16, i64) {
-        let topics: [Asked<'_>; 1] = [(TOPIC, vec![(partition as i32, Some(batch))])];
+        let partition = i32::try_from(partition).unwrap();
+        let topics: [Asked<'_>; 1] = [(TOPIC, vec![(partition, Some(batch))])];
         let settings = (Some(ID), sentinel::ACKS_ALL, 15_000);
         let answer = self.client.produce_with(9, settings, &topics).await;
         (answer[0].1[0].error, answer[0].1[0].base_offset)
@@ -634,6 +635,33 @@ impl Program<'_> {
         }
     }
 
+    /// A connection to the gateway beside the leader of partition 0.
+    async fn leader(&self) -> Client {
+        let mut client = Client::connect(self.addresses[0]).await;
+        loop {
+            let known = client.metadata(9, Some(&[TOPIC])).await;
+            let partitions = &known.topics[0].partitions;
+            let leader = partitions.iter().find(|given| given.index == 0);
+            let leader = leader.and_then(|given| usize::try_from(given.leader).ok());
+            if let Some(leader) = leader {
+                return Client::connect(self.addresses[leader]).await;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The offset after the last record of partition 0.
+    async fn latest(&self) -> i64 {
+        loop {
+            let asked = [(TOPIC, vec![(0, sentinel::LATEST_TIMESTAMP)])];
+            let listed = self.leader().await.list(6, &asked).await;
+            if listed[0].error == error::NONE {
+                return listed[0].offset;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Send `records` for partition 0 until they are taken.
     async fn send(&mut self, records: &[Sent]) {
         let producer = Producer {
@@ -644,16 +672,7 @@ impl Program<'_> {
         let batch = encode(Some(producer), 0x10, 1, records);
         self.next = after(self.next, records.len());
         loop {
-            let mut client = Client::connect(self.addresses[0]).await;
-            let known = client.metadata(9, Some(&[TOPIC])).await;
-            let partitions = &known.topics[0].partitions;
-            let leader = partitions.iter().find(|given| given.index == 0);
-            let leader = leader.and_then(|given| usize::try_from(given.leader).ok());
-            let Some(leader) = leader else {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                continue;
-            };
-            let mut client = Client::connect(self.addresses[leader]).await;
+            let mut client = self.leader().await;
             let topics: [Asked<'_>; 1] = [(TOPIC, vec![(0, Some(&batch[..]))])];
             let settings = (Some(ID), sentinel::ACKS_ALL, 2000);
             let answer = client.produce_with(9, settings, &topics).await;
@@ -666,12 +685,28 @@ impl Program<'_> {
     }
 }
 
+/// [`brokers`], three of them, whose test topic has deduplication. When a
+/// coordinator loses its partition during a commit, it and the next one may both
+/// write the records, with the same IDs.
+async fn deduplicating() -> ozzy_sim::broker::Cluster {
+    ozzy_sim::broker::Cluster::configured(DeploymentMode::Three, None, |config| {
+        declare(config, &[(GROUPS, 2), (TRANSACTIONS, 2)]);
+        let orders = config.topics.get_mut(TOPIC).unwrap();
+        orders.deduplication = Some(ozzy_config::TopicDeduplication {
+            window_millis: 60_000,
+            max_entries: 4096,
+            max_bytes: 16 * 1024 * 1024,
+        });
+    })
+    .await
+}
+
 /// Each round of a program reads up to an offset, writes what it made of that,
 /// and commits both. The broker beside its coordinator is cut off at another
 /// step each time. Every round counts once.
 #[tokio::test(flavor = "current_thread")]
 async fn each_transaction_counts_once_while_its_coordinator_changes() {
-    let (fixture, _listener) = fixture(brokers(DeploymentMode::Three).await).await;
+    let (fixture, _listener) = fixture(deduplicating().await).await;
     with_three(&fixture, async |addresses| {
         let by = Cell::new(None);
         let mut program = Program {
@@ -728,14 +763,17 @@ async fn each_transaction_counts_once_while_its_coordinator_changes() {
             let stable = async |client: &mut Client| {
                 known.set(client.stable().await);
                 match known.get().0 {
-                    error::UNSTABLE_OFFSET_COMMIT => vec![error::COORDINATOR_NOT_AVAILABLE],
-                    error::COORDINATOR_LOAD_IN_PROGRESS => vec![error::COORDINATOR_NOT_AVAILABLE],
+                    error::UNSTABLE_OFFSET_COMMIT | error::COORDINATOR_LOAD_IN_PROGRESS => {
+                        vec![error::COORDINATOR_NOT_AVAILABLE]
+                    }
                     code => vec![code],
                 }
             };
             program.ask((GROUP, membership::GROUP_KEY), stable).await;
             assert_eq!(known.get(), (error::NONE, offset), "round {round}");
         }
+        let latest = usize::try_from(program.latest().await);
+        assert_eq!(latest, Ok(expected.len()), "none twice");
     })
     .await;
     fixture.shutdown().await;

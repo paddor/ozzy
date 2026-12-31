@@ -126,7 +126,7 @@ impl Log {
 }
 
 fn ledger() -> Ledger {
-    Ledger::new(LIMITS, Rc::new(Notify::new()))
+    Ledger::new(LIMITS, Rc::default())
 }
 
 const fn by(producer: i64, epoch: i16) -> By {

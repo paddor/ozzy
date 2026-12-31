@@ -89,12 +89,12 @@ pub fn write_partitions(
 ) {
     let flexible = Api::AddPartitionsToTxn.flexible(version);
     writer.i32(0);
-    let coded = |(name, partitions): &(&str, Vec<i32>)| {
+    let answered = |(name, partitions): &(&str, Vec<i32>)| {
         let code = code(Api::AddPartitionsToTxn, version, Some(codes(name)));
         let partitions = partitions.iter().map(|partition| (*partition, code));
         ((*name).to_owned(), partitions.collect())
     };
-    let topics: Vec<(String, Vec<(i32, i16)>)> = topics.iter().map(coded).collect();
+    let topics: Vec<(String, Vec<(i32, i16)>)> = topics.iter().map(answered).collect();
     writer.topics(flexible, &topics, |writer, &(partition, code)| {
         writer.i32(partition);
         writer.i16(code);

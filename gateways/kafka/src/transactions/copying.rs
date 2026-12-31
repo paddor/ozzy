@@ -160,7 +160,7 @@ impl Copier {
     }
 
     /// Where the records of `ended` go.
-    async fn targets<'t>(&self, ended: &'t Ended) -> Result<Partitions<Target>, String> {
+    async fn targets(&self, ended: &Ended) -> Result<Partitions<Target>, String> {
         let mut targets = Partitions::new();
         for (topic, spans) in &ended.transaction.spans {
             let mut partitions = BTreeMap::new();

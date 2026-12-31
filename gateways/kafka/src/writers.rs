@@ -229,9 +229,11 @@ impl Writers {
             Target::Topic(name, led) => (*name, *led),
             Target::Staged(staging) => (transactions::NAME, staging.led),
         };
-        let mut admitted = self.append(name, led, inputs, deadline).await?;
-        admitted._charged = Some(charged);
-        Ok(admitted)
+        let admitted = self.append(name, led, inputs, deadline).await?;
+        Ok(Admitted {
+            _charged: Some(charged),
+            ..admitted
+        })
     }
 
     /// Admit `inputs` to the partition `led` of topic `name`, in order and

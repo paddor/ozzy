@@ -187,8 +187,8 @@ fn live_records_are_bounded_for_new_keys_only() {
     let mut store = Store::default();
     let first = Some(Value::Offset(at(1)));
     load(&mut store, 0, Key::Offset(key(0)), first, 100);
-    let offsets = [0, 1].map(|slot| {
-        let key = Key::Offset(key(slot as i32));
+    let offsets = [(0, 0), (1, 1)].map(|(slot, partition)| {
+        let key = Key::Offset(key(partition));
         (slot, key, Value::Offset(at(2)))
     });
     let committing = store.commit(offsets.into(), vec![error::NONE; 2], 10);
@@ -290,9 +290,9 @@ fn pending_key(producer: i64, partition: i32) -> Key {
     })
 }
 
-fn pending(offset: i64) -> Option<Value> {
+fn pending(offset: i64) -> Value {
     let offset = at(offset);
-    Some(Value::Pending(Pending { epoch: 0, offset }))
+    Value::Pending(Pending { epoch: 0, offset })
 }
 
 fn mark_key(producer: i64) -> Key {
@@ -300,13 +300,13 @@ fn mark_key(producer: i64) -> Key {
     Key::Mark(MarkKey { group, producer })
 }
 
-fn mark(number: u64, committed: bool) -> Option<Value> {
-    Some(Value::Mark(Mark {
+fn mark(number: u64, committed: bool) -> Value {
+    Value::Mark(Mark {
         number,
         epoch: 0,
         committed,
         time: 0,
-    }))
+    })
 }
 
 /// How many offsets wait for the mark of `producer`.
@@ -327,34 +327,34 @@ fn a_mark_settles_the_offsets_before_it() {
         Some(Value::Offset(at(1))),
         10,
     );
-    load(&mut store, 1, pending_key(7, 0), pending(5), 10);
-    load(&mut store, 2, pending_key(7, 1), pending(6), 10);
-    load(&mut store, 3, pending_key(8, 0), pending(9), 10);
+    load(&mut store, 1, pending_key(7, 0), Some(pending(5)), 10);
+    load(&mut store, 2, pending_key(7, 1), Some(pending(6)), 10);
+    load(&mut store, 3, pending_key(8, 0), Some(pending(9)), 10);
     assert_eq!((stored(&store, 0), stored(&store, 1)), (Some(1), None));
     // Another producer's offsets keep waiting.
-    assert!(load(&mut store, 4, mark_key(7), mark(3, true), 10));
+    assert!(load(&mut store, 4, mark_key(7), Some(mark(3, true)), 10));
     assert_eq!((stored(&store, 0), stored(&store, 1)), (Some(5), Some(6)));
     assert_eq!((waiting(&store, 7), waiting(&store, 8)), (0, 1));
     // Aborted, they are gone.
-    assert!(load(&mut store, 5, mark_key(8), mark(2, false), 10));
+    assert!(load(&mut store, 5, mark_key(8), Some(mark(2, false)), 10));
     assert_eq!((stored(&store, 0), waiting(&store, 8)), (Some(5), 0));
     // Those of the next transaction wait for its own mark.
-    load(&mut store, 6, pending_key(7, 0), pending(7), 10);
+    load(&mut store, 6, pending_key(7, 0), Some(pending(7)), 10);
     assert_eq!((stored(&store, 0), waiting(&store, 7)), (Some(5), 1));
 }
 
 #[test]
 fn only_the_first_mark_with_a_number_counts() {
     let mut store = Store::default();
-    load(&mut store, 0, pending_key(7, 0), pending(5), 10);
-    assert!(load(&mut store, 1, mark_key(7), mark(3, true), 10));
-    load(&mut store, 2, pending_key(7, 0), pending(6), 10);
+    load(&mut store, 0, pending_key(7, 0), Some(pending(5)), 10);
+    assert!(load(&mut store, 1, mark_key(7), Some(mark(3, true)), 10));
+    load(&mut store, 2, pending_key(7, 0), Some(pending(6)), 10);
     // The gateway that coordinated the transaction before says the same, or
     // something about an even older one.
-    assert!(!load(&mut store, 3, mark_key(7), mark(3, true), 10));
-    assert!(!load(&mut store, 4, mark_key(7), mark(2, false), 10));
+    assert!(!load(&mut store, 3, mark_key(7), Some(mark(3, true)), 10));
+    assert!(!load(&mut store, 4, mark_key(7), Some(mark(2, false)), 10));
     assert_eq!((stored(&store, 0), waiting(&store, 7)), (Some(5), 1));
-    assert!(load(&mut store, 5, mark_key(7), mark(6, true), 10));
+    assert!(load(&mut store, 5, mark_key(7), Some(mark(6, true)), 10));
     assert_eq!((stored(&store, 0), waiting(&store, 7)), (Some(6), 0));
 }
 
@@ -363,11 +363,11 @@ fn only_the_first_mark_with_a_number_counts() {
 #[test]
 fn offsets_and_marks_count_in_the_partition_s_order() {
     let mut store = Store::default();
-    let slots = |offset| vec![(0, pending_key(7, 0), pending(offset).unwrap())];
+    let slots = |offset| vec![(0, pending_key(7, 0), pending(offset))];
     let first = store.commit(slots(5), vec![error::NONE], u64::MAX);
     let sent = store.take(RETENTION, usize::MAX);
     // The mark is read before the write that it follows is confirmed.
-    assert!(load(&mut store, 1, mark_key(7), mark(3, true), 10));
+    assert!(load(&mut store, 1, mark_key(7), Some(mark(3, true)), 10));
     assert_eq!(stored(&store, 0), None);
     store.written(sent[0].id, Some(0));
     assert_eq!(held(first).try_recv().unwrap(), [error::NONE]);
@@ -376,7 +376,7 @@ fn offsets_and_marks_count_in_the_partition_s_order() {
     let own = commit(&mut store, &[0], 8);
     let _late = store.commit(slots(9), vec![error::NONE], u64::MAX);
     let sent = store.take(RETENTION, usize::MAX);
-    assert!(load(&mut store, 4, mark_key(7), mark(6, true), 10));
+    assert!(load(&mut store, 4, mark_key(7), Some(mark(6, true)), 10));
     store.written(sent[1].id, Some(3));
     assert_eq!(stored(&store, 0), Some(9), "as of the mark");
     store.written(sent[0].id, Some(2));
@@ -400,13 +400,13 @@ fn a_repeated_record_counts_as_from_where_it_was() {
     assert_eq!(said.repeats, Some(5));
     store.written(sent[0].id, Some(90));
     // A mark that came before the repeated record, and after the first.
-    load(&mut store, 6, pending_key(7, 0), pending(2), 0);
-    load(&mut store, 7, mark_key(7), mark(1, true), 0);
+    load(&mut store, 6, pending_key(7, 0), Some(pending(2)), 0);
+    load(&mut store, 7, mark_key(7), Some(mark(1, true)), 0);
     assert_eq!(stored(&store, 0), Some(2));
     // Read back, in any order, they come to the same.
     let mut again = Store::default();
-    load(&mut again, 6, pending_key(7, 0), pending(2), 0);
-    load(&mut again, 7, mark_key(7), mark(1, true), 0);
+    load(&mut again, 6, pending_key(7, 0), Some(pending(2)), 0);
+    load(&mut again, 7, mark_key(7), Some(mark(1, true)), 0);
     assert!(!again.load(said, 90, 0));
     assert_eq!(stored(&again, 0), Some(2));
 }
@@ -416,7 +416,7 @@ fn a_repeated_record_counts_as_from_where_it_was() {
 #[test]
 fn an_offset_whose_write_fails_is_deleted() {
     let mut store = Store::default();
-    let slots = vec![(0, pending_key(7, 0), pending(5).unwrap())];
+    let slots = vec![(0, pending_key(7, 0), pending(5))];
     let mut answer = held(store.commit(slots, vec![error::NONE], u64::MAX));
     let sent = store.take(RETENTION, usize::MAX);
     store.written(sent[0].id, None);

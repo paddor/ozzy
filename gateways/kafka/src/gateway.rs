@@ -130,6 +130,25 @@ pub struct Gateway {
     runtime: WriterRuntime,
 }
 
+/// The partitions of `topic`, one of the gateway's own.
+fn own(topic: Option<Declared>) -> usize {
+    topic.map_or(0, |topic| topic.partitions as usize)
+}
+
+/// How many writers one partition may have, and how many readers there are, with
+/// this many `workers`. Each of those writes to a partition as a producer of its
+/// own.
+fn clients(settings: &Settings, workers: usize) -> (usize, usize) {
+    let (groups, staged) = (own(settings.groups), own(settings.transactions));
+    let (writers, kept) = match staged {
+        0 => (workers, groups),
+        // It may read each partition that it brings something to first.
+        _ => (workers + TRANSACTIONAL, groups + staged + COPIES),
+    };
+    // Twice as many leaves room for those still closing.
+    (writers, 2 * (READERS + kept))
+}
+
 impl Gateway {
     /// Connect to the brokers of `settings`, for `workers` connection
     /// workers. The gateway stores its APPENDs with `compression`,
@@ -156,25 +175,14 @@ impl Gateway {
             inflight_appends: Some(16),
             pending_bytes: Some(PENDING_BYTES / count),
         };
-        // Subscriptions are partitions times consumers. Twice the readers
-        // leaves room for those still closing. Each worker writes to a
-        // partition as a producer of its own.
         let partitions = settings.partitions.max(1);
-        let own =
-            |topic: &Option<Declared>| topic.as_ref().map_or(0, |topic| topic.partitions as usize);
-        let (kept, count) = match own(&settings.transactions) {
-            0 => (own(&settings.groups), count),
-            // It may read each partition that it brings something to first.
-            staged => (
-                own(&settings.groups) + staged + COPIES,
-                count + TRANSACTIONAL,
-            ),
-        };
-        let consumers = (2 * (READERS + kept)).div_ceil(partitions);
+        let (writers, readers) = clients(settings, count);
+        // Subscriptions are partitions times consumers.
+        let consumers = readers.div_ceil(partitions);
         let config = Config::new(
             settings.target.clone(),
             [PACKET_BYTES, PACKET_BYTES, RECORDS, PARTS, RECORDS, PARTS],
-            [partitions, count, consumers, READER_QUEUE],
+            [partitions, writers, consumers, READER_QUEUE],
             Duration::from_secs(5),
             batching,
         )?;
@@ -191,7 +199,7 @@ impl Gateway {
             view.cluster.clone(),
         )?;
         // The rest of a worker's room for writers is for the groups topic.
-        let kept = own(&settings.groups);
+        let kept = own(settings.groups);
         let producing = Producing {
             writer: config.writer,
             retry: RetryPolicy::default(),
@@ -199,7 +207,7 @@ impl Gateway {
             wait: Duration::from_secs(30),
             batch_bytes: BATCH_BYTES,
             batch_records: BATCH_RECORDS,
-            decoded_bytes: DECODED_BYTES / workers.get(),
+            decoded_bytes: DECODED_BYTES / workers,
         };
         Ok(Self {
             links,

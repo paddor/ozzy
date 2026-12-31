@@ -24,20 +24,22 @@ pub(super) async fn with_own_topics(
     mode: DeploymentMode,
     own: &[(&str, u32)],
 ) -> ozzy_sim::broker::Cluster {
-    ozzy_sim::broker::Cluster::configured(mode, None, |config| {
-        for (name, partitions) in own {
-            let mut topic = config.topics["orders"].clone();
-            topic.partitions = *partitions;
-            topic.retention = ozzy_config::TopicRetention {
-                max_age_secs: None,
-                max_bytes: Some(8 * 1024 * 1024),
-            };
-            topic.deduplication = None;
-            topic.delay = None;
-            config.topics.insert((*name).to_owned(), topic);
-        }
-    })
-    .await
+    ozzy_sim::broker::Cluster::configured(mode, None, |config| declare(config, own)).await
+}
+
+/// Declare the gateways' `own` topics, with this many partitions.
+pub(super) fn declare(config: &mut ozzy_config::Deployment, own: &[(&str, u32)]) {
+    for (name, partitions) in own {
+        let mut topic = config.topics["orders"].clone();
+        topic.partitions = *partitions;
+        topic.retention = ozzy_config::TopicRetention {
+            max_age_secs: None,
+            max_bytes: Some(8 * 1024 * 1024),
+        };
+        topic.deduplication = None;
+        topic.delay = None;
+        config.topics.insert((*name).to_owned(), topic);
+    }
 }
 
 pub(super) fn keeping() -> Keeping {

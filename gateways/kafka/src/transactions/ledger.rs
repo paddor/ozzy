@@ -14,10 +14,11 @@ use crate::coordinator::OVERHEAD;
 use crate::leading::{Kept, Record, wall};
 use crate::writing::Outgoing;
 use ozzy::MessageId;
+use ozzy_io::signal::DataSignal;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 /// Bounds of a ledger.
@@ -78,7 +79,7 @@ pub struct Ledger {
     /// whether some of it may be there already.
     ended: VecDeque<(String, bool)>,
     /// Told when there are any.
-    work: Rc<Notify>,
+    work: Rc<DataSignal>,
     /// What became of transactions whose last decision is not read back yet, by
     /// ID and number.
     over: BTreeMap<String, (u64, bool)>,
@@ -86,7 +87,7 @@ pub struct Ledger {
 
 impl Ledger {
     /// A ledger without IDs that tells `work` of transactions that ended.
-    pub const fn new(limits: Limits, work: Rc<Notify>) -> Self {
+    pub const fn new(limits: Limits, work: Rc<DataSignal>) -> Self {
         Self {
             limits,
             producers: BTreeMap::new(),
@@ -275,7 +276,7 @@ impl Kept for Ledger {
     /// ended too.
     fn take_writes(&mut self) -> Vec<Outgoing> {
         if !self.ended.is_empty() {
-            self.work.notify_one();
+            self.work.mark();
         }
         std::mem::take(&mut self.queue)
     }

@@ -285,7 +285,7 @@ impl<K: Kept> Leading<K> {
     /// Run `apply` on partition `number`, if it is still served by `load`.
     pub fn at<T>(&self, number: u32, load: u64, apply: impl FnOnce(&mut K) -> T) -> Option<T> {
         match self.state.borrow_mut().led.get_mut(&number) {
-            Some(Phase::Active(lead, kept)) if lead.load == load => Some(apply(kept)),
+            Some(Phase::Active(held, kept)) if held.load == load => Some(apply(kept)),
             _ => None,
         }
     }
@@ -407,7 +407,7 @@ impl<K: Kept> Leading<K> {
                         kept.follow(now, &Record::new(record));
                     }
                 }
-                (Some(reader).filter(|_| failure.is_none()), failure)
+                (failure.is_none().then_some(reader), failure)
             }
         };
         if let Some(failure) = failure {
