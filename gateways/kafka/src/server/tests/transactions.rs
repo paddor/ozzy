@@ -64,15 +64,20 @@ fn producing() -> Producing {
 }
 
 /// Brokers with the topics that transactions need.
-async fn brokers(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
+pub(super) async fn brokers(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
     with_own_topics(mode, &[(GROUPS, 2), (TRANSACTIONS, 2)]).await
+}
+
+/// The transactions of a gateway beside broker 0 that just started.
+pub(super) fn new(fixture: &Fixture) -> Transactions {
+    let node = fixture.brokers.node(0);
+    Transactions::new(fixture.links.clone(), node, rules(producing()))
 }
 
 /// Run `test` against a gateway that just started beside broker 0.
 async fn with_transactions(fixture: &Fixture, test: impl AsyncFnOnce(SocketAddr)) {
     let groups = fresh(fixture);
-    let node = fixture.brokers.node(0);
-    let transactions = Transactions::new(fixture.links.clone(), node, rules(producing()));
+    let transactions = new(fixture);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let bounded = tokio::time::timeout(Duration::from_secs(60), test(address));
@@ -161,7 +166,7 @@ impl Client {
     }
 
     /// The producer that `InitProducerId` gives `id`, asked by `by`.
-    async fn start(&mut self, id: &str, by: Option<By>) -> Result<By, i16> {
+    pub(super) async fn start(&mut self, id: &str, by: Option<By>) -> Result<By, i16> {
         let read = |answer: &[u8]| init_answer(&mut Reader::new(answer), 4);
         let body = |writer: &mut Writer<'_>| init_body(writer, 4, Some(id), by);
         let asked = self.coordinated(Api::InitProducerId, 4, body, |answer| vec![read(answer).0]);
@@ -171,26 +176,30 @@ impl Client {
             .ok_or(code)
     }
 
-    async fn add_partitions(&mut self, by: (&str, By), topics: &[(&str, Vec<i32>)]) -> Vec<i16> {
+    pub(super) async fn add_partitions(
+        &mut self,
+        by: (&str, By),
+        topics: &[(&str, Vec<i32>)],
+    ) -> Vec<i16> {
         let body = |writer: &mut Writer<'_>| partitions_body(writer, 3, by, topics);
         let asked = self.coordinated(Api::AddPartitionsToTxn, 3, body, reads_codes);
         asked.await.1
     }
 
-    async fn add_offsets(&mut self, by: (&str, By), group: &str) -> i16 {
+    pub(super) async fn add_offsets(&mut self, by: (&str, By), group: &str) -> i16 {
         let body = |writer: &mut Writer<'_>| offsets_body(writer, 3, by, group);
         let asked = self.coordinated(Api::AddOffsetsToTxn, 3, body, one_code);
         asked.await.1[0]
     }
 
-    async fn end(&mut self, id: &str, by: By, commit: bool) -> i16 {
+    pub(super) async fn end(&mut self, id: &str, by: By, commit: bool) -> i16 {
         let body = |writer: &mut Writer<'_>| end_body(writer, 3, (id, by), commit);
         let asked = self.coordinated(Api::EndTxn, 3, body, one_code);
         asked.await.1[0]
     }
 
     /// The codes of a `TxnOffsetCommit` of `commit`.
-    async fn commit_with(&mut self, id: &str, commit: &Commit<'_>) -> Vec<i16> {
+    pub(super) async fn commit_with(&mut self, id: &str, commit: &Commit<'_>) -> Vec<i16> {
         let body = transactional_request(3, id, commit);
         let body = |writer: &mut Writer<'_>| writer.raw(&body);
         let asked = self.coordinated(Api::TxnOffsetCommit, 3, body, reads_codes);
@@ -297,6 +306,30 @@ async fn a_committed_transaction_appears_whole_and_an_aborted_one_never() {
         let ids: Vec<_> = ids.map(|read| read.id).collect();
         let expected = (0..6).map(|index| stored_record::message_id(producer, index));
         assert_eq!(ids, Vec::from_iter(expected), "a retry finds them by these");
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
+/// What says whose a staged record is takes room in it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_record_that_fits_a_topic_may_be_too_large_for_a_transaction() {
+    let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
+    with_transactions(&fixture, async |address| {
+        let mut producer = Transactional::new(address).await;
+        assert_eq!(producer.add().await, [error::NONE; 2]);
+        let most = ozzy_sim::client::DATA_LIMITS.max_record_bytes;
+        let [fits, large] = [100, 44].map(|spare| [Sent::value(&"v".repeat(most - spare))]);
+        let plain = encode(None, 0, 1, &large);
+        let mut other = Client::connect(address).await;
+        assert_eq!(other.append(9, 0, &plain).await, (error::NONE, 0));
+        let refused = producer.batch(0, &large);
+        let refused = producer.put(0, &refused).await;
+        assert_eq!(refused, (error::MESSAGE_TOO_LARGE, sentinel::NO_OFFSET));
+        assert_eq!(producer.send(0, &fits).await.0, error::NONE);
+        assert_eq!(producer.end(true).await, error::NONE);
+        let expected = [stored(1, &large), stored(1, &fits)].concat();
+        assert_eq!(records(&fixture.read(2).await, 0), expected);
     })
     .await;
     fixture.shutdown().await;

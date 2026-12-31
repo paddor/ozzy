@@ -545,8 +545,8 @@ max_bytes = 536_870_912          # 512 MiB: 8 segments
 ## Clients
 
 `scripts/check-kafka.sh` runs these clients against gateways beside real
-brokers over TCP, with one broker and with three, and a groups topic. Each
-one:
+brokers over TCP, with one broker and with three, and the topics of groups and
+transactions. Each one:
 
 - produces with no codec, gzip, snappy, LZ4, and Zstd
 - reads every partition from its start without a consumer group
@@ -563,6 +563,10 @@ one:
   second create answers error 36 and that Metadata lists it, changes its
   retention, gives it two more partitions (all but franz-go), then deletes it.
   franz-go also produces to it, reads it back, and deletes it by ID
+- uses transactions: an aborted one never shows, three committed ones do once
+  and in order, with the offsets that they commit, and a second producer with
+  the ID fences the first. franz-go instead copies its records to another topic
+  as a group member, commits how far it read with them, and aborts once
 - through `DescribeCluster`, franz-go checks the gateways and cluster ID
   against Metadata, and franz-go and Java check that the controller is
   one of the gateways (librdkafka answers its cluster call from Metadata)
