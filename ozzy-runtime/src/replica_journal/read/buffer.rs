@@ -1,4 +1,4 @@
-//! One read arena per reader, returned even when a queued completion is canceled.
+//! Read arenas, returned even when a queued completion is canceled.
 
 use std::ops::{Deref, DerefMut};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -8,8 +8,8 @@ use crate::replica_journal::{AppendBuffer, JournalError};
 use crate::returning::{Lent, LentSlot, Returning};
 use futures::task::AtomicWaker;
 
-/// Descriptors an arena keeps between reads. Each reader of each partition has an
-/// arena, and most of them copy little or nothing.
+/// Descriptors an arena keeps between reads. Each partition has some arenas, and
+/// most of them copy little or nothing.
 const KEPT: usize = 64;
 
 #[derive(Debug)]

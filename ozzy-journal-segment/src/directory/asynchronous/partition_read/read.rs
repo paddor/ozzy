@@ -30,6 +30,13 @@ pub struct Read {
     pub(super) _admission: Admission,
 }
 
+/// Where a read finds the operations it selected.
+#[expect(clippy::large_enum_variant, reason = "a read has one, on its stack")]
+enum Stored<'a> {
+    Memory(&'a ResidentOperations),
+    Disk(Extents<'a>),
+}
+
 /// How many leading records of `span` fit the remaining byte budget,
 /// charging them to `bytes`. The first record of a read always fits.
 fn fitting(span: &RecordSpan<'_>, first: bool, bytes: &mut usize, max_bytes: usize) -> usize {
@@ -224,17 +231,21 @@ impl Read {
         let (source, entries, resident) = self.entries().await?;
         let mut next = self.range.start;
         let mut bytes = 0usize;
-        let mut extents = self.extents(source, &entries);
+        let mut stored = match resident {
+            Some(operations) => Stored::Memory(operations),
+            None => Stored::Disk(self.extents(source, &entries)),
+        };
         let mut loaded: Option<(OperationLocation, CachedOperation)> = None;
         for (entry, count) in entries.ranges() {
-            let batch = if let Some(resident) = resident {
-                resident.select(source.index, entry)?
-            } else {
-                let operation = match loaded.take() {
-                    Some(current) if current.0 == entry.location.operation => current,
-                    _ => (entry.location.operation, extents.load(entry).await?),
-                };
-                loaded.insert(operation).1.select(entry)?
+            let batch = match &mut stored {
+                Stored::Memory(operations) => operations.select(source.index, entry)?,
+                Stored::Disk(extents) => {
+                    let operation = match loaded.take() {
+                        Some(current) if current.0 == entry.location.operation => current,
+                        _ => (entry.location.operation, extents.load(entry).await?),
+                    };
+                    loaded.insert(operation).1.select(entry)?
+                }
             };
             let span = batch.span(entry, count)?;
             let first = next == self.range.start;
@@ -256,7 +267,7 @@ impl Read {
                 break;
             }
         }
-        if resident.is_none() {
+        if let Stored::Disk(extents) = stored {
             self.cold.borrow_mut().keep_run(extents.rest());
         }
         Ok(next)

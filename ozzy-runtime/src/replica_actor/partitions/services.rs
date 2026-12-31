@@ -133,7 +133,8 @@ impl PartitionActors {
     /// Whether this partition still owns native proposals or pending replies.
     /// This is a scheduling observation, independent of leadership and physical
     /// buffer release. Unknown groups or missing native adapters fail closed.
-    pub fn native_has_work(&self, group: GroupId) -> Result<bool, PartitionError> {
+    #[cfg(test)]
+    pub(crate) fn native_has_work(&self, group: GroupId) -> Result<bool, PartitionError> {
         let slot = *self.index.get(&group).ok_or(PartitionError::Unknown)?;
         if matches!(self.slots[slot].actor, PartitionActor::Recovering(_)) {
             return Ok(false);

@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 /// Publication refused by metadata validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum PublicationError {
+pub(super) enum PublicationError {
     /// Invalid framing, opcode, source, or subscription prefix.
     #[error("invalid frontend publication")]
     Source,

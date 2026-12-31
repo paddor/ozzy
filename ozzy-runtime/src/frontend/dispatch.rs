@@ -112,8 +112,8 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Route a client APPEND. A full shard returns the same
-    /// frame to the caller for OMQ source-lane backpressure.
+    /// Route a follower publication of another broker. A full shard gives it
+    /// back.
     pub fn dispatch_data(
         &mut self,
         peer: NodeId,

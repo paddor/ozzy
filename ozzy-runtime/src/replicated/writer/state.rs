@@ -170,7 +170,7 @@ impl Queued {
 }
 /// Halve the room of a queue that got empty. Each partition has queues of its
 /// own, and none keeps the room of its largest burst.
-fn give_back(queue: &mut VecDeque<Queued>) {
+fn give_back<T>(queue: &mut VecDeque<T>) {
     const KEPT: usize = 64;
     if queue.is_empty() && queue.capacity() > KEPT {
         queue.shrink_to((queue.capacity() / 2).max(KEPT));
@@ -481,6 +481,7 @@ impl Driver {
             self.ready_next += 1;
             self.admission.records.push_back(record);
         }
+        give_back(&mut self.reorder);
     }
 
     /// Transfer an admitted prefix into request ownership. Retries never return

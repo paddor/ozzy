@@ -238,6 +238,9 @@ ozzy-admin --config deployment.toml status    # until nothing is wrong
   hand over by then wait for an election.
 - A minute after `broker-1` is back, the other brokers hand its partitions back to
   it. `balance` does not wait for that, and spreads leaders that you moved by hand.
+- A broker that you drained gets its partitions back too, a minute after any other
+  broker came back. So stop it soon after its drain. When you restart one broker
+  after the other, wait until the last one leads again before the next drain.
 - `drain` and `balance` move what they can. They exit with 1 when partitions stay
   where they are, and say which and why: the leader refuses as long as the other
   brokers still copy the partition, no other copy is up to date, or no broker

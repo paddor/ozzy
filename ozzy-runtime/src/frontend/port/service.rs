@@ -125,7 +125,12 @@ impl Mailbox {
         Ok(None)
     }
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), omq_tokio::Error>> {
+    /// Whether [`Self::receive`] has something to do.
+    fn poll_ready(
+        &mut self,
+        control: bool,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), omq_tokio::Error>> {
         if self.closed.is_closed() {
             return Poll::Pending;
         }
@@ -134,7 +139,9 @@ impl Mailbox {
                 if parked.wait.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Ok(()));
                 }
-            } else if let Poll::Ready(result) = self.lanes[index].poll_ready(cx) {
+            } else if (index == 1 || !control)
+                && let Poll::Ready(result) = self.lanes[index].poll_ready(cx)
+            {
                 return Poll::Ready(result);
             }
         }
@@ -357,22 +364,8 @@ impl Service {
 
     /// Wait for shard commands or network socket progress. Canceling preserves
     /// accepted commands, registered inproc receives, and parked completions.
-    pub async fn progress(
-        &mut self,
-        socket: &omq_tokio::IdentitySocket,
-    ) -> Result<(), ProgressError> {
-        self.progress_with(
-            |message| crate::transport::try_send_peer(socket, message),
-            |probe| {
-                let socket = socket.clone();
-                Box::pin(async move { crate::transport::wait_send_peer(&socket, &probe).await })
-            },
-        )
-        .await
-    }
-
-    /// Progress through adapter-owned network routing and destination waits.
-    /// Both paths retain the exact unsent message and independent class bounds.
+    /// The caller routes and waits for destinations. An unsent message stays as
+    /// it is, within the bounds of its class.
     pub async fn progress_with(
         &mut self,
         send: impl FnMut(Message) -> Result<(), TrySendError>,
@@ -415,8 +408,10 @@ impl Service {
             if let Poll::Ready(result) = replies.poll_ready(self, cx, &mut send, &mut wait) {
                 return Poll::Ready(result);
             }
+            // The caller waits until the publication can go.
+            let publishing = self.publications.waiting() == Some(Audience::Readers);
             for mailbox in self.ports.by_shard.values_mut() {
-                if let Poll::Ready(result) = mailbox.poll_ready(cx) {
+                if let Poll::Ready(result) = mailbox.poll_ready(publishing, cx) {
                     return Poll::Ready(result);
                 }
             }

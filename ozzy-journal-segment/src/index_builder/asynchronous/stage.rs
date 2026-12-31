@@ -59,6 +59,7 @@ impl Runs {
         };
         self.pending.batch_run.finish(&workspace.access).await?;
         self.pending.location_run.finish(&workspace.access).await?;
+        self.pending.filter_run.finish(&workspace.access).await?;
         workspace.cleanup().await
     }
 
