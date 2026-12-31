@@ -2,11 +2,11 @@
 //!
 //! What a small transaction staged is still at hand. For a larger one, the
 //! transactions topic is read again from its first record to its end. Each
-//! partition gets its records once and in the order its producer gave them,
-//! with message IDs that depend on nothing else. So whoever has to go on with a
-//! transaction finds what is there already by these IDs.
+//! partition gets its records once and in their order, with message IDs that
+//! depend on nothing else. So whoever has to go on with a transaction finds what
+//! is there already by these IDs.
 
-use super::order::{Order, Span, distance};
+use super::order::{Span, after, distance};
 use super::producer::{By, Ended, Partitions};
 use super::record::{self, Said};
 use crate::api::error;
@@ -24,6 +24,7 @@ use ozzy::{
 };
 use ozzy_proto::reader::IdPolicy;
 use std::collections::{BTreeMap, VecDeque};
+use std::pin::pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -33,43 +34,32 @@ const CHUNK: (usize, usize) = (512, 1 << 20);
 /// Bytes written before the oldest have to be confirmed.
 const UNCONFIRMED: usize = 4 << 20;
 
-/// Records of a partition held because one before them is missing. It is taken
-/// for lost beyond them.
-const EARLY: usize = 8192;
-
 /// Topics whose routes stay cached.
 const CACHED: usize = 1024;
+
+/// How often a partition that its topic does not have is looked for, a second
+/// apart: a broker may not know yet that the topic grew.
+const LOOKUPS: u32 = 30;
+
+/// How often a step that may take long looks whether it is still wanted.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// Why nothing more is done for a transaction.
+const SERVED: &str = "another gateway goes on with it";
 
 /// One partition that a transaction wrote to.
 struct Target {
     /// `None` if its topic is gone.
     led: Option<Led>,
-    /// The sequence of the first record.
-    first: i32,
-    /// Records of it that are there already.
+    /// The sequence of the record that comes next.
+    next: i32,
+    /// The one after its last.
+    end: i32,
+    /// Records that are there already.
     copied: u32,
-    order: Order<Carried>,
-    /// Records to write next.
-    ready: Vec<Carried>,
-}
-
-/// One record on its way to its topic.
-struct Carried {
-    sequence: i32,
+    /// Records to write next, and their bytes.
+    ready: Vec<RecordInput>,
     bytes: usize,
-    record: RecordInput,
-}
-
-impl Target {
-    /// Give what `order` lets go, unless it is there already.
-    fn let_go(&mut self, order: impl FnOnce(&mut Order<Carried>, &mut dyn FnMut(Carried))) {
-        let (first, copied, ready) = (self.first, self.copied, &mut self.ready);
-        order(&mut self.order, &mut |copy: Carried| {
-            if distance(first, copy.sequence).is_some_and(|place| place >= copied) {
-                ready.push(copy);
-            }
-        });
-    }
 }
 
 /// Writes what transactions staged.
@@ -110,14 +100,21 @@ impl Copier {
         ended: &Ended,
         serving: &impl Fn() -> bool,
     ) -> Result<bool, String> {
-        let mut committed = ended.commit;
-        if committed && !ended.transaction.spans.is_empty() {
-            committed = self.copy(number, ended, serving).await?;
-        }
-        if serving() {
-            self.mark(ended, committed).await?;
-        }
-        Ok(committed)
+        let spans = &ended.transaction.spans;
+        let concluded = async {
+            let mut committed = ended.commit;
+            if committed && !spans.is_empty() {
+                committed = self.copy(number, ended, serving).await?;
+            }
+            self.mark(ended, committed, serving).await?;
+            Ok(committed)
+        };
+        concluded.await.inspect_err(|_| {
+            // Other topics may have the names by now, or none.
+            for topic in spans.keys().map(String::as_str).chain([groups::NAME]) {
+                self.routes.evict(topic);
+            }
+        })
     }
 
     /// Write what `ended` staged. `false` if the transactions topic no longer
@@ -134,10 +131,9 @@ impl Copier {
             for parts in held.records() {
                 take(parts, ended, &mut targets);
             }
-            finish(ended, &mut targets);
             self.write(&mut targets, &mut written, serving).await?;
-            self.confirm(&mut written, 0).await?;
-            return Ok(true);
+            self.confirm(&mut written, 0, serving).await?;
+            return Ok(whole(&targets) || lost(ended));
         }
         let mut reader = match self.staged(number, ended).await {
             Err(TopicReaderError::RetentionGap { .. }) => return Ok(lost(ended)),
@@ -156,14 +152,11 @@ impl Copier {
                     take(read.payload.as_slice(), ended, &mut targets);
                 }
             }
-            if done {
-                finish(ended, &mut targets);
-            }
             self.write(&mut targets, &mut written, serving).await?;
             let most = if done { 0 } else { UNCONFIRMED };
-            self.confirm(&mut written, most).await?;
+            self.confirm(&mut written, most, serving).await?;
         }
-        Ok(true)
+        Ok(whole(&targets) || lost(ended))
     }
 
     /// Where the records of `ended` go.
@@ -172,42 +165,58 @@ impl Copier {
         for (topic, spans) in &ended.transaction.spans {
             let mut partitions = BTreeMap::new();
             for (&partition, &span) in spans {
-                let deadline = self.deadline();
-                let led = match self.routes.partition(topic, partition, deadline).await {
-                    Ok((routes, number)) => Some(Led {
-                        topic: routes.metadata().id(),
-                        number,
-                        partitions: routes.metadata().partition_count(),
-                    }),
-                    Err(error::UNKNOWN_TOPIC_OR_PARTITION) => {
-                        eprintln!(
-                            "ozzy-kafka: transactional ID {}: topic {topic} is gone: what its \
-                             transaction wrote there is dropped",
-                            ended.id
-                        );
-                        None
-                    }
-                    Err(code) => return Err(format!("topic {topic}: error {code}")),
-                };
+                let led = self.led(topic, partition, ended).await?;
                 let copied = match led {
-                    Some(led) if ended.resumed => {
+                    Some(led) if ended.tries > 0 => {
                         let copied = self.copied(topic, led, ended.transaction.by, span);
-                        copied.await.map_err(|failure| failure.to_string())?
+                        let copied = tokio::time::timeout_at(self.deadline(), copied).await;
+                        let copied = copied.map_err(|_| "not read in time".to_owned());
+                        copied.and_then(|read| read.map_err(|e| e.to_string()))?
                     }
                     _ => 0,
                 };
                 let target = Target {
                     led,
-                    first: span.first,
+                    next: span.first,
+                    end: span.end,
                     copied,
-                    order: Order::new(span),
                     ready: Vec::new(),
+                    bytes: 0,
                 };
                 partitions.insert(partition, target);
             }
             targets.insert(topic.clone(), partitions);
         }
         Ok(targets)
+    }
+
+    /// Partition `index` of `topic`, or `None` if the topic is gone: what
+    /// `ended` wrote there is dropped then.
+    async fn led(&self, topic: &str, index: i32, ended: &Ended) -> Result<Option<Led>, String> {
+        let found = self.routes.partition(topic, index, self.deadline()).await;
+        let code = match found {
+            Ok((routes, number)) => {
+                return Ok(Some(Led {
+                    topic: routes.metadata().id(),
+                    number,
+                    partitions: routes.metadata().partition_count(),
+                }));
+            }
+            Err(code) => code,
+        };
+        if code != error::UNKNOWN_TOPIC_OR_PARTITION {
+            return Err(format!("topic {topic}: error {code}"));
+        }
+        let named = self.routes.get_by(topic, self.deadline()).await;
+        if named.err() != Some(error::UNKNOWN_TOPIC_OR_PARTITION) && ended.tries < LOOKUPS {
+            return Err(format!("topic {topic} has no partition {index} yet"));
+        }
+        eprintln!(
+            "ozzy-kafka: transactional ID {}: topic {topic} is gone, or its partition {index}: \
+             what its transaction wrote there is dropped",
+            ended.id
+        );
+        Ok(None)
     }
 
     /// How many records of `span`, by the producer `by`, the partition `led` of
@@ -270,18 +279,14 @@ impl Copier {
         written: &mut Written,
         serving: &impl Fn() -> bool,
     ) -> Result<(), String> {
-        if !serving() {
-            return Err("another gateway goes on with it".to_owned());
-        }
         for (topic, partitions) in targets {
             for target in partitions.values_mut() {
-                let ready = std::mem::take(&mut target.ready);
-                let Some(led) = target.led.filter(|_| !ready.is_empty()) else {
+                let records = std::mem::take(&mut target.ready);
+                let bytes = std::mem::take(&mut target.bytes);
+                let Some(led) = target.led.filter(|_| !records.is_empty()) else {
                     continue;
                 };
-                let bytes = ready.iter().map(|copy| copy.bytes).sum();
-                let records = ready.into_iter().map(|copy| copy.record).collect();
-                let admitted = self.append(topic, led, records).await?;
+                let admitted = self.append(topic, led, records, serving).await?;
                 written.push_back((topic.clone(), bytes, admitted));
             }
         }
@@ -293,37 +298,42 @@ impl Copier {
         topic: &str,
         led: Led,
         records: Vec<RecordInput>,
+        serving: &impl Fn() -> bool,
     ) -> Result<Admitted, String> {
-        let admitted = self.writers.append(topic, led, records, self.deadline());
-        admitted.await.map_err(|code| {
-            // Another topic may have the name by now.
-            self.routes.evict(topic);
-            format!("topic {topic}: not written: error {code}")
-        })
+        let never = Instant::now() + Duration::from_hours(24 * 365);
+        let admitted = self.writers.append(topic, led, records, never);
+        let admitted = patiently(admitted, serving).await?;
+        admitted.map_err(|code| format!("topic {topic}: not written: error {code}"))
     }
 
     /// Wait until at most `most` bytes of `written` are not confirmed.
-    async fn confirm(&self, written: &mut Written, most: usize) -> Result<(), String> {
+    async fn confirm(
+        &self,
+        written: &mut Written,
+        most: usize,
+        serving: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         let mut unconfirmed: usize = written.iter().map(|(_, bytes, _)| bytes).sum();
         while unconfirmed > most
             && let Some((topic, bytes, admitted)) = written.pop_front()
         {
             unconfirmed -= bytes;
-            let confirmed = tokio::time::timeout_at(self.deadline(), admitted.confirmed()).await;
-            match confirmed {
-                Ok(Ok(_)) => {}
-                Ok(Err(failure)) => {
-                    self.writers.close(&topic, &admitted, &failure);
-                    return Err(format!("topic {topic}: {failure}"));
-                }
-                Err(_) => return Err(format!("topic {topic}: not confirmed in time")),
-            }
+            let confirmed = patiently(admitted.confirmed(), serving).await?;
+            confirmed.map_err(|failure| {
+                self.writers.close(&topic, &admitted, &failure);
+                format!("topic {topic}: {failure}")
+            })?;
         }
         Ok(())
     }
 
     /// Tell the groups of `ended` what became of the offsets it commits.
-    async fn mark(&self, ended: &Ended, committed: bool) -> Result<(), String> {
+    async fn mark(
+        &self,
+        ended: &Ended,
+        committed: bool,
+        serving: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         let mut written = Written::new();
         for group in &ended.transaction.groups {
             let deadline = self.deadline();
@@ -343,11 +353,27 @@ impl Copier {
             });
             let parts = encode(&key, Some(&mark), usize::MAX);
             let record = RecordInput::multipart(MessageId::new(), parts);
-            let admitted = self.append(groups::NAME, led, vec![record]).await?;
+            let admitted = self.append(groups::NAME, led, vec![record], serving);
+            let admitted = admitted.await?;
             written.push_back((groups::NAME.to_owned(), 1, admitted));
         }
-        self.confirm(&mut written, 0).await
+        self.confirm(&mut written, 0, serving).await
     }
+}
+
+/// What `work` gives, unless this gateway stops `serving` the transaction. It has
+/// no other limit: what was given up could still be written, and then once more.
+async fn patiently<T>(
+    work: impl Future<Output = T>,
+    serving: &impl Fn() -> bool,
+) -> Result<T, String> {
+    let mut work = pin!(work);
+    while serving() {
+        if let Ok(done) = tokio::time::timeout(LOOK, &mut work).await {
+            return Ok(done);
+        }
+    }
+    Err(SERVED.to_owned())
 }
 
 /// The producer `by` at `sequence`.
@@ -405,32 +431,23 @@ fn take(parts: &[Bytes], ended: &Ended, targets: &mut Partitions<Target>) {
     let Some(target) = target else {
         return;
     };
-    let parts = parts.iter().skip(1);
-    let copy = Carried {
-        sequence: producer.sequence,
-        bytes: parts.clone().map(Bytes::len).sum(),
-        record: RecordInput::multipart(message_id(producer, 0), parts.cloned()),
-    };
-    target.let_go(|order, ready| order.take(producer.sequence, copy, ready));
-    if target.order.waiting() > EARLY {
-        target.let_go(|order, ready| order.skip(ready));
+    // A batch that came again has sequences that were taken.
+    if producer.sequence != target.next {
+        return;
     }
+    target.next = after(target.next, 1);
+    if target.copied > 0 {
+        target.copied -= 1;
+        return;
+    }
+    let parts = parts.iter().skip(1);
+    target.bytes += parts.clone().map(Bytes::len).sum::<usize>();
+    let record = RecordInput::multipart(message_id(producer, 0), parts.cloned());
+    target.ready.push(record);
 }
 
-/// Let what waits go: nothing more comes.
-fn finish(ended: &Ended, targets: &mut Partitions<Target>) {
-    for (topic, partitions) in targets {
-        for (partition, target) in partitions {
-            if !target.order.whole() {
-                eprintln!(
-                    "ozzy-kafka: transactional ID {}: topic {topic} partition {partition}: its \
-                     producer left out sequences",
-                    ended.id
-                );
-            }
-            while target.order.waiting() > 0 {
-                target.let_go(|order, ready| order.skip(ready));
-            }
-        }
-    }
+/// Whether every record of each partition was taken.
+fn whole(targets: &Partitions<Target>) -> bool {
+    let mut partitions = targets.values().flat_map(BTreeMap::values);
+    partitions.all(|target| target.next == target.end)
 }

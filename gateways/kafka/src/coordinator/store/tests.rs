@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::api::sentinel;
-use crate::groups::record::{Pending, PendingKey, Said};
+use crate::groups::record::{Mark, Pending, PendingKey, Said};
 
 fn key(partition: i32) -> OffsetKey {
     OffsetKey {
@@ -291,8 +291,13 @@ fn pending_key(producer: i64, partition: i32) -> Key {
 }
 
 fn pending(offset: i64) -> Value {
+    pending_of(0, offset)
+}
+
+/// An offset of a transaction of this `epoch`.
+fn pending_of(epoch: i16, offset: i64) -> Value {
     let offset = at(offset);
-    Value::Pending(Pending { epoch: 0, offset })
+    Value::Pending(Pending { epoch, offset })
 }
 
 fn mark_key(producer: i64) -> Key {
@@ -301,9 +306,13 @@ fn mark_key(producer: i64) -> Key {
 }
 
 fn mark(number: u64, committed: bool) -> Value {
+    mark_of(0, number, committed)
+}
+
+fn mark_of(epoch: i16, number: u64, committed: bool) -> Value {
     Value::Mark(Mark {
         number,
-        epoch: 0,
+        epoch,
         committed,
         time: 0,
     })
@@ -426,4 +435,37 @@ fn an_offset_whose_write_fails_is_deleted() {
     assert_eq!(says(&sent[0]), (pending_key(7, 0), None));
     store.written(sent[0].id, Some(2));
     assert!(!store.holds("g"));
+}
+
+/// The client asked again meanwhile, and that was stored.
+#[test]
+fn an_offset_that_was_stored_after_one_whose_write_failed_stays() {
+    let mut store = Store::default();
+    let slots = || vec![(0, pending_key(7, 0), pending(5))];
+    let _first = store.commit(slots(), vec![error::NONE], u64::MAX);
+    let mut second = held(store.commit(slots(), vec![error::NONE], u64::MAX));
+    let sent = store.take(RETENTION, usize::MAX);
+    store.written(sent[0].id, None);
+    let sent = store.take(RETENTION, usize::MAX);
+    store.written(sent[0].id, Some(1));
+    assert_eq!(second.try_recv().unwrap(), [error::NONE]);
+    assert_eq!(store.take(RETENTION, usize::MAX), []);
+    assert!(load(&mut store, 2, mark_key(7), Some(mark(3, true)), 10));
+    assert_eq!(stored(&store, 0), Some(5));
+}
+
+/// The write of an offset can take until its transaction was aborted, and must
+/// not count for a later one of the same producer.
+#[test]
+fn an_offset_of_a_fenced_producer_is_gone_however_late_it_comes() {
+    let mut store = Store::default();
+    load(&mut store, 0, pending_key(7, 0), Some(pending(5)), 10);
+    let aborted = Some(mark_of(1, 3, false));
+    assert!(load(&mut store, 1, mark_key(7), aborted, 10));
+    load(&mut store, 2, pending_key(7, 1), Some(pending(6)), 10);
+    assert_eq!(waiting(&store, 7), 0);
+    load(&mut store, 3, pending_key(7, 0), Some(pending_of(1, 8)), 10);
+    let committed = Some(mark_of(1, 6, true));
+    assert!(load(&mut store, 4, mark_key(7), committed, 10));
+    assert_eq!((stored(&store, 0), stored(&store, 1)), (Some(8), None));
 }

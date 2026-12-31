@@ -82,9 +82,9 @@ pub struct Ledger {
     unanswered: BTreeMap<u64, (String, MessageId)>,
     next: u64,
     /// IDs whose transaction ended and is not on its way to its topics, the
-    /// number of the decision that ended it, and whether some of it may be there
-    /// already.
-    ended: VecDeque<(String, u64, bool)>,
+    /// number of the decision that ended it, and how often it may have been
+    /// brought there.
+    ended: VecDeque<(String, u64, u32)>,
     /// Told when there are any.
     work: Rc<DataSignal>,
     /// Where small transactions are held.
@@ -158,9 +158,9 @@ impl Ledger {
     /// The next transaction to bring to its topics.
     pub fn work(&mut self) -> Option<Ended> {
         loop {
-            let (id, number, resumed) = self.ended.pop_front()?;
+            let (id, number, tries) = self.ended.pop_front()?;
             let known = self.producers.get_mut(&id);
-            if let Some(ended) = known.and_then(|known| known.work(&id, number, resumed)) {
+            if let Some(ended) = known.and_then(|known| known.work(&id, number, tries)) {
                 return Some(ended);
             }
         }
@@ -179,7 +179,8 @@ impl Ledger {
 
     /// Bring the transaction `ended` to its topics once more.
     pub fn again(&mut self, ended: Ended) {
-        self.ended.push_back((ended.id, ended.number, true));
+        let tries = ended.tries.saturating_add(1);
+        self.ended.push_back((ended.id, ended.number, tries));
     }
 
     /// Have the partition say that the transaction of `id` is over, if it is and
@@ -196,8 +197,9 @@ impl Ledger {
         }
     }
 
-    /// Take one record. What it ends may be `resumed`.
-    fn take(&mut self, read: &Record<'_>, resumed: bool) {
+    /// Take one record. If it was there `before`, another gateway may have done
+    /// what it asks for.
+    fn take(&mut self, read: &Record<'_>, before: bool) {
         let at = Place {
             offset: read.offset,
             bytes: self.read,
@@ -205,10 +207,15 @@ impl Ledger {
         };
         self.read += read.bytes() + OVERHEAD;
         match record::read(read.parts) {
-            Ok(Some(Said::Decision(id, decision))) => self.decided(id, &decision, at, resumed),
+            Ok(Some(Said::Decision(id, decision))) => self.decided(id, &decision, at, before),
             Ok(Some(Said::Staged(staged))) => {
-                if let Some(known) = self.producers.get_mut(staged.id) {
-                    known.stage(&staged, read.parts);
+                let known = self.producers.get_mut(staged.id);
+                if let Some(missing) = known.and_then(|known| known.stage(&staged, read.parts)) {
+                    eprintln!(
+                        "ozzy-kafka: transactional ID {}: topic {} partition {}: its producer \
+                         left out sequence {missing}, so the transaction can only be aborted",
+                        staged.id, staged.topic, staged.partition
+                    );
                 }
             }
             Ok(None) => {}
@@ -222,7 +229,7 @@ impl Ledger {
         }
     }
 
-    fn decided(&mut self, id: &str, decision: &Decision, at: Place, resumed: bool) {
+    fn decided(&mut self, id: &str, decision: &Decision, at: Place, before: bool) {
         let changed = match (self.producers.get_mut(id), &decision.what) {
             (Some(known), _) if known.drops(decision) => {
                 self.producers.remove(id);
@@ -230,10 +237,11 @@ impl Ledger {
             }
             (Some(known), _) => {
                 // What was there before may be long over.
-                let room = (!resumed).then_some(&self.room);
+                let room = (!before).then_some(&self.room);
                 let changed = known.decide(decision, at, room);
                 if changed && let Some(number) = known.ended() {
-                    self.ended.push_back((id.to_owned(), number, resumed));
+                    self.ended
+                        .push_back((id.to_owned(), number, u32::from(before)));
                 }
                 changed
             }

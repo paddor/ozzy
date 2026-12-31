@@ -5,7 +5,7 @@
 //! record, which changes the state once it is read back.
 
 use super::held::{Held, Room};
-use super::order::{Span, distance};
+use super::order::{Span, after, distance};
 use super::record::{Decision, Idle, Staged, What};
 use crate::api::{error, sentinel};
 use bytes::Bytes;
@@ -66,6 +66,9 @@ pub struct Producer {
     /// The sequence that comes next in each partition, as far as it is known:
     /// earlier ones were in earlier transactions of the same epoch.
     next: Partitions<i32>,
+    /// Whether all of the epoch is known, so the sequences of a partition that
+    /// `next` does not have start with zero.
+    whole: bool,
 }
 
 #[derive(Debug)]
@@ -100,6 +103,8 @@ pub struct Transaction {
     pub groups: BTreeSet<String>,
     /// What it staged.
     pub spans: Partitions<Span>,
+    /// Whether a sequence was left out, so it cannot be committed.
+    pub broken: bool,
 }
 
 /// A transaction that ended, to bring to its topics.
@@ -119,8 +124,8 @@ pub struct Ended {
     pub transaction: Transaction,
     /// All it staged, unless that has to be read again.
     pub held: Option<Held>,
-    /// Whether some of it may be in its topics already.
-    pub resumed: bool,
+    /// How often it may have been brought there, at least in part.
+    pub tries: u32,
 }
 
 impl Producer {
@@ -134,6 +139,7 @@ impl Producer {
             at,
             phase: Phase::Idle,
             next: BTreeMap::new(),
+            whole: decision.number == 1,
         }
     }
 
@@ -188,6 +194,7 @@ impl Producer {
             by: self.by(),
             groups: group.into_iter().map(str::to_owned).collect(),
             spans: BTreeMap::new(),
+            broken: false,
         }
     }
 
@@ -196,6 +203,7 @@ impl Producer {
             (What::Idle(idle), Phase::Idle | Phase::Ended { .. } | Phase::Over { .. }) => {
                 if (idle.producer, idle.epoch) != (self.idle.producer, self.idle.epoch) {
                     self.next.clear();
+                    self.whole = true;
                 }
                 (self.idle, self.at, self.phase) = (*idle, at, Phase::Idle);
             }
@@ -221,30 +229,39 @@ impl Producer {
     }
 
     /// Take a staged record of these `parts`. It counts if it is of the open
-    /// transaction and not one of an earlier transaction that came again.
-    pub fn stage(&mut self, staged: &Staged<'_>, parts: &[Bytes]) {
+    /// transaction and did not come before. Gives the sequence that should have
+    /// come, if one is missing.
+    pub fn stage(&mut self, staged: &Staged<'_>, parts: &[Bytes]) -> Option<i32> {
         let Phase::Open(transaction, held) = &mut self.phase else {
-            return;
+            return None;
         };
         let (producer, sequence) = (staged.producer, staged.producer.sequence);
         if (producer.id, producer.epoch) != (transaction.by.producer, transaction.by.epoch) {
-            return;
+            return None;
         }
-        let next = self.next.get(staged.topic);
-        let next = next.and_then(|next| next.get(&staged.partition));
-        if next.is_some_and(|next| distance(*next, sequence).is_none()) {
-            return;
+        let spans = transaction.spans.get(staged.topic);
+        let span = spans.and_then(|spans| spans.get(&staged.partition));
+        let earlier = self.next.get(staged.topic);
+        let earlier = earlier.and_then(|next| next.get(&staged.partition));
+        let next = span.map(|span| span.end).or(earlier.copied());
+        let next = next.or(self.whole.then_some(0)).unwrap_or(sequence);
+        // One that came before has no distance.
+        let missing = distance(next, sequence)? > 0;
+        if missing {
+            transaction.broken = true;
+            *held = None;
         }
         if !transaction.spans.contains_key(staged.topic) {
             (transaction.spans).insert(staged.topic.to_owned(), BTreeMap::new());
         }
         if let Some(spans) = transaction.spans.get_mut(staged.topic) {
             let span = (spans.entry(staged.partition)).or_insert_with(|| Span::one(sequence));
-            span.extend(sequence);
+            span.end = after(sequence, 1);
         }
         if held.as_mut().is_some_and(|held| !held.keep(parts)) {
             *held = None;
         }
+        missing.then_some(next)
     }
 
     /// The number of the last decision, if that ended a transaction which is
@@ -258,7 +275,7 @@ impl Producer {
 
     /// The transaction of this `id` that ended with decision `number`, to bring
     /// to its topics. What is held of it is given once.
-    pub fn work(&mut self, id: &str, number: u64, resumed: bool) -> Option<Ended> {
+    pub fn work(&mut self, id: &str, number: u64, tries: u32) -> Option<Ended> {
         let Phase::Ended {
             commit,
             end,
@@ -276,7 +293,7 @@ impl Producer {
             end: end.offset,
             transaction: transaction.clone(),
             held: held.take(),
-            resumed,
+            tries,
         })
     }
 
@@ -398,16 +415,17 @@ pub fn open(state: Option<&Producer>, by: By, group: Option<&str>) -> Step<i16> 
 }
 
 /// End the transaction of `by`. Answered once all of it is where it belongs, so
-/// a producer that heard of its commit can read it, and it cannot be lost.
+/// a producer that heard of its commit can read it, and it cannot be lost. One
+/// that is broken is aborted, whatever its producer wants.
 pub fn end(state: Option<&Producer>, by: By, commit: bool) -> Step<i16> {
     let state = match known(state, by) {
         Ok(state) => state,
         Err(code) => return Step::Answer(code),
     };
     let ended = match &state.phase {
-        Phase::Open(..) => {
+        Phase::Open(transaction, _) => {
             return Step::Decide(What::End {
-                commit,
+                commit: commit && !transaction.broken,
                 epoch: by.epoch,
             });
         }

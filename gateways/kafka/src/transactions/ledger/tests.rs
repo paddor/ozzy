@@ -196,7 +196,7 @@ fn a_transaction_begins_ends_and_tells_its_end_again() {
     };
     log.flush(&mut ledger);
     let ended = ledger.work().unwrap();
-    assert!(ended.commit && !ended.resumed);
+    assert!(ended.commit && ended.tries == 0);
     assert_eq!(ended.transaction.by, first);
     assert_eq!(Vec::from_iter(&ended.transaction.groups), ["g"]);
     let span = ended.transaction.spans["t"][&0];
@@ -241,6 +241,27 @@ fn records_of_an_earlier_transaction_stay_out_of_the_next() {
     let ended = ledger.work().unwrap();
     let span = ended.transaction.spans["t"][&0];
     assert_eq!((span.first, span.end), (2, 3));
+}
+
+/// A Kafka broker refuses what comes behind a missing record, so no producer
+/// takes such a transaction for whole.
+#[test]
+fn a_transaction_that_lacks_a_record_is_not_committed() {
+    // Its first one, or one in between.
+    for sequences in [&[1, 2][..], &[0, 2]] {
+        let (mut log, mut ledger, first) = begun();
+        assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+        for sequence in sequences {
+            log.stage(first, *sequence, &mut [&mut ledger]);
+        }
+        let refused = log.end(&mut ledger, first, true);
+        assert_eq!(refused, error::INVALID_TXN_STATE, "{sequences:?}");
+        assert_eq!(log.end(&mut ledger, first, false), error::NONE);
+        // The next one is whole again, for a gateway that takes over too.
+        assert_eq!(log.open(&mut ledger, first, None), error::NONE);
+        log.stage(first, 3, &mut [&mut ledger]);
+        assert_eq!(log.end(&mut log.loaded(), first, true), error::NONE);
+    }
 }
 
 #[test]
@@ -342,7 +363,7 @@ fn a_gateway_that_takes_over_finishes_what_ended() {
     log.flush(&mut ledger);
     let mut next = log.loaded();
     let ended = next.work().unwrap();
-    assert!(ended.commit && ended.resumed);
+    assert!(ended.commit && ended.tries > 0);
     assert_eq!(ended.transaction.spans["t"].len(), 1);
     // It could not, and tries again.
     next.again(ended);

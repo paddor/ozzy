@@ -3,6 +3,7 @@
 use super::groups::offsets::commit_of;
 use super::groups::{OPEN, declare, fresh, group_limits, keeping, serve_grouped, with_own_topics};
 use super::produce::{sample, stored};
+use super::topics::{administrable, beside};
 use super::*;
 use crate::api::tests::{advertised_with_groups, with_transactions as with_apis};
 use crate::batch::Producer;
@@ -66,6 +67,17 @@ fn producing() -> Producing {
 /// Brokers with the topics that transactions need.
 pub(super) async fn brokers(mode: DeploymentMode) -> ozzy_sim::broker::Cluster {
     with_own_topics(mode, &[(GROUPS, 2), (TRANSACTIONS, 2)]).await
+}
+
+/// A broker with those topics, where others can be created and grow.
+async fn growable() -> ozzy_sim::broker::Cluster {
+    let brokers = ozzy_sim::broker::Cluster::configured(DeploymentMode::Single, None, |config| {
+        declare(config, &[(GROUPS, 2), (TRANSACTIONS, 2)]);
+        administrable(config, None);
+    });
+    let brokers = brokers.await;
+    brokers.brokers[0].ready().await.unwrap();
+    brokers
 }
 
 /// The transactions of a gateway beside broker 0 that just started.
@@ -141,6 +153,33 @@ impl Transactional {
 
     async fn end(&mut self, commit: bool) -> i16 {
         self.client.end(ID, self.by, commit).await
+    }
+
+    /// Commit a batch to each of `partitions`, given with its topic and the next
+    /// sequence, after `meanwhile`.
+    async fn commit_to(&mut self, partitions: &[(&str, i32, i32)], meanwhile: impl AsyncFnOnce()) {
+        for &(topic, partition, sequence) in partitions {
+            let by = (ID, self.by);
+            let added = [(topic, vec![partition])];
+            while self.client.add_partitions(by, &added).await != [error::NONE] {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let producer = Producer {
+                id: self.by.producer,
+                epoch: self.by.epoch,
+                sequence,
+            };
+            let batch = encode(Some(producer), 0x10, 1, &sample("sent"));
+            let topics = [(topic, vec![(partition, Some(&batch[..]))])];
+            let settings = (Some(ID), sentinel::ACKS_ALL, 15_000);
+            // The gateway may not know the topic's leader yet.
+            while self.client.produce_with(9, settings, &topics).await[0].1[0].error != error::NONE
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        meanwhile().await;
+        assert_eq!(self.end(true).await, error::NONE);
     }
 }
 
@@ -336,6 +375,46 @@ async fn a_large_transaction_is_read_again_from_its_topic() {
     fixture.shutdown().await;
 }
 
+/// Another gateway deletes, creates, and grows a topic that this one has the
+/// routes of, and a writer.
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_writes_to_the_topics_that_are_there_by_then() {
+    let (fixture, _listener) = fixture(growable().await).await;
+    with_transactions(&fixture, async |address| {
+        beside(&fixture, 0, async |other| {
+            let mut admin = Client::connect(other).await;
+            let made = |count| [("events", count, sentinel::NO_REPLICATION, &[][..])];
+            let gone = [(Some("events"), [0; 16])];
+            admin.create(7, &made(1), false).await;
+            let mut producer = Transactional::new(address).await;
+            producer.commit_to(&[("events", 0, 0)], async || {}).await;
+            assert_eq!(admin.delete(6, &gone).await[0].2, error::NONE);
+            admin.create(7, &made(3), false).await;
+            producer.commit_to(&[("events", 2, 0)], async || {}).await;
+            let latest = vec![(2, sentinel::LATEST_TIMESTAMP)];
+            let listed = admin.list(6, &[("events", latest)]).await;
+            assert_eq!(listed[0].offset, 3);
+            let grown = admin.grow(3, &[("events", 4)], false).await;
+            assert_eq!(grown, [error::NONE]);
+            producer.commit_to(&[("events", 3, 0)], async || {}).await;
+            let latest = vec![(3, sentinel::LATEST_TIMESTAMP)];
+            let listed = admin.list(6, &[("events", latest)]).await;
+            assert_eq!(listed[0].offset, 3);
+            // Deleted before the commit, it is left out.
+            let both = [("events", 2, 3), (TOPIC, 0, 0)];
+            let deleting = async || {
+                assert_eq!(admin.delete(6, &gone).await[0].2, error::NONE);
+            };
+            producer.commit_to(&both, deleting).await;
+            let read = fixture.read(3).await;
+            assert_eq!(records(&read, 0), stored(1, &sample("sent")));
+        })
+        .await;
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
 /// What says whose a staged record is takes room in it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_record_that_fits_a_topic_may_be_too_large_for_a_transaction() {
@@ -501,67 +580,104 @@ pub(super) async fn left(
     }
 }
 
+const fn numbered(by: By, sequence: i32) -> Producer {
+    Producer {
+        id: by.producer,
+        epoch: by.epoch,
+        sequence,
+    }
+}
+
+/// Decision `number` about [`ID`], as a record of the transactions topic.
+fn decision(number: u64, what: What) -> (MessageId, Vec<Bytes>) {
+    let time = crate::leading::wall();
+    let decision = Decision { number, time, what };
+    (MessageId::new(), vec![record::decision(ID, &decision)])
+}
+
+/// The parts of a record of `value-SEQUENCE`.
+fn valued(sequence: i32) -> Vec<Bytes> {
+    let sent = Sent::value(&format!("value-{sequence}"));
+    let batch = encode(None, 0, 1, &[sent]);
+    let mut decoded = Vec::new();
+    let batches = crate::batch::batches(&batch).unwrap();
+    let read = batches[0].records(&mut decoded, 4096).unwrap();
+    stored_record::parts(&read[0]).into_iter().collect()
+}
+
+/// That record, sent by `by` in a transaction for partition `to` of a topic.
+fn staged(by: By, to: (&str, i32), sequence: i32) -> (MessageId, Vec<Bytes>) {
+    let header = record::staged(&Staged {
+        id: ID,
+        producer: numbered(by, sequence),
+        topic: to.0,
+        partition: to.1,
+    });
+    let parts = std::iter::once(header).chain(valued(sequence));
+    (MessageId::new(), parts.collect())
+}
+
+/// The producer of a transaction that another gateway left behind.
+const LEFT: By = By {
+    producer: 77,
+    epoch: 0,
+};
+
+/// Leave behind what [`LEFT`] sent in a transaction for partition `to` of a
+/// topic, and its commit.
+async fn left_committed(fixture: &Fixture, to: (&str, i32), sequences: &[i32]) {
+    let metadata = fixture.links.topic(TRANSACTIONS).await.unwrap();
+    let begun = [
+        decision(1, What::Idle(Idle::new(LEFT.producer, 60_000))),
+        decision(2, What::Open { group: None }),
+    ];
+    let sent = sequences.iter().map(|sequence| staged(LEFT, to, *sequence));
+    let end = What::End {
+        commit: true,
+        epoch: LEFT.epoch,
+    };
+    let records = begun.into_iter().chain(sent).chain([decision(3, end)]);
+    let number = metadata.coordinator(ID).number;
+    left(fixture, TRANSACTIONS, number, records.collect()).await;
+}
+
+/// A broker may hear that a topic grew later than the one the producer sent to.
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_waits_for_a_partition_that_its_broker_does_not_know() {
+    let (fixture, _listener) = fixture(growable().await).await;
+    beside(&fixture, 0, async |other| {
+        let mut admin = Client::connect(other).await;
+        let created = [("events", 1, sentinel::NO_REPLICATION, &[][..])];
+        admin.create(7, &created, false).await;
+        left_committed(&fixture, ("events", 1), &[0, 1]).await;
+        with_transactions(&fixture, async |address| {
+            let mut client = Client::connect(address).await;
+            // By then the gateway looked for the partition.
+            client.start("another", None).await.unwrap();
+            let grown = admin.grow(3, &[("events", 2)], false).await;
+            assert_eq!(grown, [error::NONE]);
+            assert_eq!(client.end(ID, LEFT, true).await, error::NONE);
+            let latest = vec![(1, sentinel::LATEST_TIMESTAMP)];
+            let listed = admin.list(6, &[("events", latest)]).await;
+            assert_eq!(listed[0].offset, 2);
+        })
+        .await;
+    })
+    .await;
+    fixture.shutdown().await;
+}
+
 /// The gateway that coordinated a transaction stopped between its end and its
 /// last record. The next one adds what is missing, once.
 #[tokio::test(flavor = "current_thread")]
 async fn a_transaction_half_way_to_its_topics_is_finished() {
     let (fixture, _listener) = fixture(brokers(DeploymentMode::Single).await).await;
-    let metadata = fixture.links.topic(TRANSACTIONS).await.unwrap();
-    let number = metadata.coordinator(ID).number;
-    let by = By {
-        producer: 77,
-        epoch: 0,
-    };
-    let at = |sequence| Producer {
-        id: by.producer,
-        epoch: by.epoch,
-        sequence,
-    };
-    let decision = |number, what| {
-        let time = crate::leading::wall();
-        let decision = Decision { number, time, what };
-        (MessageId::new(), vec![record::decision(ID, &decision)])
-    };
-    let kafka = |sequence: i32| {
-        let value = format!("value-{sequence}").into_bytes();
-        let sent = Sent {
-            timestamp_delta: 0,
-            key: None,
-            value: Some(value),
-            headers: Vec::new(),
-        };
-        let batch = encode(None, 0, 1, std::slice::from_ref(&sent));
-        let mut decoded = Vec::new();
-        let batches = crate::batch::batches(&batch).unwrap();
-        let read = batches[0].records(&mut decoded, 4096).unwrap();
-        stored_record::parts(&read[0])
-    };
-    let staged = |sequence| {
-        let header = record::staged(&Staged {
-            id: ID,
-            producer: at(sequence),
-            topic: TOPIC,
-            partition: 1,
-        });
-        let parts = std::iter::once(header).chain(kafka(sequence));
-        (MessageId::new(), parts.collect())
-    };
-    let mut records = vec![
-        decision(1, What::Idle(Idle::new(by.producer, 60_000))),
-        decision(2, What::Open { group: None }),
-    ];
-    // Two batches that were in flight together changed places, and one of them
-    // is there twice.
-    records.extend([3, 4, 0, 1, 2, 3, 4].map(staged));
-    let end = What::End {
-        commit: true,
-        epoch: 0,
-    };
-    records.push(decision(3, end));
-    left(&fixture, TRANSACTIONS, number, records).await;
+    let by = LEFT;
+    // The producer sent two batches again.
+    left_committed(&fixture, (TOPIC, 1), &[0, 1, 2, 1, 2, 3, 4]).await;
     let there = [0, 1].map(|sequence| {
-        let id = stored_record::message_id(at(sequence), 0);
-        (id, Vec::from_iter(kafka(sequence)))
+        let id = stored_record::message_id(numbered(by, sequence), 0);
+        (id, valued(sequence))
     });
     left(&fixture, TOPIC, 1, there.into()).await;
     with_transactions(&fixture, async |address| {

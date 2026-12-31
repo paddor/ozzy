@@ -22,6 +22,19 @@ fn class(deduplication: Option<ozzy_config::TopicDeduplication>) -> ozzy_config:
     }
 }
 
+/// Give the brokers admin endpoints and room for created topics, which
+/// deduplicate as `deduplication` says.
+pub(super) fn administrable(
+    config: &mut ozzy_config::Deployment,
+    deduplication: Option<ozzy_config::TopicDeduplication>,
+) {
+    config.runtime_topics = Some(class(deduplication));
+    let namespace = uuid::Uuid::now_v7();
+    for (name, broker) in &mut config.brokers {
+        broker.endpoints.admin = Some(format!("inproc://{namespace}-admin-{name}"));
+    }
+}
+
 /// Brokers of `mode` with admin endpoints and room for created topics,
 /// which deduplicate as `deduplication` says.
 pub(super) async fn administered(
@@ -29,16 +42,12 @@ pub(super) async fn administered(
     deduplication: Option<ozzy_config::TopicDeduplication>,
 ) -> ozzy_sim::broker::Cluster {
     let brokers = ozzy_sim::broker::Cluster::configured(mode, None, |config| {
-        config.runtime_topics = Some(class(deduplication));
+        administrable(config, deduplication);
         // A topic of the deployment that the gateway's view leaves out, as
         // it leaves out its groups topic.
         let mut hidden = config.topics[TOPIC].clone();
         hidden.partitions = 1;
         config.topics.insert("hidden".to_owned(), hidden);
-        let namespace = uuid::Uuid::now_v7();
-        for (name, broker) in &mut config.brokers {
-            broker.endpoints.admin = Some(format!("inproc://{namespace}-admin-{name}"));
-        }
     })
     .await;
     for broker in &brokers.brokers {

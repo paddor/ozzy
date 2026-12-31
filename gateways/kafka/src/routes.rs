@@ -98,22 +98,27 @@ impl Routes {
 
     /// [`Self::get_by`], with the number of partition `index`. The topic may
     /// have got one that is not known here, or another of its name may have
-    /// it: the next request resolves the name again.
+    /// it, so a name whose routes were cached is looked up again.
     pub async fn partition(
         &self,
         name: &str,
         index: i32,
         deadline: Instant,
     ) -> Result<(TopicRoutes, u32), i16> {
-        let routes = self.get_by(name, deadline).await?;
-        let count = routes.metadata().partition_count();
-        match u32::try_from(index) {
-            Ok(number) if (number as usize) < count => Ok((routes, number)),
-            _ => {
-                self.evict(name);
-                Err(error::UNKNOWN_TOPIC_OR_PARTITION)
-            }
+        let unknown = error::UNKNOWN_TOPIC_OR_PARTITION;
+        let number = u32::try_from(index).map_err(|_| unknown)?;
+        let has = |routes: &TopicRoutes| (number as usize) < routes.metadata().partition_count();
+        let cached = self.cache.borrow().contains_key(name);
+        let mut routes = self.get_by(name, deadline).await?;
+        if cached && !has(&routes) {
+            self.evict(name);
+            routes = self.get_by(name, deadline).await?;
         }
+        if !has(&routes) {
+            self.evict(name);
+            return Err(unknown);
+        }
+        Ok((routes, number))
     }
 
     /// The partition of `name`, one of the gateways' own topics, that has what

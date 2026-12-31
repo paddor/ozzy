@@ -22,11 +22,12 @@
 mod entries;
 
 use crate::api::error;
-use crate::groups::record::{self, Committed, Key, Mark, MarkKey, OffsetKey, Value};
+use crate::groups::record::{self, Committed, Key, MarkKey, OffsetKey, Value};
 use crate::writing::Outgoing;
 use bytes::Bytes;
 use entries::{Entries, Entry, Live};
 use ozzy::MessageId;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tokio::sync::oneshot;
 
@@ -181,23 +182,40 @@ impl Store {
         };
         let live = self.entries.live(&Key::Mark(key));
         let Some(Live {
-            value: Value::Mark(Mark { committed, .. }),
+            value: Value::Mark(mark),
             version,
             ..
         }) = live
         else {
             return;
         };
-        let (committed, version) = (*committed, *version);
+        let (mark, version) = (*mark, *version);
         for entry in pending {
-            let Some(Key::Pending(key)) = self.entries.key(entry).cloned() else {
+            let Some(Entry {
+                key: Key::Pending(key),
+                live:
+                    Some(Live {
+                        value: Value::Pending(pending),
+                        ..
+                    }),
+                ..
+            }) = self.entries.get(entry)
+            else {
                 continue;
             };
-            let Some(live) = self.unplace(entry, version) else {
+            let key = key.clone();
+            let until = match pending.epoch.cmp(&mark.epoch) {
+                // Its producer is fenced, so it is gone, however late it came.
+                Ordering::Less => u64::MAX,
+                Ordering::Equal => version,
+                Ordering::Greater => continue,
+            };
+            let Some(live) = self.unplace(entry, until) else {
                 continue;
             };
             if let Value::Pending(pending) = live.value
-                && committed
+                && pending.epoch == mark.epoch
+                && mark.committed
             {
                 let entry = self.entries.entry(Key::Offset(OffsetKey {
                     group: key.group,
@@ -390,9 +408,10 @@ impl Store {
             }
             Purpose::Commit { request, slot } => {
                 self.committed(request, slot, ok);
-                if !ok && matches!(self.entries.key(entry), Some(Key::Pending(_))) {
-                    // It may still land, and must not wait there for the mark
-                    // of a later transaction.
+                // It may still land, and must not wait there for the mark of a
+                // later transaction. A later write takes its place anyway.
+                let last = |kept: &Entry| kept.pending == 1 && matches!(kept.key, Key::Pending(_));
+                if !ok && self.entries.get(entry).is_some_and(last) {
                     self.write(entry, None, Purpose::Delete);
                 }
                 None

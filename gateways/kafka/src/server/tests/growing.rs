@@ -190,6 +190,34 @@ async fn a_topic_that_gets_partitions_takes_the_room_of_a_deleted_one() {
     .await;
 }
 
+/// Nothing tells a gateway that another one has a topic grow.
+#[tokio::test(flavor = "current_thread")]
+async fn a_partition_that_a_topic_just_got_is_found_at_once() {
+    let brokers = administered(DeploymentMode::Single, None).await;
+    serving_on(brokers, Limits::default(), async |fixture| {
+        let mut client = Client::connect(fixture.address).await;
+        let (links, cluster, _listener) = gateway(&fixture.brokers, 0).await;
+        let routes = Routes::new(links.clone(), 4);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let number = async |index| {
+            let found = routes.partition("events", index, deadline).await;
+            found.map(|(_, number)| number)
+        };
+        let created = [("events", 1, sentinel::NO_REPLICATION, &[][..])];
+        client.create(7, &created, false).await;
+        assert_eq!(number(0).await, Ok(0));
+        assert_eq!(client.grow(3, &[("events", 2)], false).await, [error::NONE]);
+        assert_eq!(number(1).await, Ok(1));
+        for unknown in [2, -1] {
+            let refused = Err(error::UNKNOWN_TOPIC_OR_PARTITION);
+            assert_eq!(number(unknown).await, refused);
+        }
+        drop(cluster);
+        links.shutdown().await.unwrap();
+    })
+    .await;
+}
+
 /// The threads of a gateway share its links and the room for routes in them,
 /// but not what they looked up.
 #[tokio::test(flavor = "current_thread")]

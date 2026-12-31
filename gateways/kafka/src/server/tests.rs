@@ -146,8 +146,8 @@ async fn fixture(brokers: ozzy_sim::broker::Cluster) -> (Fixture, TcpListener) {
     (fixture, listener)
 }
 
-/// The partitions a gateway routes and writes at once, if the deployment does
-/// not need more.
+/// The partitions a gateway routes and writes at once, besides those of its own
+/// topics.
 const ROOM: usize = 8;
 
 /// The links, cluster view, and listener of a gateway beside broker
@@ -161,7 +161,7 @@ async fn gateway(
     let deployment = checked.deployment.deployment();
     let own = [GROUPS, TRANSACTIONS].map(|name| deployment.topics.get(name));
     let own = own.map(|topic| topic.map_or(0, |topic| topic.partitions as usize));
-    let room = ROOM.max(PARTITIONS as usize + own[0] + own[1]);
+    let room = ROOM + own[0] + own[1];
     let mut config = ozzy_sim::client::links_config(checked, room, SdkClock::default(), limit);
     // As a gateway configures itself: a writer for each partition, and more for
     // transactions.

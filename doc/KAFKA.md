@@ -225,8 +225,10 @@ A staged record goes on with these fields, and has the three parts of a
 | Partition | `int32` | |
 
 It is part of the transaction if it is between the transaction's begin and its
-end, has its producer and epoch, and has a sequence after those of the epoch's
-earlier transactions.
+end, has its producer and epoch, and has a sequence that did not come before in
+the epoch. The gateways store the records of a partition in the order of their
+sequences: none that comes behind a refused one. So a sequence that is missing
+is one that a producer left out, and its transaction can only be aborted.
 
 ### From the end to the topics
 
@@ -238,6 +240,9 @@ earlier transactions.
 - `EndTxn` is answered once all of that is confirmed. Last comes a decision of
   kind 1, which no request waits for: a gateway that takes over without it finds
   everything written, and comes to the same.
+- A topic that is gone by then is left out. For anything else that keeps a record
+  from its topic, the coordinator tries again for as long as it is the
+  coordinator.
 - A gateway that takes over looks up by these message IDs how much of each
   partition is there already, and goes on after it.
 - A gateway that lost the lead stops as soon as it knows. What it had on its way
