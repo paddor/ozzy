@@ -29,7 +29,7 @@ pub struct ServingContext {
     /// and active-segment rows.
     #[cfg(feature = "simulation")]
     held: Option<(usize, usize)>,
-    /// Broker peers whose traffic the brokers on this context drop.
+    /// Peers whose traffic the brokers on this context drop.
     #[cfg(feature = "simulation")]
     pub(super) cut: CutPeers,
     /// Whether a node ID stands for the key it names without any proof.
@@ -142,9 +142,10 @@ impl ServingContext {
         }
     }
 
-    /// Drop, or with `cut` false resume, all broker traffic arriving from
-    /// `peer` at every broker on this context, as a network partition would.
-    /// Messages already admitted still run, and client links stay up.
+    /// Drop, or with `cut` false resume, all PEER traffic of `peer`, a broker or
+    /// a client, and what it publishes as a broker, at every broker on this
+    /// context, as a network partition would. Messages already admitted still
+    /// run.
     #[cfg(feature = "simulation")]
     pub fn cut_peer(&self, peer: ozzy_proto::NodeId, cut: bool) {
         self.cut.0.rcu(|peers| {

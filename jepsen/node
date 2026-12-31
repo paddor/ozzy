@@ -199,6 +199,7 @@ peer = "tcp://$ip:7200"
 data_peer = "tcp://$ip:7203"
 reader_pub = "tcp://$ip:7201"
 follower_pub = "tcp://$ip:7202"
+broker_peer = "tcp://$ip:7204"
 admin = "ipc:///run/ozzy-jepsen-n$n.sock"
 [brokers.n$n.devices.data]
 root = "$store"

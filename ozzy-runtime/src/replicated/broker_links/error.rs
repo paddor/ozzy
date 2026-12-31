@@ -118,6 +118,13 @@ impl BrokerLinkError {
             Self::Response => Self::Response,
             Self::GroupMembers(count) => Self::GroupMembers(*count),
             Self::Partition(number) => Self::Partition(*number),
+            Self::Partitions {
+                partitions,
+                maximum,
+            } => Self::Partitions {
+                partitions: *partitions,
+                maximum: *maximum,
+            },
             Self::Rejected { code, retry, hint } => Self::Rejected {
                 code: *code,
                 retry: *retry,

@@ -73,6 +73,8 @@
 - `RECORDS` and `RECORDS_PUB` have a new payload codec, 3, for several batches.
   Readers and brokers must be of one version. `ozzy_proto::reader::Delivery`
   holds a `DeliveryEncoding`.
+- `ozzy_proto::directory::BrokerEndpoint` has no `follower_pub` any more, and
+  topic pages do not carry it. No client used it.
 
 ### Added
 
@@ -345,6 +347,16 @@
 
 ### Fixed
 
+- A consumer that lost its connection no longer misses the last record of a quiet
+  partition until the next one arrives. The record could go down with the
+  connection, and neither side noticed.
+- A client that connects again with smaller message limits no longer stops the
+  broker. A reply for its old connection that was larger than that counted as a
+  fault of the broker.
+- `ozzy check` refuses a deployment of three brokers without `follower_pub`. Only
+  the start of a broker did.
+- With keys, only brokers can connect to `follower_pub`. A client with a key
+  could take the place of one there.
 - Consumers no longer miss the live records of a broker while it gives many
   partitions to another one. The broker took topics that moved away a moment ago
   for topics that the client refused to cancel, and closed the connection. With

@@ -208,8 +208,8 @@ first partition `u32`, maximum entries `u16` (nonzero). Response, in order:
 1. Tag `u8=0`, topic ID `16`, name (`u8` length + ASCII), algorithm `u8=1`,
    seed `u64`, total/first partition `u32` each, policy `u8`, maximum delay
    in milliseconds `u64` (zero for a topic without delay), broker count `u8`.
-2. Broker entries: node ID `16`, three `u16`-length UTF-8 endpoints (control
-   PEER, reader PUB, optional follower PUB; zero length absent).
+2. Broker entries: node ID `16`, two `u16`-length UTF-8 endpoints (control
+   PEER, reader PUB).
 3. Entry count `u16`; contiguous entries: number `u32`, group ID `16`, config
    epoch `u64`, incarnation `16`, member count `u8`, ordered member IDs `16`
    each.

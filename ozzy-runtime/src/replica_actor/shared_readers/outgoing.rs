@@ -23,8 +23,9 @@ const FULL_BYTES: usize = 16 * 1024;
 /// and the others get theirs all the same.
 const PATIENCE: Duration = Duration::from_millis(20);
 
-/// The places of the frames on their way. They bound what readers that are slow
-/// to release frames can hold: small ones, and at most one large one.
+/// The places of the frames on their way: small ones, and at most one large one.
+/// They only pace the messages. Frames of readers that stopped lose their places,
+/// and the client port bounds what those can hold.
 #[derive(Debug)]
 pub(super) struct Outgoing {
     /// Each released frame tells here whether it was a large one.

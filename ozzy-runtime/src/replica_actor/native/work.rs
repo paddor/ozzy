@@ -2,7 +2,9 @@
 
 use ozzy_proto::NodeId;
 
-use super::{BatchState, NativeIntake};
+#[cfg(test)]
+use super::BatchState;
+use super::NativeIntake;
 
 impl NativeIntake {
     /// Writer opens and refusals of this client that still own a slot.
@@ -25,7 +27,8 @@ impl NativeIntake {
     }
 
     /// Pending proposals and replies remain bounded by startup slots.
-    pub fn has_work(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_work(&self) -> bool {
         debug_assert_eq!(
             self.busy,
             self.slots

@@ -11,8 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ozzy_config::{
-    Affinity, Deployment, DeploymentIdentity, DeploymentMode, HostResources, IoBackend, MemoryPool,
-    PartitionOverride, QueueBudget, Shard,
+    Affinity, Deployment, DeploymentIdentity, DeploymentMode, Endpoints, HostResources, IoBackend,
+    MemoryPool, PartitionOverride, QueueBudget, Shard,
 };
 use uuid::Uuid;
 
@@ -40,6 +40,8 @@ fn three() -> Deployment {
         broker.endpoints.peer = format!("inproc://{name}-peer");
         broker.endpoints.data_peer = format!("inproc://{name}-data");
         broker.endpoints.reader_pub = format!("inproc://{name}-pub");
+        broker.endpoints.broker_peer = Some(format!("inproc://{name}-brokers"));
+        broker.endpoints.follower_pub = Some(format!("inproc://{name}-followers"));
         config.brokers.insert(name.to_owned(), broker);
     }
     config
@@ -484,6 +486,24 @@ fn membership_must_match_the_cluster_mode() {
         Deployment::parse(&format!("{SINGLE}confirmation = \"local-durable\"\n")).is_err(),
         "topics no longer take a confirmation key"
     );
+}
+
+/// Without them the brokers cannot replicate, which only a start would tell.
+#[test]
+fn three_brokers_need_endpoints_for_each_other() {
+    assert!(three().validate().is_ok());
+    for clear in [
+        |endpoints: &mut Endpoints| endpoints.broker_peer = None,
+        |endpoints: &mut Endpoints| endpoints.follower_pub = None,
+    ] {
+        let mut config = three();
+        clear(&mut config.brokers.get_mut("b").unwrap().endpoints);
+        let refused = config.validate().unwrap_err().to_string();
+        assert!(
+            refused.contains("broker_peer and follower_pub"),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

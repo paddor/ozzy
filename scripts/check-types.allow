@@ -13,7 +13,7 @@ ozzy-journal-segment/src/directory/asynchronous.rs::Journal 111 28 10
 ozzy-proto/src/admin/partitions.rs::PartitionStatus 0 0 17
 ozzy-replication/src/driver.rs::ReplicaDriver 82 10 12
 ozzy-replication/src/normal.rs::NormalReplica 48 5 18
-ozzy-runtime/src/frontend/service.rs::Service 65 9 13
+ozzy-runtime/src/frontend/service.rs::Service 64 9 13
 ozzy-runtime/src/replica_actor/local.rs::LocalActor 35 2 16
 ozzy-runtime/src/replica_actor/recovery.rs::RecoveryActor 18 4 23
 ozzy-runtime/src/replica_actor.rs::ReplicaActor 160 26 34

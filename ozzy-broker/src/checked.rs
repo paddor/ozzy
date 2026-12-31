@@ -106,7 +106,6 @@ impl CheckedConfig {
                     node: NodeId::from_bytes(*id.as_bytes()),
                     peer: endpoints.peer.clone(),
                     reader_pub: endpoints.reader_pub.clone(),
-                    follower_pub: endpoints.follower_pub.clone(),
                 })
             })
             .collect()

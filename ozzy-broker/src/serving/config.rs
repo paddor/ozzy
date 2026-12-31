@@ -13,7 +13,7 @@ use ozzy_runtime::{
     frontend::{self, DataLaneLimits, Kind, ReceiveBuffers, ReceiveStorage},
     security::BrokerSecurity,
 };
-use routes::{broker_keys, follower_routes, peer_endpoints, require_broker_endpoints};
+use routes::{broker_keys, follower_routes, peer_endpoints};
 use std::{collections::BTreeMap, time::Duration};
 
 pub(super) const WRITERS: usize = 32;
@@ -182,7 +182,6 @@ impl Config {
             max_metadata_bytes: 64 * 1024,
             max_payload_bytes: body,
         };
-        require_broker_endpoints(checked)?;
         let brokers = peer_endpoints(checked, local)?;
         let logs = LogConfig::new(checked, replacement);
         let followers = follower_routes(checked, local, &brokers, &logs.routes)?;

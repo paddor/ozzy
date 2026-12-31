@@ -174,8 +174,9 @@ pub fn forget_index_prefix(journal: &mut Journal) {
 }
 
 /// Build the index of each sealed segment that `journal` selects and that has
-/// none, or a torn one. A log that is about to be selected keeps some of these
-/// segments and must find them indexed: from then on there is no way back.
+/// none, or a torn one. A log that is about to replace the served one keeps some
+/// of these segments and must find them indexed: from then on there is no way
+/// back.
 /// Without room every segment keeps what it had.
 pub async fn index_sealed(
     journal: &mut Journal,
@@ -221,7 +222,7 @@ async fn index_missing(
             // This owner already validated the immutable physical source,
             // and a capture rechecks the published index's checksum
             // and complete source binding. Only a missing index needs a build;
-            // explicit repair/scrub still validate physical bytes.
+            // repair and the storage check still validate physical bytes.
             let path = journal
                 .root()
                 .join("indexes")

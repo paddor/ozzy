@@ -190,7 +190,7 @@ fn reads_of_the_old_log_end_without_effect() {
         let ticket = lagging.copy.driver.begin_validation().unwrap();
         let journal = &mut lagging.copy.journal;
         let (check, stored) = journal.storage_check().unwrap();
-        let check = check.begin(stored, None).unwrap().unwrap();
+        let check = check.begin(stored, true).unwrap().unwrap();
         let cursor = journal.open_reader(ticket, PARTITION, None).unwrap();
         let limits = crate::replica_journal::PartitionReadLimits {
             max_records: 1,
@@ -206,7 +206,8 @@ fn reads_of_the_old_log_end_without_effect() {
         }
         let journal = &mut lagging.copy.journal;
         let done = drive(&mut lagging.controller, check.read(u64::MAX));
-        assert!(journal.storage_check().unwrap().0.complete(done).is_err());
+        let (check, stored) = journal.storage_check().unwrap();
+        assert!(check.complete(done, stored).is_err());
         let done = drive(&mut lagging.controller, read.read());
         assert!(journal.complete_read(done).is_err());
         let buffer = journal.lease_append_buffer().unwrap().into();

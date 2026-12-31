@@ -297,6 +297,9 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   next offset. The wait starts at `refresh`, or at four times what the replay's
   messages lately took, and doubles, up to 64 times `refresh`, until replay
   delivers again. A busy broker is not taken for a lost frame that way.
+- When a new data connection to a broker is ready, every replay from it ends, and
+  its reader subscribes again. A reader that has everything up to the confirmed
+  end would not notice that a later record went down with the old connection.
 - A SUBSCRIBE that replaces a replay takes over the storage read that runs for
   the same offset, so a reader that asks too early costs no second read.
 - Closing a known subscription waits for earlier replay cancellation, then

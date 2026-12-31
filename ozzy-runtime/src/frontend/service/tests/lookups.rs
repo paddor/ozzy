@@ -18,7 +18,6 @@ fn topic_catalog() -> TopicCatalog {
                 node,
                 peer: "inproc://peer".to_owned(),
                 reader_pub: "inproc://readers".to_owned(),
-                follower_pub: None,
             }],
             first: 0,
             partitions: (0..2)

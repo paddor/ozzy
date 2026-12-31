@@ -706,7 +706,7 @@ fn publications_for_followers_leave_in_order_and_only_from_their_shard() {
     let second = follower_publication(&service, placement, &route);
     assert_eq!(
         service.publish(17, first.clone()),
-        Err(crate::frontend::PublicationError::Destination)
+        Err(crate::frontend::publication::PublicationError::Destination)
     );
     for message in [&first, &second] {
         service.publish(0, message.clone()).unwrap();

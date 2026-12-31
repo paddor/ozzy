@@ -275,15 +275,16 @@ fn append_bytes(
 /// Placeholder addresses and roots that only validate the schema; startup
 /// never uses them.
 fn preflight_brokers(count: usize) -> Vec<Broker> {
+    let endpoint = |index, offset| format!("tcp://127.0.0.1:{}", 20000 + index * 5 + offset);
     (0..count)
         .map(|index| Broker {
             name: format!("broker-{index}"),
             endpoints: Endpoints {
-                peer: format!("tcp://127.0.0.1:{}", 20000 + index * 3),
-                reader_pub: format!("tcp://127.0.0.1:{}", 20001 + index * 3),
-                data_peer: format!("tcp://127.0.0.1:{}", 20002 + index * 3),
-                broker_peer: None,
-                follower_pub: None,
+                peer: endpoint(index, 0),
+                reader_pub: endpoint(index, 1),
+                data_peer: endpoint(index, 2),
+                broker_peer: (count == 3).then(|| endpoint(index, 3)),
+                follower_pub: (count == 3).then(|| endpoint(index, 4)),
                 admin: None,
                 local: None,
                 kafka: None,

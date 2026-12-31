@@ -75,3 +75,54 @@ async fn full_inbox() {
     harness.drive(links.shutdown(), true).await.unwrap();
     harness.shutdown().await;
 }
+
+/// The data connection takes the last record with it. The broker knows nothing
+/// of it, and no later record shows the gap.
+#[tokio::test(flavor = "current_thread")]
+async fn the_last_record_lost_with_its_connection_is_replayed_without_another_one() {
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(lost_connection()))
+        .await
+        .unwrap();
+}
+
+async fn lost_connection() {
+    let (mut harness, links, clock, _) = setup_shared_profile(&[], 1, Some((1, 4))).await;
+    harness.publish = false;
+    let mut writer = open_writer(&mut harness, &links).await;
+    let mut reader = harness
+        .drive(
+            TopicReader::open(links.clone(), "orders", TopicReaderConfig::default()),
+            true,
+        )
+        .await
+        .unwrap();
+    pressure::append(&mut harness, &mut writer, 0).await;
+    let first = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(first.offset, Offset::ZERO);
+    drop(first);
+
+    harness.readers.hold_records = true;
+    pressure::append(&mut harness, &mut writer, 1).await;
+    for () in rounds() {
+        harness.pump(true);
+        assert!(reader.try_next().unwrap().is_none());
+        if harness.readers.records.pop_front().is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    harness.readers.hold_records = false;
+    for connection in harness.data_server.connections().await.unwrap() {
+        let id = connection.connection_id;
+        harness.data_server.disconnect_peer(id).await.unwrap();
+    }
+
+    let second = harness.drive(reader.next(), true).await.unwrap();
+    assert_eq!(second.offset, Offset::new(1));
+    drop(second);
+    assert_eq!(clock.now(), Duration::ZERO, "no timer was needed");
+    harness.drive(reader.close(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}

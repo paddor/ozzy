@@ -11,6 +11,8 @@ mode = "three"
 peer = "tcp://127.0.0.1:7100"
 data_peer = "tcp://127.0.0.1:7101"
 reader_pub = "tcp://127.0.0.1:7102"
+broker_peer = "tcp://127.0.0.1:7103"
+follower_pub = "tcp://127.0.0.1:7104"
 kafka = "tcp://0.0.0.0:9092"
 kafka_advertised = "tcp://a.example:9092"
 
@@ -27,6 +29,8 @@ controller = "a"
 peer = "tcp://127.0.0.1:7200"
 data_peer = "tcp://127.0.0.1:7201"
 reader_pub = "tcp://127.0.0.1:7202"
+broker_peer = "tcp://127.0.0.1:7203"
+follower_pub = "tcp://127.0.0.1:7204"
 kafka = "tcp://127.0.0.1:9093"
 
 [brokers.b.devices.ssd]
@@ -37,6 +41,8 @@ controller = "b"
 peer = "tcp://127.0.0.1:7300"
 data_peer = "tcp://127.0.0.1:7301"
 reader_pub = "tcp://127.0.0.1:7302"
+broker_peer = "tcp://127.0.0.1:7303"
+follower_pub = "tcp://127.0.0.1:7304"
 kafka = "tcp://127.0.0.1:9094"
 
 [brokers.c.devices.ssd]

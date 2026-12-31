@@ -20,7 +20,6 @@ pub(super) fn page(first: u32, count: u32) -> TopicPage {
                 node,
                 peer: format!("inproc://peer-{index}"),
                 reader_pub: format!("inproc://readers-{index}"),
-                follower_pub: None,
             })
             .collect(),
         first,

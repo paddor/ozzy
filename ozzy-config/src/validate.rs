@@ -80,6 +80,15 @@ impl Deployment {
             "membership must match the explicit single or three mode",
         )?;
         require(
+            self.cluster.mode == DeploymentMode::Single
+                || self.brokers.values().all(|broker| {
+                    let endpoints = &broker.endpoints;
+                    endpoints.broker_peer.is_some() && endpoints.follower_pub.is_some()
+                }),
+            "brokers",
+            "with mode three, every broker needs the endpoints broker_peer and follower_pub",
+        )?;
+        require(
             self.limits.max_topics > 0
                 && self.limits.max_partitions > 0
                 && (1..=MAX_CLIENTS).contains(&self.limits.max_clients),

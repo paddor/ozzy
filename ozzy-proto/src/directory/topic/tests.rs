@@ -34,7 +34,6 @@ fn page() -> TopicPage {
                 node,
                 peer: format!("tcp://127.0.0.1:10{}0", node.as_bytes()[0]),
                 reader_pub: format!("tcp://127.0.0.1:20{}0", node.as_bytes()[0]),
-                follower_pub: Some(format!("tcp://127.0.0.1:30{}0", node.as_bytes()[0])),
             })
             .collect(),
         first: 4,

@@ -255,6 +255,17 @@ impl Registry {
         }
     }
 
+    /// Frames from `broker` may be lost: every reader that replays from it
+    /// subscribes again from its position.
+    pub(super) fn end_replays(&self, broker: NodeId) {
+        for inbox in self.replay.borrow().values().filter_map(Lane::inbox) {
+            if inbox.replays(broker) {
+                inbox.end_replay();
+            }
+        }
+        self.changed.notify_changed();
+    }
+
     /// Whether a reader other than `full` replays from `broker` and has
     /// nothing queued.
     pub(super) fn others_wait(&self, broker: NodeId, full: SubscriptionId) -> bool {
@@ -270,7 +281,7 @@ impl Registry {
         message: &Message,
         packet: Packet<'_>,
         limits: EnvelopeLimits,
-    ) -> Result<bool, Arc<Inbox>> {
+    ) -> Result<(), Arc<Inbox>> {
         let mut lanes = self.replay.borrow_mut();
         let target = if packet.envelope.opcode == Opcode::Records {
             reader::route_subscription(packet, limits)
@@ -297,7 +308,7 @@ impl Registry {
                 return Err(inbox);
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// `broker` accepted `selected`. Its reader PUB published the grant before

@@ -19,7 +19,7 @@ pub(super) fn peer_endpoints(
         .filter(|(_, id)| NodeId::from_bytes(*id.as_bytes()) != local)
         .map(|(name, id)| {
             let endpoint = deployment.broker(name)?.endpoints.broker_peer.as_ref();
-            let endpoint = endpoint.ok_or_else(|| failure(BROKER_ENDPOINTS))?;
+            let endpoint = endpoint.ok_or_else(|| failure("missing broker_peer endpoint"))?;
             let node = NodeId::from_bytes(*id.as_bytes());
             Ok((node, endpoint.parse().map_err(failure)?))
         })
@@ -111,19 +111,4 @@ fn local_placements(
         );
     }
     Ok(local)
-}
-
-const BROKER_ENDPOINTS: &str =
-    "replicated brokers each need a broker_peer and a follower_pub endpoint";
-
-/// Replicated brokers each need the endpoints that the others connect to.
-pub(super) fn require_broker_endpoints(checked: &CheckedConfig) -> Result<(), StartupError> {
-    let brokers = &checked.deployment.deployment().brokers;
-    let complete = brokers.values().all(|broker| {
-        broker.endpoints.broker_peer.is_some() && broker.endpoints.follower_pub.is_some()
-    });
-    if checked.identity.brokers.len() == 3 && !complete {
-        return Err(failure(BROKER_ENDPOINTS));
-    }
-    Ok(())
 }

@@ -14,7 +14,6 @@ fn page(first: u32, count: u32) -> directory::TopicPage {
             node,
             peer: "inproc://peer".to_owned(),
             reader_pub: "inproc://readers".to_owned(),
-            follower_pub: None,
         }],
         first,
         partitions: (first..first + count)

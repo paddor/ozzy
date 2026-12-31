@@ -87,9 +87,6 @@ impl SharedReaders {
 
     fn ack(&mut self, client: Client, packet: Packet<'_>) -> Result<(), Failure> {
         let limits = self.config.limits.envelope;
-        if packet.envelope.request_id.is_some() && self.rejection.is_some() {
-            return Err(Failure::new(code::CAPACITY));
-        }
         let ack = reader::decode_ack(packet, limits).map_err(|_| Failure::new(code::MALFORMED))?;
         let slot = self
             .find(client.peer, ack.subscription)
@@ -113,9 +110,6 @@ impl SharedReaders {
     fn unsubscribe(&mut self, client: Client, packet: Packet<'_>) -> Result<(), Failure> {
         let unsubscribe = reader::decode_unsubscribe(packet, self.config.limits.envelope)
             .map_err(|_| Failure::new(code::MALFORMED))?;
-        if self.rejection.is_some() {
-            return Err(Failure::new(code::CAPACITY));
-        }
         let selected = unsubscribe.selected;
         let canceled = self.slots.iter().position(|slot| {
             slot.peer == client.peer

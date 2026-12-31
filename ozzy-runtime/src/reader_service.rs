@@ -1,4 +1,4 @@
-//! Shared reader cursor outcomes and bounded delivery storage.
+//! Shared reader cursor outcomes.
 
 pub(crate) use ozzy_core::reader::ReadOutcome as ReadState;
 pub(crate) use ozzy_core::reader::ReadScheduler;

@@ -120,8 +120,10 @@ fn handover(state: &mut State, group: GroupId) -> Handover {
     match state.actors.hand_over(group, local) {
         Err(HandoverError::Busy) => Handover::Runs,
         Err(HandoverError::NotLeader) => {
-            let partition = state.partitions.of(group);
-            let route = partition.and_then(|it| state.actors.route_state(group, it.incarnation));
+            let Some(partition) = state.partitions.of(group) else {
+                return Handover::Done; // Its topic was deleted meanwhile.
+            };
+            let route = state.actors.route_state(group, partition.incarnation);
             match route.and_then(|route| route.leader) {
                 Some(leader) if leader != local => Handover::Done,
                 _ => Handover::Runs,

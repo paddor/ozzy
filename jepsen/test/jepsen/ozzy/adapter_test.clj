@@ -36,7 +36,7 @@
         root (.toFile (Files/createTempDirectory
                        (.toPath (io/file (or (System/getenv "OZZY_ARTIFACT_ROOT") "/tmp")))
                        "ozzy-jepsen-tcp-" (make-array java.nio.file.attribute.FileAttribute 0)))
-        sockets (vec (repeatedly 12 #(ServerSocket. 0)))
+        sockets (vec (repeatedly 15 #(ServerSocket. 0)))
         ports (mapv #(.getLocalPort ^ServerSocket %) sockets)
         ids (vec (repeatedly 3 #(str (UUID/randomUUID))))
         config (str (io/file root "deployment.toml"))
@@ -54,8 +54,8 @@
                                     (apply str (map-indexed
                                                  (fn [i name]
                                                    (str name " = \"tcp://127.0.0.1:"
-                                                        (nth ports (+ (* n 4) i)) "\"\n"))
-                                                 ["peer" "reader_pub" "follower_pub" "data_peer"]))
+                                                        (nth ports (+ (* n 5) i)) "\"\n"))
+                                                 ["peer" "reader_pub" "follower_pub" "data_peer" "broker_peer"]))
                                     "admin = \"ipc://@jepsen-" (nth ids n) "\"\n"
                                     "[brokers.n" n ".devices.data]\nroot = \"" (io/file root (str "data-" n)) "\"\n"
                                     "controller = \"data\"\n[brokers.n" n ".devices.data.workers]\nbackend = \"pool\"\nwrite_threads = 1\n"
@@ -72,8 +72,8 @@
     {:root root :binary binary :config config :args args
      :admin-addresses (mapv #(str "ipc://@jepsen-" %) ids)
      :addresses (mapv (fn [n] {:id (nth ids n)
-                               :peer (str "tcp://127.0.0.1:" (nth ports (* n 4)))
-                               :data-peer (str "tcp://127.0.0.1:" (nth ports (+ 3 (* n 4))))})
+                               :peer (str "tcp://127.0.0.1:" (nth ports (* n 5)))
+                               :data-peer (str "tcp://127.0.0.1:" (nth ports (+ 3 (* n 5))))})
                       (range 3))}))
 
 (defn start! [{:keys [binary config args root]} n]

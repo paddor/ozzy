@@ -202,7 +202,9 @@ fn kafka_listeners_stay_plain_beside_compressed_endpoints() {
         endpoints.peer = format!("lz4+tcp://127.0.0.1:{port}");
         endpoints.data_peer = format!("lz4+tcp://127.0.0.1:{}", port + 1);
         endpoints.reader_pub = format!("lz4+tcp://127.0.0.1:{}", port + 2);
-        endpoints.kafka = Some(format!("tcp://127.0.0.1:{}", port + 3));
+        endpoints.broker_peer = Some(format!("lz4+tcp://127.0.0.1:{}", port + 3));
+        endpoints.follower_pub = Some(format!("lz4+tcp://127.0.0.1:{}", port + 4));
+        endpoints.kafka = Some(format!("tcp://127.0.0.1:{}", port + 5));
     }
     config.validate().unwrap();
 }

@@ -20,8 +20,8 @@ pub(super) struct Cache {
     bytes: usize,
     budget: usize,
     slots: usize,
-    /// The segment of the last read, and what that read too far, at most 64 KiB
-    /// or the budget, and never over 256 KiB.
+    /// The segment of the last read, and what that read too far. It is beside the
+    /// budget: at most as much again, within 64 and 256 KiB.
     run: Option<Run>,
 }
 

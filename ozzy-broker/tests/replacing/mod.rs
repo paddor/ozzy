@@ -42,10 +42,12 @@ impl Fixture {
         }
         for index in 0..3 {
             let mut broker = template.clone();
-            let endpoint = |offset| format!("tcp://127.0.0.1:{}", 7100 + index * 4 + offset);
+            let endpoint = |offset| format!("tcp://127.0.0.1:{}", 7100 + index * 5 + offset);
             broker.endpoints.peer = endpoint(0);
             broker.endpoints.reader_pub = endpoint(1);
-            broker.endpoints.data_peer = endpoint(3);
+            broker.endpoints.data_peer = endpoint(2);
+            broker.endpoints.broker_peer = Some(endpoint(3));
+            broker.endpoints.follower_pub = Some(endpoint(4));
             config.brokers.insert(format!("broker-{index}"), broker);
         }
         let deployment = config.validate().unwrap();
