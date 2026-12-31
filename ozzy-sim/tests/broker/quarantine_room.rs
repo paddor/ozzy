@@ -6,7 +6,7 @@ use super::clock::progress;
 use super::handover::{admins, ask, group};
 use super::log::{append, keep_orders, leader, order_logs};
 use super::*;
-use ozzy_broker::log::{Log, LogRecord, LogRole};
+use ozzy_broker::log::{AppendError, Log, LogRecord, LogRole};
 use ozzy_proto::admin::{CheckpointWait, PartitionState, Reply, Request};
 use ozzy_proto::{MessageId, Offset};
 
@@ -27,11 +27,21 @@ fn large(id: u8) -> LogRecord {
     }
 }
 
+/// Append one record for each of `ids`. The log refuses one while its segment
+/// is almost used up and the device has not allocated the next one yet.
 pub(super) async fn append_large(log: &Log, view: u64, ids: std::ops::Range<u8>) {
     for id in ids {
-        let at = log.status().borrow().committed_end;
-        let appended = log.append(view, Offset::new(at.get()), vec![large(id)]);
-        appended.unwrap().await.unwrap();
+        loop {
+            let at = log.status().borrow().committed_end;
+            let appended = log.append(view, Offset::new(at.get()), vec![large(id)]);
+            match appended.unwrap().await {
+                Err(AppendError::Full) => tokio::time::sleep(Duration::from_millis(1)).await,
+                appended => {
+                    appended.unwrap();
+                    break;
+                }
+            }
+        }
     }
 }
 

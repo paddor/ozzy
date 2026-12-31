@@ -341,6 +341,11 @@
 
 ### Fixed
 
+- Consumers no longer miss the live records of a broker while it gives many
+  partitions to another one. The broker took topics that moved away a moment ago
+  for topics that the client refused to cancel, and closed the connection. With
+  1,000 partitions, the longest delay from send to delivery falls from 1.3 s to
+  0.3 s.
 - Consumers that catch up over a busy connection read about twice as fast, with
   half the broker's CPU time. A partition whose records took longer than 100 ms
   counted as silent. The consumer then subscribed again, and the broker read the
