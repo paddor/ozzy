@@ -79,11 +79,13 @@ fn every_broker_has_a_key_or_none_has() {
         config.admins.insert("Ops".into(), admin);
     });
     refused("cannot use compressed endpoints", |config| {
-        for (port, broker) in (7000..).step_by(3).zip(config.brokers.values_mut()) {
+        for (port, broker) in (7000..).step_by(5).zip(config.brokers.values_mut()) {
             let address = |port: u16| format!("zstd+tcp://127.0.0.1:{port}");
             broker.endpoints.peer = address(port);
             broker.endpoints.data_peer = address(port + 1);
             broker.endpoints.reader_pub = address(port + 2);
+            broker.endpoints.broker_peer = Some(address(port + 3));
+            broker.endpoints.follower_pub = Some(address(port + 4));
         }
     });
 }

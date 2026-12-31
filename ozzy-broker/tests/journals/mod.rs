@@ -36,9 +36,12 @@ fn fixture_backend(
     let count = if mode == DeploymentMode::Single { 1 } else { 3 };
     for index in 0..count {
         let mut broker = template.clone();
-        broker.endpoints.peer = format!("tcp://127.0.0.1:{}", 7100 + index * 4);
-        broker.endpoints.data_peer = format!("tcp://127.0.0.1:{}", 7103 + index * 4);
-        broker.endpoints.reader_pub = format!("tcp://127.0.0.1:{}", 7101 + index * 4);
+        let endpoint = |offset| format!("tcp://127.0.0.1:{}", 7100 + index * 5 + offset);
+        broker.endpoints.peer = endpoint(0);
+        broker.endpoints.reader_pub = endpoint(1);
+        broker.endpoints.data_peer = endpoint(2);
+        broker.endpoints.broker_peer = Some(endpoint(3));
+        broker.endpoints.follower_pub = Some(endpoint(4));
         let device = broker.devices.get_mut("ssd").unwrap();
         device.root = root.join(format!("broker-{index}"));
         device.workers.backend = backend;

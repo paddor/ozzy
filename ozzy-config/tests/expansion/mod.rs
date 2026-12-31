@@ -13,6 +13,10 @@ fn expanded() -> Deployment {
         broker.endpoints.reader_pub = format!("inproc://{name}-pub");
         config.brokers.insert(name.to_owned(), broker);
     }
+    for (name, broker) in &mut config.brokers {
+        broker.endpoints.broker_peer = Some(format!("inproc://{name}-brokers"));
+        broker.endpoints.follower_pub = Some(format!("inproc://{name}-followers"));
+    }
     config
 }
 
