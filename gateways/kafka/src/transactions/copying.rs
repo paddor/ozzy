@@ -451,3 +451,20 @@ fn whole(targets: &Partitions<Target>) -> bool {
     let mut partitions = targets.values().flat_map(BTreeMap::values);
     partitions.all(|target| target.next == target.end)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn slow_work_is_waited_for_until_another_gateway_goes_on_with_it() {
+        let hour = Duration::from_hours(1);
+        let done = patiently(tokio::time::sleep(hour), &|| true).await;
+        assert_eq!(done, Ok(()));
+        let from = Instant::now();
+        let served = || from.elapsed() < Duration::from_mins(5);
+        let stopped = patiently(tokio::time::sleep(hour), &served).await;
+        assert_eq!(stopped, Err(SERVED.to_owned()));
+        assert!(from.elapsed() < Duration::from_mins(5) + 2 * LOOK);
+    }
+}
