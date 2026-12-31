@@ -21,6 +21,7 @@ mod altering;
 mod fetch;
 mod groups;
 mod growing;
+mod leading;
 mod pipelined;
 mod produce;
 mod topics;

@@ -484,7 +484,12 @@ async fn what_does_not_fit_a_transaction_is_refused() {
 }
 
 /// Write to `topic` what a gateway wrote that is gone.
-async fn left(fixture: &Fixture, topic: &str, number: u32, records: Vec<(MessageId, Vec<Bytes>)>) {
+pub(super) async fn left(
+    fixture: &Fixture,
+    topic: &str,
+    number: u32,
+    records: Vec<(MessageId, Vec<Bytes>)>,
+) {
     let config = SharedTopicWriterConfig::new(ozzy_sim::client::DATA_LIMITS);
     let retry = RetryPolicy::default();
     let writer = SharedTopicWriter::open(&fixture.links, topic, config, retry);

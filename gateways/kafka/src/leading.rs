@@ -28,8 +28,9 @@ use tokio::time::Instant;
 /// How long a failed load waits before the partition loads again.
 const LOAD_RETRY: Duration = Duration::from_secs(1);
 
-/// Records taken at once from a partition that is served.
-const FOLLOWED: usize = 256;
+/// Records taken at once from a partition, before others on the thread have
+/// their turn.
+const TAKEN: usize = 256;
 
 /// What the records of one partition make.
 pub trait Kept: Sized + 'static {
@@ -58,7 +59,8 @@ pub trait Kept: Sized + 'static {
 pub struct Keeping {
     /// How the topic's records are sent.
     pub sending: Sending,
-    /// How long loading one partition may take before it starts again.
+    /// How long loading a partition may wait for the next record before it
+    /// starts again. All of it may take longer: a partition can be large.
     pub load_wait: Duration,
     /// How often [`Kept::sweep`] runs.
     pub sweep: Duration,
@@ -333,11 +335,10 @@ impl<K: Kept> Leading<K> {
                         state
                             .led
                             .insert(number, Phase::Loading(Lead { load, view }));
-                        let read = load_from(self.links.clone(), self.topic, number, make());
                         let wait = self.keeping.load_wait;
+                        let read = load_from(self.links.clone(), self.topic, number, wait, make());
                         sources.push(Box::pin(async move {
-                            let read = tokio::time::timeout(wait, read).await;
-                            let read = read.unwrap_or_else(|_| Err("load timed out".to_owned()));
+                            let read = read.await;
                             if read.is_err() {
                                 tokio::time::sleep(LOAD_RETRY).await;
                             }
@@ -423,11 +424,13 @@ impl<K: Kept> Leading<K> {
 }
 
 /// Read partition `number` of `topic` from its first record to the end it had
-/// when the read began, into `kept`. Gives the reader too, which goes on there.
+/// when the read began, into `kept`, unless a record takes longer than `wait`.
+/// Gives the reader too, which goes on there.
 async fn load_from<K: Kept>(
     links: BrokerLinks,
     topic: &str,
     number: u32,
+    wait: Duration,
     kept: K,
 ) -> Result<(Box<K>, TopicReader), String> {
     let config = TopicReaderConfig {
@@ -435,21 +438,36 @@ async fn load_from<K: Kept>(
         partitions: Some(vec![number]),
         ..TopicReaderConfig::default()
     };
-    let failed = |failure: TopicReaderError| failure.to_string();
     let mut kept = Box::new(kept);
-    let mut reader = TopicReader::open(links, topic, config)
-        .await
-        .map_err(failed)?;
-    reader.subscribed().await.map_err(failed)?;
+    let opened = async {
+        let mut reader = TopicReader::open(links, topic, config).await?;
+        reader.subscribed().await?;
+        Ok(reader)
+    };
+    let mut reader = in_time(wait, opened).await?;
     let position = reader.position(number).ok_or("no position")?;
     let now = Instant::now();
-    let mut next = position.start.get();
+    let (mut next, mut taken) = (position.start.get(), 0);
     while next < position.end.get() {
-        let read = reader.next().await.map_err(failed)?;
+        let read = in_time(wait, reader.next()).await?;
         next = read.offset.get().saturating_add(1);
         kept.load(now, &Record::new(&read));
+        taken += 1;
+        if taken % TAKEN == 0 {
+            tokio::task::yield_now().await;
+        }
     }
     Ok((kept, reader))
+}
+
+/// What `read` gives, or why it does not within `wait`.
+async fn in_time<T>(
+    wait: Duration,
+    read: impl Future<Output = Result<T, TopicReaderError>>,
+) -> Result<T, String> {
+    let read = tokio::time::timeout(wait, read).await;
+    read.map_err(|_| "load timed out".to_owned())?
+        .map_err(|failure| failure.to_string())
 }
 
 /// The next records of `reader`, at least one and those ready behind it.
@@ -457,7 +475,7 @@ async fn follow_on(mut reader: TopicReader) -> (TopicReader, Result<Vec<TopicRec
     let mut records = Vec::new();
     let read = async {
         records.push(reader.next().await?);
-        while records.len() < FOLLOWED
+        while records.len() < TAKEN
             && let Some(record) = reader.try_next()?
         {
             records.push(record);

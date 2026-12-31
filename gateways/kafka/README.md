@@ -524,7 +524,8 @@ max_bytes = 536_870_912          # 512 MiB: 8 segments
 - A transactional ID's coordinator is the gateway beside the leader of its
   partition of `kafka-transactions`. When the leader moves, the gateway beside
   the new one goes on with its transactions, also one that was half-way to its
-  topics.
+  topics. It first reads all of the partition, as after a restart, and has
+  clients wait until then: about 2 s for each GiB on a fast disk.
 - A new producer with an ID fences the one before: its requests answer error 90,
   or 47 in older versions, and what it still sends is ignored.
 - On topics with deduplication each record of a transaction is stored once, also
