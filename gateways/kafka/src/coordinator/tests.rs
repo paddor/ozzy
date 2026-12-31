@@ -698,3 +698,4 @@ fn members_take_a_bounded_number_of_bytes() {
 
 mod deleting;
 mod offsets;
+mod transactions;
