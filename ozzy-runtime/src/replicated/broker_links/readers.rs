@@ -94,6 +94,8 @@ pub(super) struct Registration {
 pub(super) struct Registry {
     replay: RefCell<BTreeMap<SubscriptionId, Lane>>,
     live: RefCell<BTreeMap<Bytes, BTreeMap<SubscriptionId, Lane>>>,
+    /// Inboxes with publications that their cursors have not heard of.
+    published: RefCell<Vec<Arc<Inbox>>>,
     endpoints: Publishers,
     /// Subscriptions a broker accepted, whose live topic its reader PUB now
     /// admits from this SDK. A replay cancellation keeps them.
@@ -117,6 +119,7 @@ impl Registry {
         Self {
             replay: RefCell::new(BTreeMap::new()),
             live: RefCell::new(BTreeMap::new()),
+            published: RefCell::new(Vec::new()),
             endpoints: Publishers::new(config),
             accepted: RefCell::new(BTreeMap::new()),
             acceptances: Cell::new(0),
@@ -184,6 +187,9 @@ impl Registry {
         admitted
     }
 
+    /// Pass a publication to its readers. They hear of it from
+    /// [`Self::announce`], after everything else that is ready: a wake for
+    /// each one costs more than the publication.
     pub(super) fn publication(&self, broker: NodeId, message: &Message, limits: EnvelopeLimits) {
         let Some((_, frames)) = message.routed_packet() else {
             return;
@@ -206,13 +212,14 @@ impl Registry {
         }
         let mut live = self.live.borrow_mut();
         if let Some(lanes) = live.get_mut(prefix.as_slice()) {
-            for lane in lanes.values_mut() {
-                // Without room the frame drops; its reader repairs.
-                if !lane.push(message) {
-                    lane.lose();
-                }
-            }
+            let mut published = self.published.borrow_mut();
+            published.extend(lanes.values_mut().filter_map(|lane| lane.publish(message)));
         }
+    }
+
+    /// Tell the readers of the publications since the last call.
+    pub(super) fn announce(&self) {
+        Inbox::announce(&mut self.published.borrow_mut());
     }
 
     /// Install the selection of a SUBSCRIBE just sent, unless its inbox is

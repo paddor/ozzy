@@ -268,6 +268,10 @@ Scalar failures use caller-owned output storage, including on virtual threads.
 | Behind retention | Fail with `TopicReaderError::RetentionGap`; readers do not extend retention |
 
 - PUB and PEER replay merge by offset. The reader drops duplicates.
+- The SDK thread hands out all publications that are ready, up to 32 or 2 MiB,
+  and then wakes each of their readers once. With many small publications the
+  wakes cost more than the publications, and a late SDK thread falls behind
+  further with a wake for each.
 - One poll of a reader visits all its partitions, and those that took
   something again. It waits only once none has anything left to take. A wake
   names no partition, so a round spread over several polls would miss the

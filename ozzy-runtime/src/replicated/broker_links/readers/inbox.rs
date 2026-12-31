@@ -95,6 +95,8 @@ pub(in crate::replicated) struct Inbox {
     installed: OnceLock<()>,
     /// A publication found no room since the cursor last asked.
     lost: AtomicBool,
+    /// Driver: publications came in that the cursor has not heard of.
+    published: AtomicBool,
     lease: Arc<Lease>,
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
@@ -141,11 +143,32 @@ impl Lane {
         self.queue.is_empty()
     }
 
-    /// Queue a copy of `message`. `false` without room for it.
+    /// Queue a copy of `message` and tell the cursor. `false` without room
+    /// for it.
     pub(super) fn push(&mut self, message: &Message) -> bool {
         let Some(inbox) = self.inbox() else {
             return false;
         };
+        let placed = self.place(&inbox, message);
+        if placed {
+            inbox.changed();
+        }
+        placed
+    }
+
+    /// Queue a copy of a publication. Without room it drops, and the cursor
+    /// repairs. The inbox if its cursor still has to hear of this from
+    /// [`Inbox::announce`].
+    pub(super) fn publish(&mut self, message: &Message) -> Option<Arc<Inbox>> {
+        let inbox = self.inbox()?;
+        if !self.place(&inbox, message) {
+            inbox.lost.store(true, Ordering::Release);
+        }
+        let first = !inbox.published.swap(true, Ordering::Relaxed);
+        first.then_some(inbox)
+    }
+
+    fn place(&mut self, inbox: &Inbox, message: &Message) -> bool {
         // The ring rounds its capacity up to a power of two.
         if self.queue.len() >= self.capacity {
             return false;
@@ -155,19 +178,7 @@ impl Lane {
         let Some(message) = inbox.compact(message) else {
             return false;
         };
-        if self.queue.push_and_flush(message).is_err() {
-            return false;
-        }
-        inbox.changed();
-        true
-    }
-
-    /// A publication had no room: tell the cursor, which repairs.
-    pub(super) fn lose(&self) {
-        if let Some(inbox) = self.inbox() {
-            inbox.lost.store(true, Ordering::Release);
-            inbox.changed();
-        }
+        self.queue.push_and_flush(message).is_ok()
     }
 }
 
@@ -193,6 +204,7 @@ impl Input {
             rejection: ArcSwapOption::empty(),
             installed: OnceLock::new(),
             lost: AtomicBool::new(false),
+            published: AtomicBool::new(false),
             lease: Arc::new(Lease { _permit: permit }),
             frames: Arc::new(Semaphore::new(frame_slots(admission.queue))),
             limits: admission.limits,
@@ -297,6 +309,18 @@ impl Inbox {
     fn changed(&self) {
         self.generation.fetch_add(1, Ordering::Release);
         self.input.notify_changed();
+    }
+
+    /// Driver: tell the cursors of `inboxes` about their publications. A
+    /// reader of several wakes once and finds them all.
+    pub(super) fn announce(inboxes: &mut Vec<Arc<Self>>) {
+        for inbox in &*inboxes {
+            inbox.published.store(false, Ordering::Relaxed);
+            inbox.generation.fetch_add(1, Ordering::Release);
+        }
+        for inbox in inboxes.drain(..) {
+            inbox.input.notify_changed();
+        }
     }
 
     pub(in crate::replicated) fn generation(&self) -> u64 {

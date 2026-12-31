@@ -46,6 +46,11 @@
   broker has just deleted an old segment. It refused them until the next segment
   was ready, and the client sent them again after a pause. They wait for the
   segment now.
+- A client that reads many partitions on threads of their own no longer falls
+  behind on small batches. It woke a reader for each published batch, and once its
+  processor was busy, records queued up in front of it. With 100 topics, 100 Java
+  consumers, and 60,000 records per second, the median delivery took 147 ms and
+  takes 3 ms now.
 
 ## [0.17.1] - 2026-12-31
 

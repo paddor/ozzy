@@ -258,6 +258,7 @@ impl Driver {
                 self.local
                     .readers
                     .publication(broker, &message, self.links[0].limits);
+                self.local.readers.announce();
                 let _ = reply.send(());
             }
         }
@@ -506,7 +507,7 @@ impl Driver {
 /// Receive up to `TURN` messages or `TURN_BYTES`. `receive` returns the
 /// bytes of one message, or `None` once nothing is ready. `true` when a
 /// bound was reached.
-fn drained(
+pub(super) fn drained(
     mut receive: impl FnMut() -> Result<Option<usize>, BrokerLinkError>,
 ) -> Result<bool, BrokerLinkError> {
     let mut bytes = 0_usize;
