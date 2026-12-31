@@ -2,7 +2,7 @@
 
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Message, TrySendError};
-use ozzy_proto::NodeId;
+use ozzy_proto::{EnvelopeLimits, LinkSessionId, NodeId, decode_packet};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -232,16 +232,20 @@ impl Service {
     fn check_reply(&self, message: &Message) -> Result<(), ReplyError> {
         let (route, [_, metadata, payload]) = message.routed_packet().ok_or(ReplyError::Frames)?;
         let peer = NodeId::from_bytes(route.try_into().map_err(|_| ReplyError::Peer)?);
-        let limits = self
-            .admission
-            .link(peer)
-            .ok_or(ReplyError::Peer)?
-            .send
-            .envelope;
-        if metadata.len() > limits.max_metadata_bytes || payload.len() > limits.max_payload_bytes {
-            return Err(ReplyError::Size);
+        let link = self.admission.link(peer).ok_or(ReplyError::Peer)?;
+        let limits = link.send.envelope;
+        if metadata.len() <= limits.max_metadata_bytes && payload.len() <= limits.max_payload_bytes
+        {
+            return Ok(());
         }
-        Ok(())
+        // The peer may take less in its new session than in the one that this
+        // reply is for. Nobody waits for it then, and that is no fault.
+        let current = session_of(message) == Some(link.binding.session);
+        Err(if current {
+            ReplyError::Size
+        } else {
+            ReplyError::Session
+        })
     }
 
     /// Whether any handshake or established-link reply still needs transport.
@@ -309,4 +313,14 @@ impl Service {
             Err(TrySendError::Error(error)) => Err(error),
         }
     }
+}
+
+/// The session of its peer that a routed reply names.
+fn session_of(message: &Message) -> Option<LinkSessionId> {
+    let (_, frames) = message.routed_packet()?;
+    let limits = EnvelopeLimits {
+        max_metadata_bytes: usize::MAX,
+        max_payload_bytes: usize::MAX,
+    };
+    decode_packet(&frames, limits).ok()?.envelope.session
 }

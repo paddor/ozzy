@@ -437,6 +437,40 @@ fn application_replies_wait_for_the_new_sessions_welcome_submission() {
     assert!(!service.dispatcher.has_replies());
 }
 
+/// A client may take less in a new session. What the broker still had for the
+/// old one ends with it, and is no fault of the broker.
+#[test]
+fn a_reply_too_large_for_the_new_session_of_its_client_is_an_old_one() {
+    const PAYLOAD: usize = 8192;
+    let (mut service, _lanes, _) = setup();
+    let peer = NodeId::from_bytes([1; 16]);
+    let (old, _) = begin(&mut service, &mut remote(1, handshake::PRODUCER), peer);
+    let mut less = profile(handshake::PRODUCER);
+    less.receive.envelope.max_payload_bytes = PAYLOAD - 1;
+    let ids = ids(2);
+    let mut client = LinkSessions::with_ids(peer, less, handshake::OWNER, 1, ids).unwrap();
+    let (new, _) = begin(&mut service, &mut client, peer);
+    for (binding, expected) in [(old, ReplyError::Session), (new, ReplyError::Size)] {
+        let envelope = Envelope {
+            opcode: Opcode::Records,
+            response: false,
+            request_id: None,
+            sender: NodeId::from_bytes([9; 16]),
+            session: Some(binding.session),
+        };
+        let limits = DataLimits::default().envelope;
+        let header = envelope.encode_header(0, PAYLOAD, limits).unwrap();
+        let message = Message::multipart([
+            Bytes::copy_from_slice(peer.as_bytes()),
+            Bytes::copy_from_slice(&header),
+            Bytes::new(),
+            Bytes::from(vec![7; PAYLOAD]),
+        ]);
+        let (error, _) = service.try_reply(Class::Data, message).unwrap_err();
+        assert_eq!(error, expected);
+    }
+}
+
 #[tokio::test]
 async fn unroutable_welcome_waits_for_retry_without_ready_socket_spinning() {
     let (mut service, _lanes, _) = setup();
