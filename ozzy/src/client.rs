@@ -111,7 +111,12 @@ impl Config {
         };
         let [partitions, producers, consumers, reader_queue_messages] = capacity;
         let mut reader = ReaderLinkLimits {
-            subscriptions: partitions.checked_mul(consumers).ok_or_else(invalid)?,
+            // Room for every consumer to read every partition, capped at the
+            // link maximum: with a topic each, consumers need far less.
+            subscriptions: partitions
+                .checked_mul(consumers)
+                .ok_or_else(invalid)?
+                .min(ReaderLinkLimits::MAX_SUBSCRIPTIONS),
             bytes: 0,
             queue_messages: reader_queue_messages,
         };
@@ -181,7 +186,9 @@ impl Config {
     pub const MAX_OWNER_THREADS: usize = 64;
 }
 fn invalid() -> String {
-    "invalid or overflowing client limits".into()
+    "client limits need one or three brokers, at least one partition, producer, \
+     and consumer, a reader queue of 1 to 64, and record and packet sizes that fit"
+        .into()
 }
 
 /// Room for the routes of every partition, each in a topic of its own.
@@ -205,6 +212,7 @@ fn append_limits(
         .and_then(|requests| requests.checked_add(1))
         .ok_or_else(invalid)?
         .min(AppendLinkLimits::MAX_REQUESTS);
+    let writers = writers.min(AppendLinkLimits::MAX_WRITERS);
     Ok(AppendLinkLimits {
         writers,
         requests,
@@ -329,6 +337,23 @@ mod tests {
                 .with_owner_threads(Config::MAX_OWNER_THREADS + 1)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_topic_each_for_many_consumers_and_producers_fits() -> Result<(), String> {
+        let batching = Batching {
+            compression: Compression::Lz4,
+            target_bytes: None,
+            inflight_appends: None,
+            pending_bytes: None,
+        };
+        let many = config([500, 500, 500, 32], batching)?.links;
+        assert_eq!(many.reader.map(|it| it.subscriptions), Some(65_536));
+        assert_eq!(many.append.map(|it| it.writers), Some(65_536));
+        for none in [[0, 1, 1, 32], [1, 0, 1, 32], [1, 1, 0, 32], [1, 1, 1, 0]] {
+            assert!(config(none, batching).is_err(), "{none:?}");
+        }
         Ok(())
     }
 }

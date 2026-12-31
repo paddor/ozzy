@@ -31,6 +31,9 @@ pub struct ReaderLinkLimits {
 }
 
 impl ReaderLinkLimits {
+    /// Largest accepted `subscriptions`.
+    pub const MAX_SUBSCRIPTIONS: usize = 65536;
+
     /// Storage for every declared subscription, decode buffer, retained frame
     /// alias, and each broker publication queue. Independent of `self.bytes`.
     /// Invalid counts or arithmetic overflow return `None`.
@@ -50,7 +53,7 @@ impl ReaderLinkLimits {
         receive: ozzy_proto::data::DataLimits,
         brokers: usize,
     ) -> Option<(usize, usize)> {
-        if !(1..=65536).contains(&self.subscriptions)
+        if !(1..=Self::MAX_SUBSCRIPTIONS).contains(&self.subscriptions)
             || !(1..=64).contains(&self.queue_messages)
             || !matches!(brokers, 1 | 3)
         {

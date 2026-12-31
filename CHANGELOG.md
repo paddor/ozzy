@@ -51,6 +51,9 @@
   processor was busy, records queued up in front of it. With 100 topics, 100 Java
   consumers, and 60,000 records per second, the median delivery took 147 ms and
   takes 3 ms now.
+- One client can have a consumer and a producer for each of many topics. Above 256
+  topics it was refused, because room was asked for every one of them to use
+  every topic. The error for client limits now says what they must be.
 
 ## [0.17.1] - 2026-12-31
 
