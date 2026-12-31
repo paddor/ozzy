@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A broker with many clients takes less memory: with 1,000 of them 560 MB
+  instead of 1,190 MB. A connection takes room for what it has queued.
+- Receiving no longer slows down with the number of connections that are open
+  and send nothing.
+
 ## [0.17.0] - 2026-12-31
 
 ### Breaking

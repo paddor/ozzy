@@ -1092,9 +1092,9 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.16"
+version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70feb5be6b313a093bfb3fc4ad78b6a95cd1f956d2e0dc61037e1c2ce06bc537"
+checksum = "b57f0225c305d78dfb543fa874413445a8b3ddd98d3b3b3068ed555626a1c29e"
 dependencies = [
  "arc-swap",
  "atomic-waker",
