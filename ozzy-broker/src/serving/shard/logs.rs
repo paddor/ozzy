@@ -57,7 +57,8 @@ enum Done {
         discarded: Option<bool>,
         reply: oneshot::Sender<Result<(), CreateError>>,
     },
-    /// A ready topic partition has its new retention targets on disk.
+    /// The record of a ready topic partition is on disk with the topic as it
+    /// is now.
     Changed {
         record: LogRecord,
         published: Result<(), StartupError>,
@@ -542,14 +543,20 @@ impl State {
         Ok(())
     }
 
-    /// Partition `record` has other retention targets. Its leader proposes
-    /// them to the copies.
+    /// The topic of partition `record` has other retention targets, which the
+    /// partition's leader proposes to the copies, or more partitions, which
+    /// its consumer groups then read.
     fn change(&mut self, runtime: &mut RuntimeLogs, record: LogRecord) -> Result<(), StartupError> {
         let id = group(&record);
         let plan = runtime.setup.journal(&record)?;
-        runtime.records.retain(record, plan.placement.retention);
-        if let Some(partition) = self.partitions.of_mut(id) {
-            partition.change(plan);
+        let topic = record.topic.as_ref();
+        let topology = topic.map(|topic| runtime.reach.topology(topic));
+        runtime.records.change(record);
+        if let Some(topology) = topology
+            && let Some(partition) = self.partitions.of_mut(id)
+        {
+            partition.change(plan, topology.clone());
+            self.actors.grow_topic(id, topology);
             self.actors.wake(id);
         }
         Ok(())

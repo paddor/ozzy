@@ -26,6 +26,7 @@ fn page() -> TopicPage {
         name: "orders".to_owned(),
         partitioner_seed: 10,
         total: 16,
+        coordinators: 12,
         policy: Policy::QuorumDurable,
         max_delay_millis: NonZeroU64::new(60_000),
         brokers: members
@@ -97,6 +98,12 @@ fn page_rejects_changed_identity_and_unbounded_fields() {
     assert!(current.valid(limits));
     current.partitions[1].number = 7;
     assert!(!current.valid(limits));
+    // Every partition the topic began with is still there.
+    for (coordinators, valid) in [(0, false), (1, true), (16, true), (17, false)] {
+        current = page();
+        current.coordinators = coordinators;
+        assert_eq!(current.valid(limits), valid, "{coordinators}");
+    }
     current = page();
     current.partitions[0].members[0] = node(8);
     assert!(!current.valid(limits));

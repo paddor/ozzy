@@ -44,7 +44,7 @@ ozzy-tui ipc://@ozzy-admin
 | Key | Screen | Shows |
 | --- | --- | --- |
 | `1` | Overview | What is wrong, with a hint for each problem; every broker's link, load, and clients; the last minutes of traffic; the selected broker's facts, average times, storage devices, and key counters |
-| `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `e` changes how much a created one keeps, `d` deletes it |
+| `2` | Topics | Every topic with its traffic, size, state, retention, deduplication window, and maximum delay; `n` creates one, `e` changes how much a created one keeps, `p` gives it more partitions, `d` deletes it |
 | `3` | Partitions | Each partition's leader, state, record offsets, rates, size, producers, dedup fill, and pending work; the selected one's limits |
 | `4` | Replication | The links between brokers, repair counters, how far each broker is behind on each partition, and the journal positions of the selected partition's copies |
 | `5` | Groups | Consumer groups with their lag, how it changes, and records they missed; the selected group's members, where they are, and cursors; `e` has it go on from elsewhere, `d` deletes it |
@@ -140,6 +140,7 @@ ozzy-admin --config deployment.toml read orders/0 --since 2h --count 20
 ozzy-admin --config deployment.toml reset-group orders billing --since 2h
 ozzy-admin ipc://@ozzy-admin create-topic events --partitions 4 --retention-age 7d
 ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
+ozzy-admin ipc://@ozzy-admin set-partitions events --partitions 8
 ```
 
 | Command | Does |
@@ -148,6 +149,7 @@ ozzy-admin ipc://@ozzy-admin set-retention events --age 1d --bytes 50GiB
 | `metrics` | Prints [metrics for Prometheus](#metrics), or serves them with `--listen ADDRESS` |
 | `topics`, `create-topic`, `delete-topic` | List topics, create one, delete a created one |
 | `set-retention` | Changes how much every partition of a created topic keeps; an omitted limit stays, 0 removes it |
+| `set-partitions` | Gives a created topic more partitions. It never has fewer again, and keys go to other partitions |
 | `partitions` | Lists partitions with their leader, offsets, size, and which brokers are behind by how many operations |
 | `read` | Shows the newest records of a partition, or those from `--from OFFSET` or `--since AGE` on |
 | `move-leader`, `drain`, `balance` | Have another broker lead one partition, move every leader off a broker, spread the leaders evenly |

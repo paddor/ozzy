@@ -222,10 +222,6 @@ impl Admin {
                 Some(topics) => Reply::Topics(topics.topics()),
                 None => Reply::refused(RefusalKind::Busy, "topics are not served yet"),
             },
-            Request::CreateTopic(_) | Request::DeleteTopic(_) | Request::SetRetention { .. } => {
-                self.topics.as_ref()?.change(asker(), request);
-                return None;
-            }
             // A gateway signs users in from this list: it must not trust
             // one that nothing can have changed since the broker was cut off.
             Request::Principals if self.isolated() => {
@@ -252,6 +248,10 @@ impl Admin {
                 self.principals.as_ref()?.reset(asker());
                 return None;
             }
+            change => {
+                self.topics.as_ref()?.change(asker(), change);
+                return None;
+            }
         })
     }
 
@@ -259,9 +259,9 @@ impl Admin {
     /// holds it.
     fn topic(&self, request: &Request) -> Option<String> {
         match request {
-            Request::DeleteTopic(topic) | Request::SetRetention { topic, .. } => {
-                self.topics.as_ref()?.name(*topic)
-            }
+            Request::DeleteTopic(topic)
+            | Request::SetRetention { topic, .. }
+            | Request::AddPartitions { topic, .. } => self.topics.as_ref()?.name(*topic),
             Request::MoveLeader { group, .. } => Some(self.partition(*group)?.topic),
             _ => None,
         }

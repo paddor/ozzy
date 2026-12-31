@@ -183,6 +183,8 @@ pub struct GroupReader {
     reader: TopicReader,
     config: GroupReaderConfig,
     budget: Arc<Semaphore>,
+    /// Partitions that `budget` has room for.
+    budgeted: usize,
     view: watch::Receiver<View>,
     observations: watch::Sender<Vec<sources::Observation>>,
     activity: Arc<StateSignal>,
@@ -207,7 +209,9 @@ impl std::fmt::Debug for GroupReader {
 
 impl GroupReader {
     /// Look up the topic and join `name` in the background. `next` delivers
-    /// records once the coordinator assigns and a source activates them.
+    /// records once the coordinator assigns and a source activates them. The
+    /// group shares partitions that the topic gets later too, and reads them
+    /// from their first record, wherever it started on the others.
     pub async fn open(
         links: BrokerLinks,
         topic: &str,
@@ -223,13 +227,6 @@ impl GroupReader {
         }
         let routes = links.reader_routes(metadata).await?;
         let reader = TopicReader::sources(routes.clone(), config.refresh)?;
-        // Each source window and its shared confirmation state; a revoked copy
-        // can still drain while the same source activates again.
-        let budget = partitions
-            .checked_mul(2)
-            .and_then(|count| count.checked_mul(Window::reservation_bytes(config.window)?))
-            .filter(|&bytes| bytes <= Semaphore::MAX_PERMITS)
-            .ok_or(GroupReaderError::Configuration)?;
         let (view_sender, view) = watch::channel(View::default());
         let (observations, sources_receiver) = watch::channel(Vec::new());
         let leave = CloseSignal::default();
@@ -251,10 +248,11 @@ impl GroupReader {
                 activity: activity.clone(),
             },
         );
-        Ok(Self {
+        let mut group = Self {
             reader,
             config,
-            budget: Arc::new(Semaphore::new(budget)),
+            budget: Arc::new(Semaphore::new(0)),
+            budgeted: 0,
             view,
             observations,
             activity,
@@ -266,7 +264,28 @@ impl GroupReader {
             sources: BTreeMap::new(),
             draining: Vec::new(),
             failed: false,
-        })
+        };
+        group.reserve()?;
+        Ok(group)
+    }
+
+    /// Have room for the windows of every partition the reader knows: each
+    /// source window and its shared confirmation state twice, as a revoked copy
+    /// can still drain while the same source activates again.
+    fn reserve(&mut self) -> Result<(), GroupReaderError> {
+        let partitions = self.reader.routes().metadata().partition_count();
+        let added = partitions - self.budgeted;
+        let bytes = added
+            .checked_mul(2)
+            .and_then(|count| count.checked_mul(Window::reservation_bytes(self.config.window)?))
+            .filter(|bytes| {
+                let total = self.budget.available_permits().checked_add(*bytes);
+                total.is_some_and(|total| total <= Semaphore::MAX_PERMITS)
+            })
+            .ok_or(GroupReaderError::Configuration)?;
+        self.budget.add_permits(bytes);
+        self.budgeted = partitions;
+        Ok(())
     }
 
     /// When a refused activation retries.

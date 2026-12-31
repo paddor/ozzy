@@ -17,7 +17,7 @@ use crate::metadata::{Partition, Request, Response, Topic};
 use crate::produce::{self, Appended};
 use crate::rights::Rights;
 use crate::routes::Routes;
-use crate::topics::{Create, Created, Delete, Deleted};
+use crate::topics::{Create, Created, Delete, Deleted, Grow, Grown};
 use crate::writers::{Admitted, Led, Producing, Writers};
 use ozzy::{
     BrokerLinkError, BrokerLinks, MessageId, NodeId, Offset, ReaderStart, TopicCheckpoint, TopicId,
@@ -248,6 +248,15 @@ impl Cluster {
             self.writers.forget_topic(name);
         }
         deleted
+    }
+
+    /// Give the topics `asked` names more partitions.
+    pub async fn create_partitions<'a>(&self, asked: &Grow<'a>, rights: &Rights) -> Vec<Grown<'a>> {
+        let grown = self.catalog.grow(asked, rights).await;
+        for topic in &grown {
+            self.routes.evict(topic.name);
+        }
+        grown
     }
 
     /// Every gateway as a Kafka broker.

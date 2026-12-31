@@ -13,7 +13,7 @@ use super::{
     principals::Principals,
     topics::Topics,
 };
-use crate::logs::{CreateError, HeldTopic, RetentionError, TopicSpec};
+use crate::logs::{ChangeError, CreateError, HeldTopic, TopicSpec};
 use crate::serving::{Clients, LogHandles};
 use crate::{CheckedConfig, StartupError, checked::ClientIds, signal::CloseSignal};
 use bytes::Bytes;
@@ -253,11 +253,22 @@ impl Owner {
             (Ask::Create(spec), Reply::Create(reply)) => {
                 accepted(self.creation(&spec), reply, Reply::Create)
             }
-            (Ask::SetRetention(id, retention), Reply::Retention(reply)) => {
+            (Ask::SetRetention(id, retention), Reply::Change(reply)) => {
                 let topic = Uuid::from_bytes(*id.as_bytes());
                 let changed = self.with_retention(topic, retention, self.next);
                 let entry = changed.map(|_| CatalogEntry::SetRetention { topic, retention });
-                accepted(entry, reply, Reply::Retention)
+                accepted(entry, reply, Reply::Change)
+            }
+            (Ask::AddPartitions(id, partitions), Reply::Change(reply)) => {
+                let topic = Uuid::from_bytes(*id.as_bytes());
+                let room = self.room();
+                let changed = self.with_partitions(topic, partitions, room);
+                let entry = changed.map(|_| CatalogEntry::AddPartitions {
+                    topic,
+                    partitions,
+                    room,
+                });
+                accepted(entry, reply, Reply::Change)
             }
             (Ask::Delete(id), reply) => {
                 let id = Uuid::from_bytes(*id.as_bytes());
@@ -309,12 +320,17 @@ impl Owner {
             segment_bytes,
             class,
             single: self.handles.single(),
-            room: TopicRoom {
-                max_topics: self.class.max_topics,
-                max_partitions: self.class.max_partitions,
-            },
+            room: self.room(),
             topic,
         })
+    }
+
+    /// The room this broker's class has for topics, for the entries it makes.
+    const fn room(&self) -> TopicRoom {
+        TopicRoom {
+            max_topics: self.class.max_topics,
+            max_partitions: self.class.max_partitions,
+        }
     }
 
     /// Append the entry of `request` and keep its reply for the entry's
@@ -398,17 +414,16 @@ impl Owner {
                 self.create(id, &held, room).await;
             }
             Some(CatalogEntry::SetRetention { topic, retention }) => {
-                match self.with_retention(topic, retention, offset) {
-                    Ok(held) => {
-                        self.topics.change(held.clone());
-                        self.carry_out(Work::Hold(id, held)).await;
-                    }
-                    Err(refused) => {
-                        if let Some(Reply::Retention(reply)) = self.intake.applied(id) {
-                            let _ = reply.send(Err(refused));
-                        }
-                    }
-                }
+                let changed = self.with_retention(topic, retention, offset);
+                self.change(id, changed).await;
+            }
+            Some(CatalogEntry::AddPartitions {
+                topic,
+                partitions,
+                room,
+            }) => {
+                let changed = self.with_partitions(topic, partitions, room);
+                self.change(id, changed).await;
             }
             Some(CatalogEntry::Delete(topic)) => match self.topics.delete(topic) {
                 Ok(live) => self.carry_out(Work::Remove(id, topic, live)).await,
@@ -443,6 +458,22 @@ impl Owner {
         }
     }
 
+    /// Have this broker hold the topic as entry `id` `changed` it, or refuse
+    /// the change.
+    async fn change(&mut self, id: MessageId, changed: Result<HeldTopic, ChangeError>) {
+        match changed {
+            Ok(held) => {
+                self.topics.change(held.clone());
+                self.carry_out(Work::Hold(id, held)).await;
+            }
+            Err(refused) => {
+                if let Some(Reply::Change(reply)) = self.intake.applied(id) {
+                    let _ = reply.send(Err(refused));
+                }
+            }
+        }
+    }
+
     /// Whether every broker takes `held`, new or changed.
     fn valid(&self, held: &HeldTopic) -> Result<(), CreateError> {
         // Trouble of this broker alone is no verdict on the entry, and the
@@ -465,8 +496,21 @@ impl Owner {
         id: Uuid,
         retention: RetentionChange,
         offset: u64,
-    ) -> Result<HeldTopic, RetentionError> {
+    ) -> Result<HeldTopic, ChangeError> {
         let held = self.topics.with_retention(id, retention, offset)?;
+        self.valid(&held)?;
+        Ok(held)
+    }
+
+    /// Topic `id` with `partitions` partitions, if every broker takes it so
+    /// and there was `room`.
+    fn with_partitions(
+        &self,
+        id: Uuid,
+        partitions: u32,
+        room: TopicRoom,
+    ) -> Result<HeldTopic, ChangeError> {
+        let held = self.topics.with_partitions(id, partitions, room)?;
         self.valid(&held)?;
         Ok(held)
     }
@@ -500,7 +544,7 @@ impl Owner {
         match done {
             Done::Held(id, held) => match self.intake.applied(id) {
                 Some(Reply::Create(reply)) => drop(reply.send(held)),
-                Some(Reply::Retention(reply)) => drop(reply.send(held.map_err(Into::into))),
+                Some(Reply::Change(reply)) => drop(reply.send(held.map_err(Into::into))),
                 _ => {}
             },
             Done::Removed(id, removed) => {

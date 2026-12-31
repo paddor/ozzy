@@ -24,6 +24,8 @@ pub struct TopicMetadata {
     max_delay_millis: Option<NonZeroU64>,
     brokers: Vec<BrokerEndpoint>,
     partitions: Vec<TopicPartition>,
+    /// The first partitions, which coordinate consumer groups.
+    coordinators: usize,
     groups: BTreeMap<GroupId, usize>,
 }
 
@@ -54,6 +56,7 @@ impl TopicMetadata {
                 || page.name != first.name
                 || page.partitioner_seed != first.partitioner_seed
                 || page.total != first.total
+                || page.coordinators != first.coordinators
                 || page.policy != first.policy
                 || page.max_delay_millis != first.max_delay_millis
                 || page.brokers != first.brokers
@@ -81,9 +84,22 @@ impl TopicMetadata {
             policy: first.policy,
             max_delay_millis: first.max_delay_millis,
             brokers: first.brokers,
+            coordinators: first.coordinators as usize,
             partitions,
             groups,
         })
+    }
+
+    /// Whether this is the topic `earlier` with more partitions.
+    pub(crate) fn extends(&self, earlier: &Self) -> bool {
+        self.partitions.len() > earlier.partitions.len()
+            && self.partitions.starts_with(&earlier.partitions)
+            && *self
+                == Self {
+                    partitions: self.partitions.clone(),
+                    groups: self.groups.clone(),
+                    ..earlier.clone()
+                }
     }
 
     /// Persistent topic ID. A recreated topic is a distinct destination.
@@ -122,9 +138,14 @@ impl TopicMetadata {
         self.brokers.iter().find(|broker| broker.node == node)
     }
 
-    /// Fixed partition count. More broker CPUs do not change it.
+    /// Partition count when the topic was looked up. It can only grow.
     pub fn partition_count(&self) -> usize {
         self.partitions.len()
+    }
+
+    /// How many partitions the topic was created with: its first ones.
+    pub fn first_partition_count(&self) -> usize {
+        self.coordinators
     }
 
     /// Every partition's group, in group order.
@@ -151,16 +172,18 @@ impl TopicMetadata {
     }
 
     /// Deterministic coordinator of one consumer group, selected by name with
-    /// the topic's own partitioner so every SDK and broker agrees.
+    /// the topic's own partitioner so every SDK and broker agrees. It is one of
+    /// the partitions the topic was created with, so more of them move no group.
     pub fn coordinator(&self, group: &str) -> &TopicPartition {
-        &self.partitions[coordinator_number(group, self.seed, self.partitions.len()) as usize]
+        &self.partitions[coordinator_number(group, self.seed, self.coordinators) as usize]
     }
 }
 
-/// Numeric coordinator partition of a group name within a topic.
-pub fn coordinator_number(group: &str, seed: u64, partitions: usize) -> u32 {
+/// Numeric coordinator partition of a group name within a topic whose first
+/// `coordinators` partitions coordinate groups.
+pub fn coordinator_number(group: &str, seed: u64, coordinators: usize) -> u32 {
     let hash = xxhash_rust::xxh3::xxh3_64_with_seed(group.as_bytes(), seed);
-    (hash % partitions.max(1) as u64) as u32
+    (hash % coordinators.max(1) as u64) as u32
 }
 
 mod routes;
@@ -168,4 +191,4 @@ pub use routes::RouteHintError;
 pub(crate) use routes::{RouteObservations, WatchedRoute};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

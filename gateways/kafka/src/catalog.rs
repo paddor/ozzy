@@ -1,13 +1,16 @@
 //! The topics a gateway tells Kafka clients about: the deployment TOML's,
 //! and those created at run time, which the admin endpoint of its broker
-//! lists. `CreateTopics`, `DeleteTopics`, and changes of configs go there
-//! too; the brokers' catalog orders them across the brokers.
+//! lists. `CreateTopics`, `DeleteTopics`, `CreatePartitions`, and changes of
+//! configs go there too; the brokers' catalog orders them across the brokers.
 
 use crate::altering::{Alter, Alterable, Altered};
 use crate::api::{error, sentinel};
 use crate::configs;
 use crate::rights::Rights;
-use crate::topics::{Creatable, Create, Created, Deletable, Delete, Deleted};
+use crate::topics::{
+    Creatable, Create, Created, Deletable, Delete, Deleted, Grow, Growable, Grown,
+};
+use ozzy::TopicId;
 use ozzy::admin::{self, Admin, Error, RefusalKind, Unanswered};
 use ozzy_proto::access::TopicRight;
 use ozzy_proto::admin::{NewTopic, Reply, Request, TopicOrigin, TopicRow, TopicState, Topics};
@@ -73,12 +76,9 @@ impl Catalog {
     pub async fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.listed.iter().map(|(name, _)| name.clone()).collect();
         if let Ok(topics) = self.topics(Instant::now() + LIST_WAIT).await {
-            let created = topics
-                .rows
-                .iter()
-                .filter(|row| row.origin == TopicOrigin::Created);
-            let created = created.filter(|row| live(row)).map(|row| row.name.clone());
-            self.known.replace(created.collect());
+            let created = created(&topics).filter(|row| live(row));
+            self.known
+                .replace(created.map(|row| row.name.clone()).collect());
         }
         names.extend(self.known.borrow().iter().cloned());
         names
@@ -214,6 +214,52 @@ impl Catalog {
         removed.map_err(failed)
     }
 
+    /// Give each topic `asked` names more partitions, in order. Only topics
+    /// created at run time can get some.
+    pub async fn grow<'a>(&self, asked: &Grow<'a>, rights: &Rights) -> Vec<Grown<'a>> {
+        let deadline = deadline(asked.timeout_ms);
+        let mut topics = self.topics(deadline).await;
+        let mut answers = Vec::with_capacity(asked.topics.len());
+        for topic in &asked.topics {
+            let named = asked.topics.iter().filter(|other| other.name == topic.name);
+            let checked = if named.count() > 1 {
+                let message = "the request names the topic twice";
+                Err((error::INVALID_REQUEST, message.to_owned()))
+            } else {
+                let topics = topics.as_ref().map_err(Clone::clone);
+                topics.and_then(|topics| growing(topic, topics, rights))
+            };
+            let grown = match checked {
+                Ok((id, partitions)) if !asked.validate_only => {
+                    let request = Request::AddPartitions {
+                        topic: id,
+                        partitions,
+                    };
+                    let changed = self
+                        .change(&request, Reply::PartitionsAdded, deadline)
+                        .await;
+                    let mut rows = topics.iter_mut().flat_map(|topics| &mut topics.rows);
+                    if let Some(row) = rows.find(|row| row.id == id && changed.is_ok()) {
+                        // They take room from the topics after it.
+                        row.partitions = partitions;
+                    }
+                    changed
+                }
+                checked => checked.map(drop),
+            };
+            let (error, message) = match grown {
+                Ok(()) => (error::NONE, None),
+                Err((code, message)) => (code, Some(message)),
+            };
+            answers.push(Grown {
+                name: topic.name,
+                error,
+                message,
+            });
+        }
+        answers
+    }
+
     /// Change the configs of each topic `asked` names, in order. Only the
     /// retention of topics created at run time changes.
     pub async fn alter<'a>(&self, asked: &Alter<'a>, rights: &Rights) -> Vec<Altered<'a>> {
@@ -230,7 +276,9 @@ impl Catalog {
                 topics.and_then(|topics| self.altering(one, asked.replaces, topics, rights))
             };
             let changed = match checked {
-                Ok(Some(request)) if !asked.validate_only => self.retain(&request, deadline).await,
+                Ok(Some(request)) if !asked.validate_only => {
+                    self.change(&request, Reply::RetentionSet, deadline).await
+                }
                 // The broker checks a change that is made. It knows topics with
                 // segments of their own size.
                 Ok(Some(Request::SetRetention { bytes, .. })) => {
@@ -291,11 +339,17 @@ impl Catalog {
         Ok((limits != Limits::default()).then(|| request(limits)))
     }
 
-    /// Have the broker carry out `request`, a change of a topic's retention.
-    async fn retain(&self, request: &Request, deadline: Instant) -> Result<(), Refusal> {
+    /// Have the broker carry out `request`, a change of a topic, which it
+    /// answers with `done`.
+    async fn change(
+        &self,
+        request: &Request,
+        done: Reply,
+        deadline: Instant,
+    ) -> Result<(), Refusal> {
         let admin = self.admin.as_ref().ok_or_else(no_admin)?;
         match admin.request(request, deadline).await {
-            Ok(Reply::RetentionSet) => Ok(()),
+            Ok(reply) if reply == done => Ok(()),
             Ok(_) => Err(failed(Error::Unexpected)),
             Err(error) => Err(failed(error)),
         }
@@ -398,38 +452,73 @@ fn live(row: &TopicRow) -> bool {
     matches!(row.state, TopicState::Creating | TopicState::Ready)
 }
 
+/// The topic that `asked` names, and how many partitions it has from then on,
+/// if the deployment has room for them besides `topics`.
+fn growing(
+    asked: &Growable<'_>,
+    topics: &Topics,
+    rights: &Rights,
+) -> Result<(TopicId, u32), Refusal> {
+    let named = Deletable {
+        name: Some(asked.name),
+        id: [0; 16],
+    };
+    let row = find(&topics.rows, &named, rights)?;
+    if !live(row) {
+        return Err(unknown(asked.name));
+    }
+    let count = u32::try_from(asked.partitions).ok();
+    let Some(count) = count.filter(|count| *count > row.partitions) else {
+        let message = format!("topic {} has {} already", asked.name, row.partitions);
+        return Err((error::INVALID_PARTITIONS, message));
+    };
+    if asked.assigned {
+        let message = "the brokers place partitions themselves";
+        return Err((error::INVALID_REPLICA_ASSIGNMENT, message.to_owned()));
+    }
+    fits(topics, count - row.partitions)?;
+    Ok((row.id, count))
+}
+
 /// Whether the deployment has room for one more created topic with
 /// `partitions`, besides `topics`.
 fn room(topics: &Topics, partitions: u32) -> Result<(), Refusal> {
-    let (max_topics, max_partitions) = (topics.max_topics, u64::from(topics.max_partitions));
+    let max_topics = topics.max_topics;
     let refused = |message: String| Err((error::POLICY_VIOLATION, message));
     if max_topics == 0 {
         return refused("the deployment creates no topics at run time".into());
     }
-    let created = topics
-        .rows
-        .iter()
-        .filter(|row| row.origin == TopicOrigin::Created);
-    let created: Vec<_> = created.collect();
-    if created.len() >= max_topics as usize {
+    if created(topics).count() >= max_topics as usize {
         return refused(format!(
             "the deployment holds its {max_topics} created topics"
         ));
     }
-    let used: u64 = created.iter().map(|row| u64::from(row.partitions)).sum();
-    if used + u64::from(partitions) > max_partitions {
-        let free = max_partitions.saturating_sub(used);
-        return refused(format!(
-            "{free} of {max_partitions} partitions for created topics are free"
-        ));
+    fits(topics, partitions)
+}
+
+/// Whether the deployment has room for this many more `partitions` of created
+/// topics, besides those of `topics`.
+fn fits(topics: &Topics, partitions: u32) -> Result<(), Refusal> {
+    let most = u64::from(topics.max_partitions);
+    let used: u64 = created(topics).map(|row| u64::from(row.partitions)).sum();
+    if used + u64::from(partitions) > most {
+        let free = most.saturating_sub(used);
+        let message = format!("{free} of {most} partitions for created topics are free");
+        return Err((error::POLICY_VIOLATION, message));
     }
     Ok(())
+}
+
+/// The topics created at run time.
+fn created(topics: &Topics) -> impl Iterator<Item = &TopicRow> {
+    let rows = topics.rows.iter();
+    rows.filter(|row| row.origin == TopicOrigin::Created)
 }
 
 /// The row of a topic just created, until the broker is asked again.
 fn made(id: [u8; 16], new: &NewTopic) -> TopicRow {
     TopicRow {
-        id: ozzy::TopicId::from_bytes(id),
+        id: TopicId::from_bytes(id),
         name: new.name.clone(),
         partitions: new.partitions,
         origin: TopicOrigin::Created,

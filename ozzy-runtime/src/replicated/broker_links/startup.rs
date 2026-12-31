@@ -61,6 +61,8 @@ pub(super) struct Startup {
     pub(super) control: Arc<IdentitySocket>,
     data: Arc<IdentitySocket>,
     readers: Rc<readers::Registry>,
+    /// Topics to look up again.
+    outgrown: mpsc::UnboundedReceiver<Arc<routing::State>>,
 }
 
 /// Owners started for each configured broker, in configuration order.
@@ -83,7 +85,8 @@ impl Startup {
         request_ids: LinkIds,
     ) -> Result<(Self, LinkSessions), BrokerLinkError> {
         let owner = sdk.driver().clone();
-        let shared = Arc::new(Shared::new(&config, owner, request_ids)?);
+        let (sender, outgrown) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared::new(&config, owner, request_ids, sender)?);
         let sessions = LinkSessions::with_ids(
             config.local,
             config.parameters,
@@ -110,6 +113,7 @@ impl Startup {
             control,
             data,
             readers,
+            outgrown,
         };
         Ok((startup, sessions))
     }
@@ -194,6 +198,7 @@ impl Startup {
             lanes,
         }));
         tokio::task::spawn_local(driver.run());
+        tokio::task::spawn_local(routing::follow(Arc::downgrade(&links.0), self.outgrown));
         for driver in brokers.publication_drivers {
             tokio::task::spawn_local(driver.run());
         }

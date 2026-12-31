@@ -96,8 +96,10 @@ pub(super) struct Partition {
 }
 
 impl Partition {
-    /// The catalog gave the partition another policy, which `plan` has.
-    pub(super) fn change(&mut self, plan: PartitionJournal) {
+    /// The catalog gave the partition another policy, which `plan` has, or its
+    /// topic more partitions, which `topology` has.
+    pub(super) fn change(&mut self, plan: PartitionJournal, topology: Arc<TopicTopology>) {
+        self.reach = Reach::Clients(topology);
         if let Some(bootstrap) = &mut self.bootstrap {
             bootstrap.change(plan);
         } else {

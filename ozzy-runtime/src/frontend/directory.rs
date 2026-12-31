@@ -28,7 +28,9 @@ impl Directory {
     /// Make one partition reachable by clients: route it to `shard`, list
     /// it in its topic, and hold `route` as its first observation. `page`
     /// carries the topic header and this partition alone. Its topic is
-    /// served once every partition is installed. A refusal changes nothing.
+    /// served once every partition is installed. If it had fewer before,
+    /// clients that watch those are told the new count. A refusal changes
+    /// nothing.
     pub(super) fn install(
         &mut self,
         routes: &mut RoutingTable,
@@ -67,20 +69,24 @@ impl Directory {
         routes
             .insert(placement)
             .map_err(|_| InstallError::Conflict)?;
-        if let Err(error) = catalog.insert(page) {
-            routes.remove(route.group);
-            return Err(match error {
-                CatalogError::Full => InstallError::Full,
-                _ => InstallError::Conflict,
-            });
-        }
         if let Err(error) = watches.insert(route.clone()) {
-            catalog.remove(route.group);
             routes.remove(route.group);
             return Err(match error {
                 WatchError::Full => InstallError::Full,
                 _ => InstallError::Conflict,
             });
+        }
+        match catalog.insert(page) {
+            Ok(false) => {}
+            Ok(true) => watches.repeat(|group| catalog.topic(group) == Some(&*page.name)),
+            Err(error) => {
+                watches.remove(route.group);
+                routes.remove(route.group);
+                return Err(match error {
+                    CatalogError::Full => InstallError::Full,
+                    _ => InstallError::Conflict,
+                });
+            }
         }
         Ok(())
     }

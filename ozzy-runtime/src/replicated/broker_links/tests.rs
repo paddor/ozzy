@@ -239,6 +239,7 @@ fn topic_on(config: &BrokerLinksConfig, id: u8) -> TopicMetadata {
         name: format!("topic{id}"),
         partitioner_seed: 7,
         total: 1,
+        coordinators: 1,
         policy: Policy::LocalDurable,
         max_delay_millis: None,
         brokers: vec![directory::BrokerEndpoint {

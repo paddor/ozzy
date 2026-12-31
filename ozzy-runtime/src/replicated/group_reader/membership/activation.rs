@@ -54,7 +54,12 @@ impl Membership {
                 group,
                 member: Some(self.settings.member),
                 plan_revision: target.plan_revision,
-                initial: self.settings.initial,
+                // Records can come in before any member hears of the partition.
+                initial: if target.added {
+                    group::Start::Earliest
+                } else {
+                    self.settings.initial
+                },
                 policy: self.routes.metadata().policy(),
                 reset: false,
             };

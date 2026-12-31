@@ -8,8 +8,14 @@ use ozzy_proto::{
     directory::{BrokerEndpoint, RouteState},
     nack::RetryClass,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool, atomic::Ordering},
+};
 
+mod growth;
+use growth::Grown;
+pub(super) use growth::follow;
 mod interest;
 use interest::Interest;
 mod waiting;
@@ -17,13 +23,16 @@ pub(in crate::replicated) use waiting::LeaderRoute;
 mod watch;
 pub(super) use watch::Watcher;
 
+/// A topic with the partitions it had when it was looked up. One that got more
+/// has a newer state, which shares the partitions and the signal.
 #[derive(Debug)]
 pub(super) struct State {
     topic: Arc<TopicMetadata>,
     /// By partition number.
-    partitions: Box<[Partition]>,
-    /// The view of any partition changed.
-    changed: StateSignal,
+    partitions: Box<[Arc<Partition>]>,
+    /// The view of any partition changed, or the topic got more of them.
+    changed: Arc<StateSignal>,
+    grown: Grown,
 }
 
 #[derive(Debug, Default)]
@@ -82,7 +91,12 @@ impl State {
 
     fn partition(&self, group: GroupId) -> Option<&Partition> {
         let number = self.topic.partition_by_group(group)?.number;
-        self.partitions.get(number as usize)
+        self.partitions.get(number as usize).map(|one| &**one)
+    }
+
+    /// Whether `other` is a state of the same registration of the topic.
+    fn same_topic(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.changed, &other.changed)
     }
 
     /// Replace what `broker` reported of the group with `route`.
@@ -162,38 +176,55 @@ impl Registry {
     }
 
     pub(super) fn topic(&mut self, topic: TopicMetadata) -> Result<Arc<State>, BrokerLinkError> {
-        if let Some(state) = self.topics.get(&topic.id()) {
-            return if state.topic.as_ref() == &topic {
-                Ok(state.clone())
-            } else {
-                Err(BrokerLinkError::Response)
-            };
+        let known = self.topics.get(&topic.id()).cloned();
+        if let Some(state) = &known {
+            // Whoever looked it up asked a broker that does not have the
+            // others yet.
+            if topic == *state.topic || state.topic.extends(&topic) {
+                return Ok(state.clone());
+            }
+            if !topic.extends(&state.topic) {
+                return Err(BrokerLinkError::Response);
+            }
         }
+        let held = known.as_ref().map_or(0, |state| state.partitions.len());
         // Includes topic strings/endpoints, immutable partition tables, three
         // per-partition registrations and coalesced routes, and tree overhead.
         let charge = TopicRoutes::reservation_bytes(topic.partition_count())
             .ok_or(BrokerLinkError::Configuration)?;
+        let charged = TopicRoutes::reservation_bytes(held).unwrap_or(0);
         let full = || BrokerLinkError::Partitions {
             partitions: topic.partition_count(),
             maximum: self.maximum.min(TopicRoutes::partitions_in(self.bytes)),
         };
-        let partitions = (self.partitions.checked_add(topic.partition_count()))
+        let partitions = (self.partitions - held)
+            .checked_add(topic.partition_count())
             .filter(|n| *n <= self.maximum)
             .ok_or_else(full)?;
-        let used = (self.used.checked_add(charge))
+        let used = (self.used - charged)
+            .checked_add(charge)
             .filter(|n| *n <= self.bytes)
             .ok_or_else(full)?;
         // Each group belongs to one topic, so one watch serves it.
-        if topic.groups().any(|group| self.groups.contains_key(&group)) {
+        let foreign = |group: &GroupId| {
+            let state = self.groups.get(group);
+            state.is_some_and(|state| state.topic.id() != topic.id())
+        };
+        if topic.groups().any(|group| foreign(&group)) {
             return Err(BrokerLinkError::Response);
         }
-        let topic = Arc::new(topic);
+        let shared = known.iter().flat_map(|state| state.partitions.iter());
         let state = Arc::new(State {
-            partitions: (0..topic.partition_count())
-                .map(|_| Partition::default())
+            partitions: shared
+                .cloned()
+                .chain((held..topic.partition_count()).map(|_| Arc::default()))
                 .collect(),
-            topic,
-            changed: StateSignal::default(),
+            topic: Arc::new(topic),
+            changed: known
+                .as_ref()
+                .map(|state| state.changed.clone())
+                .unwrap_or_default(),
+            grown: Grown::default(),
         });
         self.topics.insert(state.topic.id(), state.clone());
         for group in state.topic.groups() {
@@ -201,6 +232,9 @@ impl Registry {
         }
         self.partitions = partitions;
         self.used = used;
+        if let Some(known) = known {
+            known.outgrown_by(Ok(state.clone()));
+        }
         Ok(state)
     }
 
@@ -272,9 +306,19 @@ impl TopicRoutes {
         }
     }
 
-    /// Checked immutable topic metadata in numeric partition order.
+    /// Checked immutable topic metadata in numeric partition order, with the
+    /// partitions these routes know. See [`Self::grown`].
     pub fn metadata(&self) -> &TopicMetadata {
         &self.state.topic
+    }
+
+    /// The routes of the topic with the partitions it has by now, if these know
+    /// fewer. [`Self::changed_after`] ends when there are some. A client with
+    /// interest in any partition learns of others within seconds. An error
+    /// says why this client cannot take them.
+    pub fn grown(&self) -> Result<Option<Self>, BrokerLinkError> {
+        let grown = self.state.grown()?;
+        Ok(grown.map(|state| Self::new(self.links.clone(), state)))
     }
 
     /// Register one first-used partition on every configured broker link.
@@ -349,9 +393,9 @@ impl TopicRoutes {
         if self.links.0.shared.stop.is_closed() {
             return Err(BrokerLinkError::Closed);
         }
-        self.state
-            .partitions
-            .get(number as usize)
+        let partition = self.state.partitions.get(number as usize);
+        partition
+            .map(|one| &**one)
             .ok_or(BrokerLinkError::Configuration)
     }
 }

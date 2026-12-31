@@ -19,7 +19,7 @@ pub struct TopicSpec {
     /// The name clients look the topic up by. No other topic that exists
     /// has it; a deleted topic's name is free again.
     pub name: String,
-    /// Fixed partition count.
+    /// Partition count. [`crate::Broker::add_partitions`] can raise it later.
     pub partitions: u32,
     /// Seed shared by SDK keyed partition routing, below 2^63.
     pub partitioner_seed: u64,
@@ -46,7 +46,7 @@ pub struct TopicStatus {
     pub id: TopicId,
     /// The topic's name.
     pub name: String,
-    /// Fixed partition count.
+    /// Partition count that this broker serves, or is about to.
     pub partitions: u32,
     /// `Ready` once every partition serves on this broker; `Deleted` once
     /// every partition is gone.
@@ -83,6 +83,7 @@ impl HeldTopic {
             id: Uuid::from_bytes(*spec.id.as_bytes()),
             name: spec.name.clone(),
             partitions: spec.partitions,
+            first_partitions: None,
             number: 0,
             partitioner_seed: spec.partitioner_seed,
             producer_idle_secs: spec

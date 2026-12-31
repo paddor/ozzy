@@ -17,6 +17,7 @@ fn fixture<'a>() -> OperationBody<'a> {
         expected_revision: 0,
         revision: 1,
         initial: Start::Earliest,
+        original: 1,
         members: vec![member],
         targets: vec![GroupTarget {
             partition: PartitionIncarnation::from_bytes([0xa1; 16]),
@@ -118,6 +119,39 @@ fn coordinator_plan_has_independent_bytes_and_strict_framing() {
     ] {
         assert!(encode_operation_body(&fixture(), limits).is_err());
         assert!(decode_operation_body(OperationKind::GroupPlan, &bytes, limits).is_err());
+    }
+}
+
+/// A plan names how many of its sources the group began with once there are
+/// more, and only then.
+#[test]
+fn a_plan_with_added_sources_ends_with_the_original_count() {
+    let limits = OperationLimits::default();
+    let OperationBody::GroupPlan(mut plan) = fixture() else {
+        unreachable!()
+    };
+    plan.targets.push(GroupTarget {
+        partition: PartitionIncarnation::from_bytes([0xa2; 16]),
+        ..plan.targets[0]
+    });
+    let mut fixed = plan.clone();
+    fixed.original = 2;
+    let fixed = encode_operation_body(&OperationBody::GroupPlan(fixed), limits).unwrap();
+    let bytes = encode_operation_body(&OperationBody::GroupPlan(plan.clone()), limits).unwrap();
+    let grown = OperationBody::GroupPlan(plan);
+    assert_eq!((fixed[0], bytes[0]), (1, 2));
+    assert_eq!(bytes[1..fixed.len()], fixed[1..]);
+    assert_eq!(bytes[fixed.len()..], [0, 0, 0, 1]);
+    assert_eq!(
+        decode_operation_body(OperationKind::GroupPlan, &bytes, limits).unwrap(),
+        grown
+    );
+    // As many as there are is the other format; none and more are neither.
+    for original in [0, 2, 3] {
+        let mut malformed = bytes.clone();
+        *malformed.last_mut().unwrap() = original;
+        assert!(decode_operation_body(OperationKind::GroupPlan, &malformed, limits).is_err());
+        assert!(validate_operation_body(OperationKind::GroupPlan, &malformed, limits).is_err());
     }
 }
 

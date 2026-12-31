@@ -330,3 +330,19 @@ fn partitions_join_and_leave_a_running_registry() {
         WatchUpdates::Updates(vec![])
     );
 }
+
+/// Something beside the routes changed. Every watcher hears of the current
+/// ones again, and only of those affected.
+#[test]
+fn a_repeated_route_reaches_its_watchers_once_more() {
+    let mut registry = registry(2);
+    registry.bind(peer(9), session(7)).unwrap();
+    let groups = [group(20), group(21)];
+    registry
+        .register(peer(9), session(7), id(5), &groups)
+        .unwrap();
+    assert_eq!(registry.next_notice(), None);
+    registry.repeat(|affected| affected != group(20));
+    let notice = registry.next_notice().unwrap();
+    assert_eq!((notice.watch, notice.update), (id(5), Some(state(21))));
+}

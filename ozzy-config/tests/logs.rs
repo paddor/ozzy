@@ -335,6 +335,7 @@ fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
         id: topic,
         name: "created".into(),
         partitions: 2,
+        first_partitions: None,
         number: 1,
         partitioner_seed: 3,
         producer_idle_secs: 60,
@@ -387,12 +388,75 @@ fn a_log_record_keeps_the_topic_of_a_runtime_topic_partition() {
     assert!(!plain.same_log(&record));
 }
 
+/// The groups of a topic keep their coordinators: the partitions the topic was
+/// created with.
+#[test]
+fn a_topic_with_more_partitions_is_the_same_one_and_newer() {
+    let created = RecordedTopic {
+        id: Uuid::from_u128(7),
+        name: "created".into(),
+        partitions: 2,
+        first_partitions: None,
+        number: 1,
+        partitioner_seed: 3,
+        producer_idle_secs: 60,
+        retention_revision: std::num::NonZeroU64::MIN,
+        retention: TopicRetention::default(),
+        deduplication: None,
+        delay: None,
+    };
+    let grown = created.grown(5).grown(9);
+    assert_eq!((created.coordinators(), grown.coordinators()), (2, 2));
+    assert_eq!(grown.partitions, 9);
+    assert!(grown.validate(1 << 20).is_ok());
+    assert!(created.same_topic(&grown) && grown.same_topic(&created));
+    // One created with as many is another topic.
+    let other = RecordedTopic {
+        partitions: 9,
+        ..created.clone()
+    };
+    assert!(!other.same_topic(&grown) && !other.same_topic(&created));
+    let shrunk = RecordedTopic {
+        partitions: 1,
+        number: 0,
+        ..grown.clone()
+    };
+    assert!(shrunk.validate(1 << 20).is_err());
+
+    let (group, incarnation) = ozzy_config::runtime_partition_ids(created.id, 1);
+    let old = ozzy_config::LogRecord {
+        cluster: Uuid::from_u128(1),
+        broker: Uuid::from_u128(2),
+        log: group,
+        incarnation,
+        members: vec![Uuid::from_u128(2)],
+        volume: Uuid::from_u128(3),
+        store: Uuid::from_u128(4),
+        generation: 1,
+        segment_bytes: 1024 * 1024,
+        max_append_bytes: 64 * 1024,
+        state: ozzy_config::LogState::Ready,
+        expansion: None,
+        topic: Some(created),
+    };
+    let new = ozzy_config::LogRecord {
+        topic: Some(grown),
+        ..old.clone()
+    };
+    assert!(old.same_log(&new));
+    assert_eq!(old.with_newer_topic(&new).as_ref(), Some(&new));
+    assert_eq!(new.with_newer_topic(&old), None);
+    let text = new.encode().unwrap();
+    assert_eq!(ozzy_config::LogRecord::decode(&text).unwrap(), new);
+}
+
 #[test]
 fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
     let topic = RecordedTopic {
         id: Uuid::from_bytes([3; 16]),
         name: "orders".into(),
         partitions: 4,
+        first_partitions: None,
         number: 0,
         partitioner_seed: 9,
         producer_idle_secs: 60,
@@ -435,6 +499,11 @@ fn a_catalog_entry_survives_its_encoding_and_refuses_damage() {
             topic: Uuid::from_bytes([3; 16]),
             retention: TopicRetention::default().into(),
         },
+        CatalogEntry::AddPartitions {
+            topic: Uuid::from_bytes([3; 16]),
+            partitions: 5,
+            room,
+        },
         CatalogEntry::Delete(Uuid::from_bytes([3; 16])),
     ];
     for entry in entries {
@@ -476,6 +545,7 @@ fn the_catalog_topic_follows_from_the_cluster_and_keeps_its_own_name() {
         id: catalog_topic_id(one),
         name: CATALOG_TOPIC.into(),
         partitions: 1,
+        first_partitions: None,
         number: 0,
         partitioner_seed: 0,
         producer_idle_secs: 60,

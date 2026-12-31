@@ -35,7 +35,8 @@ pub enum ReaderStart {
     Earliest,
     /// Current confirmed ends, followed by new records.
     Latest,
-    /// Application-saved per-partition next offsets.
+    /// Application-saved per-partition next offsets. Partitions that the topic
+    /// got since are read from their first record.
     Checkpoint(TopicCheckpoint),
     /// First retained offset whose broker append time is at least Unix milliseconds.
     Timestamp(u64),
@@ -60,12 +61,9 @@ impl ReaderStart {
         }
     }
 
-    /// The wire start of partition `number`. A checkpoint must name it.
-    pub(super) fn partition_start(
-        &self,
-        number: u32,
-    ) -> Result<ozzy_proto::reader::Start, TopicReaderError> {
-        Ok(match self {
+    /// The wire start of partition `number`.
+    pub(super) fn partition_start(&self, number: u32) -> ozzy_proto::reader::Start {
+        match self {
             Self::Earliest => ozzy_proto::reader::Start::Earliest,
             Self::Latest => ozzy_proto::reader::Start::Latest,
             Self::Timestamp(timestamp) => ozzy_proto::reader::Start::Timestamp(*timestamp),
@@ -73,23 +71,23 @@ impl ReaderStart {
                 id: *id,
                 policy: *policy,
             },
-            Self::Checkpoint(checkpoint) => ozzy_proto::reader::Start::Offset(
-                checkpoint
-                    .positions
-                    .iter()
+            Self::Checkpoint(checkpoint) => {
+                let mut positions = checkpoint.positions.iter();
+                positions
                     .find(|&&(n, _)| n == number)
-                    .ok_or(TopicReaderError::Configuration)?
-                    .1
-                    .get(),
-            ),
-        })
+                    .map_or(ozzy_proto::reader::Start::Earliest, |(_, next)| {
+                        ozzy_proto::reader::Start::Offset(next.get())
+                    })
+            }
+        }
     }
 }
 
 /// Topic reader configuration. Default starts at each partition's retained floor.
 #[derive(Debug, Clone)]
 pub struct TopicReaderConfig {
-    /// Initial selector. Checkpoints require every selected partition.
+    /// Initial selector. A checkpoint names every selected partition, except
+    /// those that the topic got after it.
     pub start: ReaderStart,
     /// Optional numeric partition filter. Routing remains automatic.
     pub partitions: Option<Vec<u32>>,
@@ -110,9 +108,15 @@ impl Default for TopicReaderConfig {
 }
 
 impl TopicReaderConfig {
+    /// Whether to read every partition of the topic, however many it gets.
+    pub(super) fn whole(&self) -> bool {
+        self.partitions.is_none() && !matches!(self.start, ReaderStart::RecordId { .. })
+    }
+
     /// Distinct existing partitions to read: the filter, else the record-ID
     /// partition, else all. A record-ID start reads only its partition, and a
-    /// checkpoint must cover exactly these partitions of this topic.
+    /// checkpoint must cover exactly these partitions of this topic. Without
+    /// a filter, it may lack those that the topic got since its creation.
     pub(super) fn selected(
         &self,
         metadata: &crate::topic_metadata::TopicMetadata,
@@ -133,18 +137,72 @@ impl TopicReaderConfig {
         {
             return Err(TopicReaderError::Configuration);
         }
-        if let ReaderStart::Checkpoint(checkpoint) = &self.start
-            && (checkpoint.topic != metadata.id()
-                || checkpoint.positions.len() != selected.len()
-                || checkpoint
-                    .positions
-                    .iter()
-                    .map(|&(n, _)| n)
-                    .collect::<BTreeSet<_>>()
-                    != unique)
-        {
-            return Err(TopicReaderError::Configuration);
+        if let ReaderStart::Checkpoint(checkpoint) = &self.start {
+            let count = checkpoint.positions.len();
+            let named: BTreeSet<_> = checkpoint.positions.iter().map(|&(n, _)| n).collect();
+            let earlier = self.whole()
+                && count >= metadata.first_partition_count()
+                && named.iter().copied().eq(0..count as u32);
+            if checkpoint.topic != metadata.id()
+                || named.len() != count
+                || named != unique && !(earlier && named.is_subset(&unique))
+            {
+                return Err(TopicReaderError::Configuration);
+            }
         }
         Ok(selected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::topic_metadata::{TopicMetadata, tests::page};
+    use ozzy_proto::{Offset, reader::Start};
+
+    /// A reader of the whole topic goes on after the topic got more partitions,
+    /// and reads those from their first record.
+    #[test]
+    fn a_checkpoint_may_lack_only_partitions_added_after_it() {
+        let grown = ozzy_proto::directory::TopicPage {
+            coordinators: 2,
+            ..page(0, 4)
+        };
+        let metadata = TopicMetadata::from_pages([grown], 4).unwrap();
+        let config = |numbers: &[u32], partitions: Option<Vec<u32>>| TopicReaderConfig {
+            start: ReaderStart::Checkpoint(TopicCheckpoint {
+                topic: metadata.id(),
+                positions: numbers.iter().map(|&n| (n, Offset::new(7))).collect(),
+            }),
+            partitions,
+            ..TopicReaderConfig::default()
+        };
+        for (numbers, whole) in [
+            (&[0, 1, 2, 3][..], true),
+            (&[1, 0], true),
+            (&[0, 1, 2], true),
+            // It was created with two, and none is missing in between.
+            (&[0], false),
+            (&[0, 1, 3], false),
+            (&[0, 1, 1], false),
+            (&[0, 1, 2, 3, 4], false),
+        ] {
+            let selected = config(numbers, None).selected(&metadata);
+            assert_eq!(
+                selected.ok(),
+                whole.then(|| vec![0, 1, 2, 3]),
+                "{numbers:?}"
+            );
+        }
+        assert!(config(&[1], Some(vec![1])).selected(&metadata).is_ok());
+        assert!(
+            config(&[0, 1], Some(vec![0, 1, 2]))
+                .selected(&metadata)
+                .is_err()
+        );
+
+        let start = config(&[0, 1], None).start;
+        assert_eq!(start.partition_start(1), Start::Offset(7));
+        assert_eq!(start.partition_start(2), Start::Earliest);
     }
 }

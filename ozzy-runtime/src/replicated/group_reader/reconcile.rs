@@ -27,6 +27,9 @@ impl GroupReader {
             self.group = Some(group);
         }
         self.pending.set_slotless(false);
+        // The view can name partitions that the topic got since.
+        self.reader.follow()?;
+        self.reserve()?;
         for activation in &view.activations {
             if self
                 .sources

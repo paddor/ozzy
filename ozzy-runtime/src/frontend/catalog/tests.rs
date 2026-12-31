@@ -8,6 +8,7 @@ fn page(first: u32, count: u32) -> directory::TopicPage {
         name: "orders".to_owned(),
         partitioner_seed: 3,
         total: 4,
+        coordinators: 4,
         policy: Policy::LocalDurable,
         max_delay_millis: None,
         brokers: vec![BrokerEndpoint {
@@ -74,6 +75,49 @@ fn rejects_gaps_duplicate_groups_and_changed_topic_header() {
         TopicCatalog::new([page(0, 2), changed], 1, 4),
         Err(CatalogError::Invalid)
     ));
+}
+
+/// A topic that gets more partitions is served with those it had until all the
+/// new ones are present. It is not served with fewer once it loses one.
+#[test]
+fn a_growing_topic_is_served_with_what_it_had_until_all_is_there() {
+    let part = |total: u32, first: u32, count: u32| directory::TopicPage {
+        total,
+        coordinators: 2,
+        ..page(first, count)
+    };
+    let mut catalog = TopicCatalog::empty(1, 4).unwrap();
+    let request = directory::TopicRequest {
+        name: "orders".to_owned(),
+        first: 0,
+        maximum: 8,
+    };
+    let group = page(0, 1).partitions[0].group;
+    assert_eq!(catalog.insert(&part(2, 0, 2)), Ok(false));
+    assert_eq!(catalog.insert(&part(4, 3, 1)), Ok(false));
+    assert_eq!(catalog.partitions(group), Some(2));
+    let served = catalog.page(&request, 4096).unwrap();
+    assert_eq!((served.total, served.partitions.len()), (2, 2));
+    let beyond = directory::TopicRequest {
+        first: 2,
+        ..request.clone()
+    };
+    assert_eq!(catalog.page(&beyond, 4096), Err(CatalogError::Unknown));
+
+    assert_eq!(catalog.insert(&part(4, 2, 1)), Ok(true));
+    assert_eq!(catalog.partitions(group), Some(4));
+    let served = catalog.page(&request, 4096).unwrap();
+    assert_eq!((served.total, served.partitions.len()), (4, 4));
+
+    assert!(catalog.remove(page(3, 1).partitions[0].group));
+    assert_eq!(catalog.partitions(group), None);
+    assert_eq!(catalog.page(&request, 4096), Err(CatalogError::Unknown));
+    // A page with other coordinators is not of this topic.
+    let other = directory::TopicPage {
+        coordinators: 3,
+        ..part(4, 3, 1)
+    };
+    assert_eq!(catalog.insert(&other), Err(CatalogError::Invalid));
 }
 
 /// Partitions join one page at a time in any order. The topic is served

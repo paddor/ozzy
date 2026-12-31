@@ -57,6 +57,7 @@ const DEVICES: u8 = 15;
 const MOVE_LEADER: u8 = 16;
 const SET_RETENTION: u8 = 17;
 const RESET_GROUP: u8 = 18;
+const ADD_PARTITIONS: u8 = 19;
 const REFUSED: u8 = 0xff;
 
 /// What a client asks for.
@@ -141,6 +142,13 @@ pub enum Request {
         /// Where the group goes on.
         to: Start,
     },
+    /// Give a topic created at run time more partitions, on every broker.
+    AddPartitions {
+        /// The topic's ID.
+        topic: TopicId,
+        /// How many it has from then on, which is no fewer than it has.
+        partitions: u32,
+    },
 }
 
 impl Request {
@@ -165,6 +173,7 @@ impl Request {
             Self::MoveLeader { .. } => MOVE_LEADER,
             Self::SetRetention { .. } => SET_RETENTION,
             Self::ResetGroup { .. } => RESET_GROUP,
+            Self::AddPartitions { .. } => ADD_PARTITIONS,
         }
     }
 }
@@ -221,6 +230,9 @@ pub enum Reply {
     /// Answers [`Request::ResetGroup`]: each partition with the offset the
     /// group goes on from, or `None` when no group has that name.
     GroupReset(Option<Vec<(u32, Offset)>>),
+    /// Answers [`Request::AddPartitions`], once the answering broker serves
+    /// them. The other brokers follow.
+    PartitionsAdded,
     /// The broker did not do it, for example because it does not know the
     /// request.
     Refused(Refusal),
@@ -282,6 +294,10 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, CodecError>
             text(&mut out, name)?;
             groups::encode_target(&mut out, *partition, *to);
         }
+        Request::AddPartitions { topic, partitions } => {
+            out.extend_from_slice(topic.as_bytes());
+            out.extend_from_slice(&partitions.to_be_bytes());
+        }
         _ => {}
     }
     Ok(out)
@@ -337,6 +353,10 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
                 to,
             }
         }
+        ADD_PARTITIONS => Request::AddPartitions {
+            topic: TopicId::from_bytes(reader.array()?),
+            partitions: reader.u32()?,
+        },
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -372,6 +392,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::LeaderMoving => MOVE_LEADER,
         Reply::RetentionSet => SET_RETENTION,
         Reply::GroupReset(_) => RESET_GROUP,
+        Reply::PartitionsAdded => ADD_PARTITIONS,
         Reply::Refused(_) => REFUSED,
     };
     out.push(kind);
@@ -399,7 +420,8 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         | Reply::PrincipalRemoved
         | Reply::PrincipalsReset
         | Reply::LeaderMoving
-        | Reply::RetentionSet => {}
+        | Reply::RetentionSet
+        | Reply::PartitionsAdded => {}
         Reply::Refused(refusal) => refusal::encode(&mut out, refusal)?,
     }
     Ok(out)
@@ -435,6 +457,7 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         MOVE_LEADER => Reply::LeaderMoving,
         SET_RETENTION => Reply::RetentionSet,
         RESET_GROUP => Reply::GroupReset(groups::decode_reset(&mut reader)?),
+        ADD_PARTITIONS => Reply::PartitionsAdded,
         REFUSED => Reply::Refused(refusal::decode(&mut reader)?),
         _ => return Err(CodecError::Command),
     };

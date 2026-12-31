@@ -151,6 +151,7 @@ pub(super) fn start(
             generation: 0,
             sources: Sources::new(settings.drain),
             targets: Vec::new(),
+            unknown: false,
             activations: BTreeMap::new(),
             skipped: BTreeSet::new(),
             inflight: BTreeSet::new(),
@@ -178,6 +179,8 @@ struct Membership {
     generation: u64,
     sources: Sources,
     targets: Vec<Target>,
+    /// The plan has targets for this member that its routes do not know yet.
+    unknown: bool,
     activations: BTreeMap<PartitionIncarnation, Activation>,
     /// Revisions a source already superseded; a newer plan replaces them.
     skipped: BTreeSet<(PartitionIncarnation, u64)>,
@@ -310,13 +313,15 @@ impl Membership {
     }
 
     /// Time until the next heartbeat. It comes sooner while the coordinator
-    /// still commits the join, or an older owner has to release a source for
-    /// this one: nobody reads the source from then until this member hears.
+    /// still commits the join, an older owner has to release a source for this
+    /// one, or this one still has to learn of a partition: nobody reads the
+    /// source from then until this member hears.
     fn next_heartbeat(&self) -> Duration {
         let Settings {
             heartbeat, retry, ..
         } = &self.settings;
-        if self.mode == Mode::Join || self.targets.iter().any(|target| !target.activatable) {
+        let waits = self.targets.iter().any(|target| !target.activatable);
+        if self.mode == Mode::Join || self.unknown || waits {
             retry.initial_backoff.min(*heartbeat)
         } else {
             *heartbeat
@@ -416,7 +421,15 @@ impl Membership {
             }
             Status::Deleted => return Err(Failure::Deleted),
         };
+        if let Some(routes) = self.routes.grown().map_err(failure)? {
+            self.routes = routes;
+        }
         let metadata = self.routes.metadata();
+        let count = metadata.partition_count();
+        // The coordinator can know of partitions before these routes do.
+        let (targets, later): (Vec<_>, Vec<_>) = targets
+            .into_iter()
+            .partition(|target| (target.number as usize) < count);
         if targets.iter().any(|target| {
             metadata
                 .partition(target.number)
@@ -424,6 +437,7 @@ impl Membership {
         }) {
             return Err(Failure::Response);
         }
+        self.unknown = !later.is_empty();
         self.targets = targets;
         let targets = &self.targets;
         let current = |partition, revision| find(targets, partition, revision).is_some();

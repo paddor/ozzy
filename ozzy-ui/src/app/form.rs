@@ -65,6 +65,8 @@ enum Purpose {
     },
     /// Other retention limits for this topic.
     Retention(Box<TopicRow>),
+    /// More partitions for this topic.
+    Partitions(Box<TopicRow>),
     /// A principal in place of this row, or a new one.
     Principal {
         replaces: Option<Box<PrincipalRow>>,
@@ -98,6 +100,19 @@ pub(super) enum Typed {
     Sent(Running, Box<Request>),
     /// It stays open, because an entry is wrong.
     Wrong(String),
+}
+
+impl Typed {
+    /// Ask with `text` before `request` sets what `label` names.
+    fn asked(text: String, label: String, request: Request) -> Self {
+        Self::Asked(Box::new(Question {
+            text,
+            orders: vec![request.into()],
+            doing: "setting",
+            label,
+            other: None,
+        }))
+    }
 }
 
 impl Form {
@@ -149,6 +164,13 @@ impl Form {
         )
     }
 
+    /// Asks how many partitions `topic` has from now on.
+    pub(crate) fn partitions(topic: &TopicRow) -> Self {
+        let values = [topic.partitions.to_string()];
+        let purpose = Purpose::Partitions(Box::new(topic.clone()));
+        Self::new(purpose, ["Partitions"], values)
+    }
+
     /// Asks for a principal: a new one, or `row` as it is to be.
     pub(crate) fn principal(row: Option<&PrincipalRow>) -> Self {
         let flag = |set: bool| if set { "y" } else { "n" }.to_owned();
@@ -181,6 +203,9 @@ impl Form {
             Purpose::Retention(topic) => {
                 let title = "how much each partition keeps (7d, 50GiB; empty: no limit)";
                 return format!("{}: {title}", topic.name).into();
+            }
+            Purpose::Partitions(topic) => {
+                return format!("{}: how many partitions it has from now on", topic.name).into();
             }
             Purpose::Principal { replaces: None } => "New principal",
             Purpose::Principal {
@@ -257,37 +282,8 @@ impl Form {
                 let question = Question::reset(topic.clone(), name.clone(), partition, to);
                 Ok(Typed::Asked(Box::new(question)))
             }
-            Purpose::Retention(topic) => {
-                let new = Retention {
-                    age_secs: self.amount(0, units::age)?,
-                    bytes: self.amount(1, units::size)?,
-                };
-                if self.typed.is_empty() {
-                    return Err("nothing is changed; Esc leaves".into());
-                }
-                let changed = |field, limit| self.typed.contains(&field).then_some(limit);
-                // The console may not know the last change of the other limit.
-                let request = Request::SetRetention {
-                    topic: topic.id,
-                    age_secs: changed(0, new.age_secs),
-                    bytes: changed(1, new.bytes),
-                };
-                let label = format!("the retention of topic {}", topic.name);
-                if !Retention::of(&topic.policy).drops_under(new) {
-                    return Ok(sent("setting", label, request));
-                }
-                let text = format!(
-                    "Keep {new} of topic {}? Older records go for good. y applies it",
-                    topic.name
-                );
-                Ok(Typed::Asked(Box::new(Question {
-                    text,
-                    orders: vec![request.into()],
-                    doing: "setting",
-                    label,
-                    other: None,
-                })))
-            }
+            Purpose::Retention(topic) => self.retain(topic),
+            Purpose::Partitions(topic) => self.grow(topic),
             Purpose::Principal { replaces } => {
                 let principal = self.new_principal(replaces.as_deref())?;
                 let request = Request::SetPrincipal {
@@ -297,6 +293,53 @@ impl Form {
                 Ok(sent("setting", format!("principal {name}"), request))
             }
         }
+    }
+
+    /// The change of how much `topic` keeps. The operator confirms one that
+    /// loses records.
+    fn retain(&self, topic: &TopicRow) -> Result<Typed, String> {
+        let new = Retention {
+            age_secs: self.amount(0, units::age)?,
+            bytes: self.amount(1, units::size)?,
+        };
+        if self.typed.is_empty() {
+            return Err("nothing is changed; Esc leaves".into());
+        }
+        let changed = |field, limit| self.typed.contains(&field).then_some(limit);
+        // The console may not know the last change of the other limit.
+        let request = Request::SetRetention {
+            topic: topic.id,
+            age_secs: changed(0, new.age_secs),
+            bytes: changed(1, new.bytes),
+        };
+        let label = format!("the retention of topic {}", topic.name);
+        if !Retention::of(&topic.policy).drops_under(new) {
+            let running = Running::new("setting", label, 1);
+            return Ok(Typed::Sent(running, Box::new(request)));
+        }
+        let text = format!(
+            "Keep {new} of topic {}? Older records go for good. y applies it",
+            topic.name
+        );
+        Ok(Typed::asked(text, label, request))
+    }
+
+    /// More partitions for `topic`, which the operator confirms.
+    fn grow(&self, topic: &TopicRow) -> Result<Typed, String> {
+        let (name, now) = (&topic.name, topic.partitions);
+        let count = u32::try_from(self.amount(0, number)?).ok();
+        let partitions = count.filter(|count| *count > now);
+        let partitions = partitions.ok_or_else(|| format!("topic {name} has {now} already"))?;
+        let text = format!(
+            "Give topic {name} {partitions} partitions? Keys go to other ones, and it never has \
+             fewer again. y applies it"
+        );
+        let request = Request::AddPartitions {
+            topic: topic.id,
+            partitions,
+        };
+        let label = format!("the partition count of topic {name}");
+        Ok(Typed::asked(text, label, request))
     }
 
     /// What `read` makes of a field; an empty one is zero.

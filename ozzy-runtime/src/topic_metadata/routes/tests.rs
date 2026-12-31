@@ -29,6 +29,7 @@ fn watched() -> WatchedRoute {
 fn snapshot(routes: Vec<RouteState>) -> Snapshot {
     Snapshot {
         watch: RequestId::from_bytes([5; 16]),
+        partitions: 4,
         routes,
     }
 }

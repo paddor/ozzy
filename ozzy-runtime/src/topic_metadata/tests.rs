@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn page(first: u32, count: u32) -> TopicPage {
+pub(crate) fn page(first: u32, count: u32) -> TopicPage {
     let members = vec![
         NodeId::from_bytes([1; 16]),
         NodeId::from_bytes([2; 16]),
@@ -11,6 +11,7 @@ pub(super) fn page(first: u32, count: u32) -> TopicPage {
         name: "orders".to_owned(),
         partitioner_seed: 99,
         total: 4,
+        coordinators: 4,
         policy: Policy::QuorumDurable,
         max_delay_millis: None,
         brokers: members

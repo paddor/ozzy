@@ -22,7 +22,19 @@ pub const MAX_PARTITIONS: usize = 1024;
 pub const fn plan_bytes(members: usize, partitions: usize) -> usize {
     let members = members.saturating_mul(48);
     let partitions = partitions.saturating_mul(122);
-    341_usize.saturating_add(members).saturating_add(partitions)
+    345_usize.saturating_add(members).saturating_add(partitions)
+}
+/// Members one group of a topic with `partitions` partitions may have where a
+/// plan holds `max_bytes`.
+pub const fn max_members(max_bytes: usize, partitions: usize) -> usize {
+    let members = max_bytes.saturating_sub(plan_bytes(0, partitions)) / 48;
+    if members == 0 {
+        1
+    } else if members < MAX_MEMBERS {
+        members
+    } else {
+        MAX_MEMBERS
+    }
 }
 /// Partitions of the largest topic that groups can read where one append
 /// holds `max_append_bytes`: a plan names all of them. Zero if not even one
@@ -44,7 +56,7 @@ pub const OWNED_BYTES: usize = 32;
 /// Fixed membership reply metadata before the target entries.
 pub const JOINED_FIXED_BYTES: usize = 78;
 /// Bytes per target entry in a membership reply.
-pub const TARGET_BYTES: usize = 45;
+pub const TARGET_BYTES: usize = 46;
 /// Fixed activation request metadata.
 pub const ASSIGN_BYTES: usize = 100;
 /// Fixed activation reply metadata.
@@ -172,6 +184,9 @@ pub struct Target {
     pub plan_revision: u64,
     /// The prior owner drained, left, or exceeded its deadline.
     pub activatable: bool,
+    /// The topic got this partition after the group was created. The group
+    /// reads it from its first record, wherever it started on the others.
+    pub added: bool,
     /// Instance intended by the previous plan, if any.
     pub prior_member: Option<ConsumerMemberId>,
 }

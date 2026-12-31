@@ -4,6 +4,7 @@ use std::{cmp::Reverse, collections::BTreeSet};
 
 /// Deterministic balanced assignment that retains the maximum existing owners.
 /// A restarted instance has a new join identity, so every source it owned moves.
+/// `partitions` begin with those of `prior`; the topic can have more by now.
 pub fn group_targets(
     prior: Option<&CoordinatorGroup>,
     members: &[GroupMember],
@@ -91,7 +92,7 @@ fn validate_inputs(
         super::validate_member(member)?;
     }
     if prior.is_some_and(|g| {
-        g.targets.len() != partitions.len()
+        g.targets.len() > partitions.len()
             || g.targets
                 .iter()
                 .zip(partitions)

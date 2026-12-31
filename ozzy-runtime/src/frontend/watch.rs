@@ -36,6 +36,23 @@ struct Registration {
     resync: bool,
 }
 
+impl Registration {
+    /// Queue `route` in place of an older hint, or ask for a resync if `most`
+    /// others wait. Returns `false` if one is asked for already.
+    fn queue(&mut self, route: &RouteState, most: usize) -> bool {
+        if self.resync {
+            return false;
+        }
+        if !self.pending.contains_key(&route.group) && self.pending.len() == most {
+            self.pending.clear();
+            self.resync = true;
+        } else {
+            self.pending.insert(route.group, route.clone());
+        }
+        true
+    }
+}
+
 /// One dispatcher-owned table. Registering an interest and capturing its
 /// snapshot are one synchronous mutation, so a later update cannot slip past
 /// both. Sending a snapshot remains a separate bounded transport operation.
@@ -172,6 +189,22 @@ impl WatchRegistry {
         true
     }
 
+    /// Queue the current observation of each partition that is `affected` for
+    /// its watchers once more: something beside it changed.
+    pub(super) fn repeat(&mut self, affected: impl Fn(GroupId) -> bool) {
+        let most = self.limits.pending_per_registration;
+        for (&key, registration) in &mut self.registrations {
+            let groups = registration.interests.iter().copied();
+            for group in groups.filter(|&group| affected(group)).collect::<Vec<_>>() {
+                if let Some(route) = self.routes.get(&group)
+                    && registration.queue(route, most)
+                {
+                    self.ready.insert(key);
+                }
+            }
+        }
+    }
+
     /// Bind an independently established connection. Replacement forgets every
     /// old registration and pending notice for this peer before a new snapshot.
     pub fn bind(&mut self, peer: NodeId, session: LinkSessionId) -> Result<bool, WatchError> {
@@ -267,7 +300,11 @@ impl WatchRegistry {
             .collect();
         Ok(Reservation {
             interests,
-            snapshot: Snapshot { watch: id, routes },
+            snapshot: Snapshot {
+                watch: id,
+                partitions: 0,
+                routes,
+            },
         })
     }
 
@@ -321,19 +358,11 @@ impl WatchRegistry {
             }
         }
         self.routes.insert(update.group, update.clone());
+        let most = self.limits.pending_per_registration;
         for (&key, registration) in &mut self.registrations {
-            if !registration.interests.contains(&update.group) || registration.resync {
-                continue;
+            if registration.interests.contains(&update.group) && registration.queue(update, most) {
+                self.ready.insert(key);
             }
-            if !registration.pending.contains_key(&update.group)
-                && registration.pending.len() == self.limits.pending_per_registration
-            {
-                registration.pending.clear();
-                registration.resync = true;
-            } else {
-                registration.pending.insert(update.group, update.clone());
-            }
-            self.ready.insert(key);
         }
         Ok(true)
     }

@@ -202,6 +202,7 @@ impl<'c> Serving<'c, '_> {
             | Api::IncrementalAlterConfigs
             | Api::DescribeCluster
             | Api::CreateTopics
+            | Api::CreatePartitions
             | Api::DeleteTopics => self.plain(header, reader, &mut writer).await?,
         }
         Ok(Some(answer))
@@ -244,6 +245,11 @@ impl<'c> Serving<'c, '_> {
                 let asked = topics::Delete::read(reader, version, most)?;
                 let deleted = cluster.delete_topics(&asked, rights).await;
                 topics::write_delete(writer, version, &deleted);
+            }
+            Api::CreatePartitions => {
+                let asked = topics::Grow::read(reader, version, most)?;
+                let grown = cluster.create_partitions(&asked, rights).await;
+                topics::write_grow(writer, version, &grown);
             }
             Api::InitProducerId => {
                 let (code, id) = Cluster::init_producer(produce::read_init(reader, version)?);

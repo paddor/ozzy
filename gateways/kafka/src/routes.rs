@@ -42,7 +42,12 @@ impl Routes {
         if name == crate::groups::topic::NAME {
             return Err(error::UNKNOWN_TOPIC_OR_PARTITION);
         }
-        if let Some(routes) = self.cache.borrow().get(name) {
+        if let Some(routes) = self.cache.borrow_mut().get_mut(name) {
+            // The deployment bounds the partitions of its topics, and the
+            // links have room for them all.
+            if let Ok(Some(grown)) = routes.grown() {
+                *routes = grown;
+            }
             return Ok(routes.clone());
         }
         let metadata = self.links.topic(name).await;

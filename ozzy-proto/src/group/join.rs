@@ -155,6 +155,7 @@ pub fn encode_joined(
         metadata.extend_from_slice(&target.number.to_be_bytes());
         metadata.extend_from_slice(&target.plan_revision.to_be_bytes());
         metadata.push(u8::from(target.activatable));
+        metadata.push(u8::from(target.added));
         metadata.extend_from_slice(&target.prior_member.map_or([0; 16], |m| *m.as_bytes()));
     }
     debug_assert_eq!(metadata.len(), length);
@@ -189,17 +190,15 @@ pub fn decode_joined(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<JoinR
         let partition = PartitionIncarnation::from_bytes(cursor.array()?);
         let number = cursor.u32()?;
         let plan_revision = cursor.u64()?;
-        let activatable = match cursor.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(CodecError::Profile),
-        };
+        let activatable = decode_flag(&mut cursor)?;
+        let added = decode_flag(&mut cursor)?;
         let prior = cursor.array::<16>()?;
         targets.push(Target {
             partition,
             number,
             plan_revision,
             activatable,
+            added,
             prior_member: (prior != [0; 16]).then(|| ConsumerMemberId::from_bytes(prior)),
         });
     }
@@ -213,6 +212,14 @@ pub fn decode_joined(packet: Packet<'_>, limits: EnvelopeLimits) -> Result<JoinR
     };
     validate_joined(&reply)?;
     Ok(reply)
+}
+
+fn decode_flag(cursor: &mut Reader<'_>) -> Result<bool, CodecError> {
+    match cursor.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(CodecError::Profile),
+    }
 }
 
 fn validate_joined(reply: &JoinReply) -> Result<(), CodecError> {

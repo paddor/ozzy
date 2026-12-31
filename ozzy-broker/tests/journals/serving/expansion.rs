@@ -440,6 +440,7 @@ async fn expand_refuses_another_broker_and_runtime_logs() {
             id: topic,
             name: ozzy_config::CATALOG_TOPIC.to_owned(),
             partitions: 1,
+            first_partitions: None,
             number: 0,
             partitioner_seed: 0,
             producer_idle_secs: 60,

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use uuid::Uuid;
 
 use crate::{ConfigError, TopicDeduplication, TopicDelay, TopicRetention};
@@ -83,8 +83,12 @@ pub struct RecordedTopic {
     pub id: Uuid,
     /// Topic name.
     pub name: String,
-    /// Fixed partition count of the topic.
+    /// Partition count of the topic. It only grows.
     pub partitions: u32,
+    /// The count the topic was created with, if it has more by now. Its
+    /// consumer groups keep their coordinators among these partitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_partitions: Option<NonZeroU32>,
     /// Zero-based number of this partition.
     pub number: u32,
     /// Seed shared by SDK keyed partition routing.
@@ -123,13 +127,41 @@ pub fn runtime_partition_ids(topic: Uuid, number: u32) -> (Uuid, Uuid) {
 }
 
 impl RecordedTopic {
+    /// How many partitions coordinate consumer groups: those the topic was
+    /// created with.
+    pub fn coordinators(&self) -> u32 {
+        self.first_partitions
+            .map_or(self.partitions, NonZeroU32::get)
+    }
+
+    /// This topic with `partitions` partitions, more than it has.
+    #[must_use]
+    pub fn grown(&self, partitions: u32) -> Self {
+        Self {
+            partitions,
+            first_partitions: NonZeroU32::new(self.coordinators()),
+            ..self.clone()
+        }
+    }
+
     /// Whether `other` records the same topic, whatever its retention
-    /// targets are now.
+    /// targets are and however many partitions it has now.
     pub fn same_topic(&self, other: &Self) -> bool {
-        let targets = |topic: &Self| (topic.retention, topic.retention_revision);
-        let mut same = self.clone();
-        (same.retention, same.retention_revision) = targets(other);
-        same == *other
+        self.coordinators() == other.coordinators()
+            && *other
+                == Self {
+                    partitions: other.partitions,
+                    first_partitions: other.first_partitions,
+                    retention: other.retention,
+                    retention_revision: other.retention_revision,
+                    ..self.clone()
+                }
+    }
+
+    /// Whether this record has other targets or more partitions than the
+    /// older `other` of the same partition.
+    fn newer_than(&self, other: &Self) -> bool {
+        self.retention_revision > other.retention_revision || self.partitions > other.partitions
     }
 
     /// Check the name, the partition count and number, and the policies as
@@ -143,6 +175,11 @@ impl RecordedTopic {
             !self.id.is_nil() && self.partitions > 0 && self.number < self.partitions,
             "topic",
             "topic needs an ID, a partition count, and a partition number below it",
+        )?;
+        crate::validate::require(
+            self.coordinators() <= self.partitions,
+            "topic.first_partitions",
+            "a topic never has fewer partitions than it was created with",
         )?;
         // Records and catalog entries are TOML, whose integers are signed.
         crate::validate::require(
@@ -187,8 +224,8 @@ impl LogRecord {
     }
 
     /// Whether `other` records the same log with the same members and class,
-    /// whatever its store, state, and retention targets, and however far its
-    /// expansion got.
+    /// whatever its store, state, retention targets, and the partition count
+    /// of its topic, and however far its expansion got.
     pub fn same_log(&self, other: &Self) -> bool {
         (self.cluster, self.broker, self.log, self.incarnation)
             == (other.cluster, other.broker, other.log, other.incarnation)
@@ -203,11 +240,11 @@ impl LogRecord {
             }
     }
 
-    /// This record with the retention targets of `other`, the same log, if
-    /// those are newer.
-    pub fn with_newer_retention(&self, other: &Self) -> Option<Self> {
+    /// This record with the topic as `other`, the same log, has it, if that
+    /// has newer retention targets or more partitions.
+    pub fn with_newer_topic(&self, other: &Self) -> Option<Self> {
         let (held, topic) = (self.topic.as_ref()?, other.topic.as_ref()?);
-        (topic.retention_revision > held.retention_revision).then(|| Self {
+        topic.newer_than(held).then(|| Self {
             topic: Some(topic.clone()),
             ..self.clone()
         })

@@ -360,27 +360,27 @@ async fn open_recovery(
 
 /// Immutable topic shapes shared by every coordinator of a topic.
 fn topologies(config: &Config) -> Result<BTreeMap<String, Arc<TopicTopology>>, StartupError> {
-    let mut topologies: BTreeMap<String, (u64, Vec<(u32, ozzy_proto::PartitionIncarnation)>)> =
-        BTreeMap::new();
+    let mut topologies = BTreeMap::<String, TopicTopology>::new();
+    // The pages of a topic come in the order of its partitions.
     for page in &config.directory.pages {
-        let entry = topologies
+        let topology = topologies
             .entry(page.name.clone())
-            .or_insert_with(|| (page.partitioner_seed, Vec::new()));
-        if entry.0 != page.partitioner_seed {
-            return Err(failure("topic pages disagree on the partitioner seed"));
+            .or_insert_with(|| TopicTopology {
+                seed: page.partitioner_seed,
+                coordinators: page.coordinators,
+                partitions: Vec::new(),
+            });
+        if topology.seed != page.partitioner_seed
+            || topology.partitions.len() != page.first as usize
+        {
+            return Err(failure("the pages of a topic do not belong together"));
         }
-        entry.1.extend(
-            page.partitions
-                .iter()
-                .map(|partition| (partition.number, partition.incarnation)),
-        );
+        let incarnations = page.partitions.iter().map(|one| one.incarnation);
+        topology.partitions.extend(incarnations);
     }
-    Ok(topologies
-        .into_iter()
-        .map(|(name, (seed, mut partitions))| {
-            partitions.sort_by_key(|(number, _)| *number);
-            (name, Arc::new(TopicTopology { seed, partitions }))
-        })
+    let shared = topologies.into_iter();
+    Ok(shared
+        .map(|(name, topology)| (name, Arc::new(topology)))
         .collect())
 }
 
@@ -392,12 +392,7 @@ fn coordinator_service(
     control: &ozzy_runtime::memory::Owner,
 ) -> Result<GroupCoordinator, StartupError> {
     let (_, body_bytes, group) = profile(&plan.config);
-    let fixed = ozzy_proto::group::plan_bytes(0, topology.partitions.len());
-    let max_members = body_bytes
-        .saturating_sub(fixed)
-        .checked_div(48)
-        .unwrap_or(0)
-        .clamp(1, ozzy_proto::group::MAX_MEMBERS);
+    let max_members = ozzy_proto::group::max_members(body_bytes, topology.partitions.len());
     let coordinator = GroupCoordinatorConfig {
         local: config.local,
         group,

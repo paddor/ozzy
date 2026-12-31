@@ -151,8 +151,11 @@ impl Service {
                 return self.reject(peer, packet.envelope, code, retry);
             }
         };
+        let groups = request.groups.iter();
+        let counts = groups.filter_map(|&group| catalog?.partitions(group));
         let snapshot = directory::Snapshot {
             watch: request.watch,
+            partitions: counts.max().unwrap_or(0),
             routes,
         };
         let mut metadata = Vec::with_capacity(snapshot.metadata_bytes()?);
@@ -266,8 +269,11 @@ impl Service {
             .map_err(|_| ServiceError::Watch)?;
             return Ok((header, metadata));
         };
+        let catalog = self.directory.catalog.as_ref();
+        let partitions = catalog.and_then(|catalog| catalog.partitions(route.group));
         let update = directory::Update {
             watch: notice.watch,
+            partitions: partitions.unwrap_or(0),
             route: route.clone(),
         };
         let mut metadata =

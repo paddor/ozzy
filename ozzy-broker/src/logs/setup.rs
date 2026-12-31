@@ -488,6 +488,7 @@ impl LogSetup {
             name: topic.name.clone(),
             partitioner_seed: topic.partitioner_seed,
             total: topic.partitions,
+            coordinators: topic.coordinators(),
             policy: self.checked.identity.mode.policy(),
             max_delay_millis: topic.delay.and_then(ozzy_config::TopicDelay::max_millis),
             brokers: self.checked.broker_endpoints()?,
@@ -503,20 +504,18 @@ impl LogSetup {
     }
 }
 
-/// The shape of a runtime topic that its group coordinators share: the
-/// seed and every partition's incarnation, which follow from the topic ID.
+/// The shape of a runtime topic that its group coordinators share. The
+/// incarnations of its partitions follow from the topic ID.
 pub(crate) fn topology(topic: &ozzy_config::RecordedTopic) -> TopicTopology {
     let partitions = (0..topic.partitions)
         .map(|number| {
             let (_, incarnation) = ozzy_config::runtime_partition_ids(topic.id, number);
-            (
-                number,
-                PartitionIncarnation::from_bytes(*incarnation.as_bytes()),
-            )
+            PartitionIncarnation::from_bytes(*incarnation.as_bytes())
         })
         .collect();
     TopicTopology {
         seed: topic.partitioner_seed,
+        coordinators: topic.coordinators(),
         partitions,
     }
 }

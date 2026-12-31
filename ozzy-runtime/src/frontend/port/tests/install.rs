@@ -11,6 +11,7 @@ fn page(local: NodeId, number: u32) -> directory::TopicPage {
         name: "orders".to_owned(),
         partitioner_seed: 7,
         total: 2,
+        coordinators: 2,
         policy: Policy::LocalDurable,
         max_delay_millis: None,
         brokers: vec![directory::BrokerEndpoint {

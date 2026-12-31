@@ -60,6 +60,7 @@ fn watch_request_snapshot_update_and_resync_round_trip() {
 
     let snapshot = Snapshot {
         watch,
+        partitions: 12,
         routes: vec![route(10), route(11)],
     };
     let header = encode_snapshot(
@@ -77,6 +78,7 @@ fn watch_request_snapshot_update_and_resync_round_trip() {
 
     let update = Update {
         watch,
+        partitions: 13,
         route: route(10),
     };
     let header = encode_update(
@@ -140,6 +142,7 @@ fn malformed_identity_length_and_direction_fail_closed() {
             envelope(Opcode::StateUpdate),
             &Update {
                 watch: request.watch,
+                partitions: 12,
                 route: invalid,
             },
             &mut metadata,
@@ -178,6 +181,7 @@ fn zero_configuration_epoch_is_rejected_before_a_hint_is_exposed() {
     let mut metadata = Vec::with_capacity(2048);
     let mut update = Update {
         watch: RequestId::from_bytes([4; 16]),
+        partitions: 12,
         route: route(10),
     };
     let header = encode_update(
@@ -188,7 +192,7 @@ fn zero_configuration_epoch_is_rejected_before_a_hint_is_exposed() {
         limits,
     )
     .unwrap();
-    metadata[33..41].fill(0);
+    metadata[37..45].fill(0);
     assert_eq!(
         decode_update(packet(&header, &metadata), frame, limits),
         Err(CodecError::Profile)

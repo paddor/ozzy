@@ -4,10 +4,10 @@
 use super::{NativeCoordinator, NativeService, PartitionActor, PartitionActors, PartitionError};
 use crate::frontend::Links;
 use crate::replica_actor::shared_readers::{SharedReaderConfig, SharedReaders};
-use crate::replica_actor::{GroupCoordinator, NativeIntake, NativeReceive};
+use crate::replica_actor::{GroupCoordinator, NativeIntake, NativeReceive, TopicTopology};
 use omq_tokio::Message;
 use ozzy_proto::{GroupId, NodeId};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 impl PartitionActors {
     /// Configure native services after recovery publication, before the next
@@ -49,6 +49,16 @@ impl PartitionActors {
         self.slots[slot].coordinator = Some(NativeCoordinator { coordinator, links });
         self.touch(slot);
         Ok(())
+    }
+
+    /// The topic of partition `group` has the partitions of `topology` now.
+    pub fn grow_topic(&mut self, group: GroupId, topology: Arc<TopicTopology>) {
+        if let Some(&slot) = self.index.get(&group)
+            && let Some(service) = &mut self.slots[slot].coordinator
+        {
+            service.coordinator.grow(topology);
+            self.touch(slot);
+        }
     }
 
     /// Attach a socket-free client adapter on the same partition shard. Take its

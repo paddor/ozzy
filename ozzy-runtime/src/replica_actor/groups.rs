@@ -28,29 +28,17 @@ use std::{
     time::Duration,
 };
 
-/// Immutable topic shape every coordinator of that topic shares.
+/// Topic shape every coordinator of that topic shares. A topic that gets more
+/// partitions gets a new one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicTopology {
     /// Persisted partitioner seed; group names select coordinators with it.
     pub seed: u64,
-    /// Every partition in immutable numeric order.
-    pub partitions: Vec<(u32, PartitionIncarnation)>,
-}
-
-impl TopicTopology {
-    fn number(&self, partition: PartitionIncarnation) -> Option<u32> {
-        self.partitions
-            .iter()
-            .find(|(_, incarnation)| *incarnation == partition)
-            .map(|(number, _)| *number)
-    }
-
-    fn incarnations(&self) -> Vec<PartitionIncarnation> {
-        self.partitions
-            .iter()
-            .map(|(_, incarnation)| *incarnation)
-            .collect()
-    }
+    /// How many partitions coordinate groups: those the topic was created
+    /// with. A group stays with its coordinator when the topic gets more.
+    pub coordinators: u32,
+    /// Every partition by number.
+    pub partitions: Vec<PartitionIncarnation>,
 }
 
 /// Fixed per-partition coordinator resources. Every partition can coordinate
@@ -87,6 +75,14 @@ pub struct GroupCoordinatorConfig {
 }
 
 impl GroupCoordinatorConfig {
+    /// The partition that coordinates the group `name`.
+    fn coordinator(&self, name: &str) -> u32 {
+        let TopicTopology {
+            seed, coordinators, ..
+        } = *self.topology;
+        crate::topic_metadata::coordinator_number(name, seed, coordinators as usize)
+    }
+
     /// Canonical body bytes of the largest plan this coordinator may propose.
     pub fn plan_bytes(&self) -> usize {
         group::plan_bytes(self.max_members, self.topology.partitions.len())
@@ -99,7 +95,8 @@ impl GroupCoordinatorConfig {
             || self.partition.as_bytes() == &[0; 16]
             || count == 0
             || count > group::MAX_PARTITIONS
-            || self.topology.number(self.partition) != Some(self.number)
+            || self.topology.partitions.get(self.number as usize) != Some(&self.partition)
+            || !(1..=count).contains(&(self.topology.coordinators as usize))
             || self.requests == 0
             || self.plans == 0
             || self.max_members == 0
@@ -137,6 +134,8 @@ struct Reply {
 /// authority; poll it beside the partition actor on its shard.
 pub struct GroupCoordinator {
     config: GroupCoordinatorConfig,
+    /// Bytes one plan may take.
+    plan_limit: usize,
     submitter: ProposalSubmitter,
     arenas: Vec<ProposalBuffer>,
     proposals: Vec<PlanProposal>,
@@ -159,7 +158,8 @@ impl std::fmt::Debug for GroupCoordinator {
 
 impl GroupCoordinator {
     /// Take the proposal lane and exactly `config.plans` empty arenas of at
-    /// least `config.plan_bytes()` before transferring the actor.
+    /// least `config.plan_bytes()` before transferring the actor. They also
+    /// bound the plans of a topic that gets more partitions.
     pub fn new(
         config: GroupCoordinatorConfig,
         submitter: ProposalSubmitter,
@@ -173,8 +173,10 @@ impl GroupCoordinator {
         {
             return Err(NativeIntakeError::Configuration);
         }
+        let limits = arenas.iter().map(|arena| arena.limits().max_body_bytes);
         Ok(Self {
             metadata: Scratch::new(config.limits.max_metadata_bytes),
+            plan_limit: limits.min().unwrap_or(0),
             config,
             submitter,
             arenas,
@@ -184,6 +186,17 @@ impl GroupCoordinator {
             replies: VecDeque::new(),
             scope: None,
         })
+    }
+
+    /// The topic has the partitions of `topology` now. Every group with a
+    /// live member gets a plan that names them.
+    pub(super) fn grow(&mut self, topology: Arc<TopicTopology>) {
+        let partitions = topology.partitions.len();
+        if partitions > self.config.topology.partitions.len() {
+            let members = group::max_members(self.plan_limit, partitions);
+            self.config.max_members = self.config.max_members.min(members);
+            self.config.topology = topology;
+        }
     }
 
     /// Whether this command belongs to the coordinator rather than native intake.

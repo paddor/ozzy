@@ -11,7 +11,11 @@ use crate::{
 use ozzy_proto::{MessageId, ProducerId, TopicId};
 
 mod attachment;
+mod growth;
 mod session;
+use attachment::Opening;
+use growth::Step;
+use std::sync::Arc;
 
 /// Protocol and admission bounds per logical partition writer. The broker-link
 /// owner's aggregate limits include all these unused queues and active frames.
@@ -92,17 +96,23 @@ impl SharedTopicWriterConfig {
 /// Open a named topic and submit records by optional key or explicit partition. One
 /// logical identity spans its partitions; epochs and sequences remain local to
 /// each partition. No partition socket or application-built batch is created.
+///
+/// A topic can get more partitions while the writer is open. It notices within
+/// seconds and has [`Self::send`] choose among all of them from then on, so a
+/// key can move to another partition.
 pub struct SharedTopicWriter {
     routes: TopicRoutes,
-    producer: ProducerId,
+    opening: Arc<Opening>,
     state: Partitions,
+    /// What comes after the partitions this handle writes to.
+    next: Arc<Step>,
 }
 
 impl std::fmt::Debug for SharedTopicWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SharedTopicWriter")
             .field("topic", &self.metadata().name())
-            .field("producer", &self.producer)
+            .field("producer", &self.producer())
             .field("partitions", &self.metadata().partition_count())
             .finish_non_exhaustive()
     }
@@ -213,27 +223,39 @@ impl SharedTopicWriter {
                 writer,
             });
         }
-        let seed = routes.metadata().partitioner_seed();
-        Ok(Self {
-            routes,
+        let opening = Opening {
             producer,
-            state: Partitions::new(entries, seed, producer, config.pending_bytes),
-        })
+            config,
+            retry,
+        };
+        Ok(Self::new(routes, opening, entries))
     }
 
-    /// Immutable checked identity, configuration, and numeric partition order.
+    fn new(routes: TopicRoutes, opening: Opening, entries: Vec<Partition>) -> Self {
+        let seed = routes.metadata().partitioner_seed();
+        let pending = opening.config.pending_bytes;
+        Self {
+            routes,
+            state: Partitions::new(entries, seed, opening.producer, pending),
+            opening: Arc::new(opening),
+            next: Arc::default(),
+        }
+    }
+
+    /// Checked identity, configuration, and numeric order of the partitions
+    /// this handle writes to.
     pub fn metadata(&self) -> &TopicMetadata {
         self.routes.metadata()
     }
     /// One logical identity shared by every partition-local writer session.
     pub fn producer(&self) -> ProducerId {
-        self.producer
+        self.opening.producer
     }
     /// Save this token once for resume or explicit takeover after a crash.
     pub fn identity(&self) -> ProducerIdentity {
         ProducerIdentity {
             topic: self.metadata().id(),
-            producer: self.producer,
+            producer: self.producer(),
         }
     }
     /// Snapshot APPEND admissions for one numeric partition, including retries
@@ -249,8 +271,9 @@ impl SharedTopicWriter {
     pub fn try_clone(&self) -> Result<Self, TopicWriterError> {
         Ok(Self {
             routes: self.routes.clone(),
-            producer: self.producer,
+            opening: self.opening.clone(),
             state: self.state.try_clone()?,
+            next: self.next.clone(),
         })
     }
     /// Copy one part like [`RecordInput::copy_from_slice`], into a slice of
@@ -294,6 +317,7 @@ impl SharedTopicWriter {
         record: &mut RecordInput,
         selection: TopicSelection<'_>,
     ) -> Result<SharedTopicPendingRecord, TopicWriterError> {
+        self.grow()?;
         let (number, pending) = self.state.send(record, selection).await?;
         Ok(SharedTopicPendingRecord {
             topic: self.metadata().id(),
@@ -306,10 +330,16 @@ impl SharedTopicWriter {
     pub fn flush(
         &self,
     ) -> impl std::future::Future<Output = Result<(), WriterError>> + Send + 'static + use<> {
-        self.state.flush()
+        // Another handle may have written to partitions this one does not use
+        // yet.
+        let (own, added) = (self.state.flush(), self.next.flush());
+        async move { own.await.and(added.await) }
     }
     /// Seal and drain every partition, including unused ones.
-    pub async fn close(self) -> Result<(), WriterError> {
+    pub async fn close(mut self) -> Result<(), WriterError> {
+        // What another handle already has opened closes too.
+        self.next.stop();
+        let _ = self.adopt();
         self.state.close().await
     }
 }

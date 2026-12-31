@@ -1,6 +1,7 @@
 //! Checked topic metadata served by the broker dispatcher. Partitions join
 //! and leave one page at a time. A topic is served while all of its
-//! partitions are present.
+//! partitions are present. One that gets more is served with those it had
+//! until all the new ones are present too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,21 +14,44 @@ struct Topic {
     header: directory::TopicPage,
     /// Present partitions by number.
     partitions: BTreeMap<u32, directory::TopicPartition>,
+    /// Partitions present from number 0 on without a gap.
+    present: u32,
+    /// The partition counts that pages of the topic named. It is served with
+    /// the largest one that is present.
+    totals: BTreeSet<u32>,
     /// Largest metadata of a page that holds one of the partitions.
     single: usize,
 }
 
 impl Topic {
-    fn complete(&self) -> bool {
-        usize::try_from(self.header.total).is_ok_and(|total| total == self.partitions.len())
+    /// How many partitions the topic is served with, if it is.
+    fn served(&self) -> Option<u32> {
+        self.totals.range(..=self.present).next_back().copied()
     }
 
-    /// Whether `page` repeats this topic's header.
+    /// Add `partition` of a topic that has `total` of them.
+    fn insert(&mut self, partition: directory::TopicPartition, total: u32) {
+        self.partitions.insert(partition.number, partition);
+        self.totals.insert(total);
+        while self.partitions.contains_key(&self.present) {
+            self.present += 1;
+        }
+    }
+
+    /// Take partition `number` out. A topic that loses one goes, so it is not
+    /// served with fewer either.
+    fn remove(&mut self, number: u32) -> Option<directory::TopicPartition> {
+        self.present = self.present.min(number);
+        self.totals = self.totals.last().copied().into_iter().collect();
+        self.partitions.remove(&number)
+    }
+
+    /// Whether `page` repeats this topic's header, whatever its total.
     fn repeated_by(&self, page: &directory::TopicPage) -> bool {
         let header = &self.header;
         header.id == page.id
             && header.partitioner_seed == page.partitioner_seed
-            && header.total == page.total
+            && header.coordinators == page.coordinators
             && header.policy == page.policy
             && header.max_delay_millis == page.max_delay_millis
             && header.brokers == page.brokers
@@ -119,15 +143,26 @@ impl TopicCatalog {
         for page in pages {
             catalog.insert(&page).map_err(|_| CatalogError::Invalid)?;
         }
-        if catalog.topics.is_empty() || catalog.topics.values().any(|topic| !topic.complete()) {
+        if catalog.topics.is_empty()
+            || catalog
+                .topics
+                .values()
+                .any(|topic| topic.served().is_none())
+        {
             return Err(CatalogError::Invalid);
         }
         Ok(catalog)
     }
 
+    /// How many partitions the topic of partition `group` is served with.
+    pub(super) fn partitions(&self, group: GroupId) -> Option<u32> {
+        self.topics.get(self.topic(group)?)?.served()
+    }
+
     /// Add the partitions of `page` to its topic, which the page starts if
-    /// the catalog does not hold it. A refused page changes nothing.
-    pub fn insert(&mut self, page: &directory::TopicPage) -> Result<(), CatalogError> {
+    /// the catalog does not hold it. A refused page changes nothing. Returns
+    /// whether the topic was served with fewer partitions until now.
+    pub fn insert(&mut self, page: &directory::TopicPage) -> Result<bool, CatalogError> {
         if !page.valid(directory::Limits::default())
             || !usize::try_from(page.total).is_ok_and(|total| total <= self.max_partitions)
         {
@@ -164,18 +199,21 @@ impl TopicCatalog {
             Topic {
                 header: probe,
                 partitions: BTreeMap::new(),
+                present: 0,
+                totals: BTreeSet::new(),
                 single: 0,
             }
         });
+        let before = topic.served();
         topic.single = topic.single.max(single);
         self.ids.insert(page.id);
         for partition in &page.partitions {
             self.groups
                 .insert(partition.group, (page.name.clone(), partition.number));
             self.incarnations.insert(partition.incarnation);
-            topic.partitions.insert(partition.number, partition.clone());
+            topic.insert(partition.clone(), page.total);
         }
-        Ok(())
+        Ok(before.is_some() && topic.served() != before)
     }
 
     /// Take the partition of `group` out. Its topic is not served until the
@@ -187,7 +225,7 @@ impl TopicCatalog {
         let Some(topic) = self.topics.get_mut(&name) else {
             return false;
         };
-        if let Some(partition) = topic.partitions.remove(&number) {
+        if let Some(partition) = topic.remove(number) {
             self.incarnations.remove(&partition.incarnation);
         }
         if topic.partitions.is_empty() {
@@ -214,20 +252,20 @@ impl TopicCatalog {
         request: &directory::TopicRequest,
         max_metadata: usize,
     ) -> Result<directory::TopicPage, CatalogError> {
-        let topic = self
-            .topics
-            .get(&request.name)
-            .filter(|topic| topic.complete() && request.first < topic.header.total)
+        let topic = self.topics.get(&request.name);
+        let (topic, total) = topic
+            .and_then(|topic| Some((topic, topic.served()?)))
+            .filter(|(_, total)| request.first < *total)
             .ok_or(CatalogError::Unknown)?;
         if request.maximum == 0 {
             return Err(CatalogError::Invalid);
         }
         let maximum = usize::from(request.maximum).min(self.page_partitions);
         let mut page = topic.header.clone();
-        page.first = request.first;
+        (page.total, page.first) = (total, request.first);
         page.partitions = topic
             .partitions
-            .range(request.first..)
+            .range(request.first..total)
             .take(maximum)
             .map(|(_, partition)| partition.clone())
             .collect();

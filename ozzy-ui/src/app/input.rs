@@ -33,6 +33,7 @@ impl App {
             }
             (Screen::Topics, 'n') => self.open(topics::create(self.cluster.topics())),
             (Screen::Topics, 'e') => self.open(topics::retain(self.selected_topic())),
+            (Screen::Topics, 'p') => self.open(topics::grow(self.selected_topic())),
             (Screen::Topics, 'd') => {
                 self.command = Some(topics::ask_delete(self.selected_topic()));
             }

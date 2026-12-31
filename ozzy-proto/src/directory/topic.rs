@@ -62,10 +62,13 @@ pub struct TopicPage {
     pub id: TopicId,
     /// Configured topic name.
     pub name: String,
-    /// Seed for fixed XXH3-64 modulo partition count in numeric order.
+    /// Seed for XXH3-64 modulo partition count in numeric order.
     pub partitioner_seed: u64,
-    /// Fixed count. More broker CPUs do not change this value.
+    /// Partition count, which can only grow. More broker CPUs do not change it.
     pub total: u32,
+    /// How many partitions, the first ones, coordinate consumer groups: the
+    /// count the topic was created with.
+    pub coordinators: u32,
     /// Confirmation boundary shared by this topic's partitions.
     pub policy: Policy,
     /// How long after its acceptance a record may be due, in milliseconds.
@@ -86,6 +89,7 @@ impl TopicPage {
             || self.id.as_bytes() == &[0; 16]
             || !name_valid(&self.name)
             || self.total == 0
+            || !(1..=self.total).contains(&self.coordinators)
             || self.partitions.is_empty()
             || self.partitions.len() > limits.partitions
             || !matches!(self.brokers.len(), 1 | 3)
@@ -135,7 +139,7 @@ impl TopicPage {
     /// Exact metadata bytes before caller allocation. Encoding still validates
     /// all identities and the directional envelope limit.
     pub fn metadata_bytes(&self) -> Result<usize, CodecError> {
-        let mut size = 47_usize
+        let mut size = 51_usize
             .checked_add(self.name.len())
             .ok_or(CodecError::Length)?;
         for broker in &self.brokers {
@@ -231,9 +235,10 @@ pub fn encode_topic_page(
     out.push(TOPIC_TAG);
     out.extend_from_slice(page.id.as_bytes());
     write_name(out, &page.name);
-    out.push(1); // XXH3-64, numeric order, modulo fixed partition count.
+    out.push(1); // XXH3-64, numeric order, modulo partition count.
     out.extend_from_slice(&page.partitioner_seed.to_be_bytes());
     out.extend_from_slice(&page.total.to_be_bytes());
+    out.extend_from_slice(&page.coordinators.to_be_bytes());
     out.extend_from_slice(&page.first.to_be_bytes());
     out.push(page.policy as u8);
     let max_delay = page.max_delay_millis.map_or(0, NonZeroU64::get);
@@ -276,6 +281,7 @@ pub fn decode_topic_page(
     }
     let partitioner_seed = cursor.u64()?;
     let total = cursor.u32()?;
+    let coordinators = cursor.u32()?;
     let first = cursor.u32()?;
     let policy = Policy::try_from(cursor.u8()?)?;
     let max_delay_millis = NonZeroU64::new(cursor.u64()?);
@@ -289,6 +295,7 @@ pub fn decode_topic_page(
         name,
         partitioner_seed,
         total,
+        coordinators,
         policy,
         max_delay_millis,
         brokers,

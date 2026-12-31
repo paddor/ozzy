@@ -89,7 +89,8 @@ pub struct Led {
 #[derive(Debug)]
 struct Open {
     writer: Shared,
-    partitions: usize,
+    /// How many partitions the topic had when a batch last asked for it.
+    partitions: Cell<usize>,
     /// When a batch last asked for it.
     used: Cell<Instant>,
 }
@@ -256,7 +257,9 @@ impl Writers {
     /// cannot go on.
     fn failed(&self, name: &str, writer: &Shared, failure: &TopicWriterError) -> i16 {
         match failure {
-            TopicWriterError::UnknownPartition { .. } => error::UNKNOWN_TOPIC_OR_PARTITION,
+            // The topic just got it, and the writer is not through with
+            // opening it.
+            TopicWriterError::UnknownPartition { .. } => error::LEADER_NOT_AVAILABLE,
             TopicWriterError::Writer(WriterError::RecordLimits)
             | TopicWriterError::Send {
                 source: WriterError::RecordLimits,
@@ -270,11 +273,13 @@ impl Writers {
         }
     }
 
-    /// The writer of topic `name` if it is open.
-    fn opened(&self, name: &str) -> Option<Shared> {
+    /// The writer of topic `name`, which has this many `partitions`, if it
+    /// is open.
+    fn opened(&self, name: &str, partitions: usize) -> Option<Shared> {
         let open = self.open.borrow();
         let kept = open.get(name)?;
         kept.used.set(Instant::now());
+        kept.partitions.set(partitions);
         Some(kept.writer.clone())
     }
 
@@ -286,12 +291,12 @@ impl Writers {
         partitions: usize,
         deadline: Instant,
     ) -> Result<Shared, i16> {
-        if let Some(writer) = self.opened(name) {
+        if let Some(writer) = self.opened(name, partitions) {
             return Ok(writer);
         }
         let turn = tokio::time::timeout_at(deadline, self.opening.lock());
         let _turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
-        if let Some(writer) = self.opened(name) {
+        if let Some(writer) = self.opened(name, partitions) {
             return Ok(writer);
         }
         self.make_room(partitions).await?;
@@ -314,7 +319,7 @@ impl Writers {
         };
         let opened = Open {
             writer: writer.clone(),
-            partitions,
+            partitions: Cell::new(partitions),
             used: Cell::new(Instant::now()),
         };
         self.open.borrow_mut().insert(name.to_owned(), opened);
@@ -339,7 +344,7 @@ impl Writers {
     /// Take a writer to close before one for `partitions` more fits, if any.
     fn excess(&self, partitions: usize) -> Result<Option<Open>, i16> {
         let mut open = self.open.borrow_mut();
-        let held: usize = open.values().map(|kept| kept.partitions).sum();
+        let held: usize = open.values().map(|kept| kept.partitions.get()).sum();
         if open.is_empty() || held + partitions <= self.producing.partitions {
             return Ok(None);
         }

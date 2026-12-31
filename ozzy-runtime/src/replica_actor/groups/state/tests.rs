@@ -18,6 +18,7 @@ fn moved_plan() -> CoordinatorGroup {
         name: "workers".into(),
         revision: 1,
         initial: Start::Earliest,
+        original: 2,
         members: vec![member(2)],
         targets: group_targets(None, &[member(2)], &partitions, 1).unwrap(),
         operation: OperationId::from_bytes([4; 16]),
@@ -56,10 +57,7 @@ fn target(state: &mut GroupState, image: &CoordinatorGroup, now: Duration) -> Ta
             node: member(1).node,
             now,
         },
-        &Targeting {
-            number: &|_| Some(0),
-            drain_deadline: Duration::from_secs(5),
-        },
+        Duration::from_secs(5),
     ) else {
         panic!("committed member must receive its persisted target")
     };
@@ -89,10 +87,7 @@ fn recovered_plan_waits_for_prior_ownership_report_then_explicit_release() {
             node: member(2).node,
             now,
         },
-        &Targeting {
-            number: &|_| Some(0),
-            drain_deadline: Duration::from_secs(5),
-        },
+        Duration::from_secs(5),
     );
     assert!(!target(&mut state, &image, now).activatable);
     state.observe(
@@ -102,10 +97,7 @@ fn recovered_plan_waits_for_prior_ownership_report_then_explicit_release() {
             node: member(2).node,
             now,
         },
-        &Targeting {
-            number: &|_| Some(0),
-            drain_deadline: Duration::from_secs(5),
-        },
+        Duration::from_secs(5),
     );
     assert!(target(&mut state, &image, now).activatable);
 }
@@ -135,10 +127,7 @@ fn report(
             node: member(id).node,
             now,
         },
-        &Targeting {
-            number: &|_| Some(0),
-            drain_deadline: Duration::from_secs(5),
-        },
+        Duration::from_secs(5),
     );
     let Disposition::Reply(_, targets) = disposition else {
         panic!("committed member must not be fenced")
@@ -156,6 +145,7 @@ fn a_target_moved_again_before_activation_waits_for_its_real_owner() {
         name: "workers".into(),
         revision: 1,
         initial: Start::Earliest,
+        original: 4,
         members: vec![a],
         targets: group_targets(None, &[a], &partitions, 1).unwrap(),
         operation: OperationId::from_bytes([4; 16]),
@@ -200,4 +190,34 @@ fn a_target_moved_again_before_activation_waits_for_its_real_owner() {
         panic!("C owns one partition")
     };
     assert!(target.activatable);
+}
+
+/// A group without members takes added partitions with its next member. One with
+/// members gets a plan for them at once, and reads them from the start.
+#[test]
+fn added_partitions_ask_for_a_plan_and_are_told_apart() {
+    let partitions = [1, 2, 3].map(|id| PartitionIncarnation::from_bytes([id; 16]));
+    let mut image = moved_plan();
+    let now = Duration::from_secs(20);
+    let mut state = GroupState::default();
+    assert_eq!(state.desired(None, 3), None);
+    state.adopt(&image, now);
+    assert_eq!(state.desired(Some(&image), 2), None);
+    let members = image.members.clone();
+    assert_eq!(state.desired(Some(&image), 3), Some(members.clone()));
+
+    image.targets = group_targets(Some(&image), &members, &partitions, 3).unwrap();
+    image.revision = 3;
+    state.adopt(&image, now);
+    assert_eq!(state.desired(Some(&image), 3), None);
+    let mut targets = report(&mut state, &image, 1, Vec::new(), now);
+    targets.extend(report(&mut state, &image, 2, Vec::new(), now));
+    targets.sort_unstable_by_key(|target| target.number);
+    let told = targets.iter().map(|target| (target.number, target.added));
+    assert!(told.eq([(0, false), (1, false), (2, true)]));
+
+    // Nobody is there to read it, so the plan can wait.
+    image.members.clear();
+    let state = GroupState::default();
+    assert_eq!(state.desired(Some(&image), 4), None);
 }

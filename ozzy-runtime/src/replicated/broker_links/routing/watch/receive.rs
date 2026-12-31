@@ -57,6 +57,7 @@ impl Watcher {
             entry.update(self.remote, group, WatchedRoute::resync);
         } else {
             let update = directory::decode_update(packet, limits, directory::Limits::default())?;
+            self.shared.observe(&entry.state, update.partitions);
             entry.update(self.remote, group, |route| route.update(update.route))?;
         }
         self.rescan();
@@ -102,6 +103,7 @@ impl Watcher {
         if snapshot.watch != entry.watch {
             return Ok(true);
         }
+        self.shared.observe(&entry.state, snapshot.partitions);
         entry.update(self.remote, group, |route| route.snapshot(snapshot))?;
         entry.state.clear_rejection(group, self.remote);
         entry.revision = revision;

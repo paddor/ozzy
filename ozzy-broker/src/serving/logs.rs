@@ -4,8 +4,8 @@ use super::Broker;
 use crate::StartupError;
 use crate::catalog::PrincipalError;
 use crate::logs::{
-    Command, CreateError, Creation, DeleteError, HeldTopic, LogSetup, LogSpec, LogState, LogTable,
-    RetentionError, TopicRef, TopicSpec, TopicStatus,
+    ChangeError, Command, CreateError, Creation, DeleteError, HeldTopic, LogSetup, LogSpec,
+    LogState, LogTable, TopicRef, TopicSpec, TopicStatus,
 };
 use ozzy_config::RetentionChange;
 use ozzy_proto::{
@@ -96,12 +96,25 @@ impl Runtime {
         &self,
         id: TopicId,
         retention: RetentionChange,
-    ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), ChangeError>> + Send + 'static + use<> {
         let asked = match &self.catalog {
             Some(catalog) => catalog.set_retention(id, retention),
-            None => Err(RetentionError::Unknown),
+            None => Err(ChangeError::Unknown),
         };
-        async move { asked?.await.unwrap_or(Err(RetentionError::Stopped)) }
+        async move { asked?.await.unwrap_or(Err(ChangeError::Stopped)) }
+    }
+
+    /// See [`Broker::add_partitions`].
+    pub(crate) fn add_partitions(
+        &self,
+        id: TopicId,
+        partitions: u32,
+    ) -> impl Future<Output = Result<(), ChangeError>> + Send + 'static + use<> {
+        let asked = match &self.catalog {
+            Some(catalog) => catalog.add_partitions(id, partitions),
+            None => Err(ChangeError::Unknown),
+        };
+        async move { asked?.await.unwrap_or(Err(ChangeError::Stopped)) }
     }
 
     /// Every principal of the deployment.
@@ -235,9 +248,9 @@ impl LogHandles {
         self.lanes.get(&shard).cloned().ok_or(Unsent::Stopped)
     }
 
-    /// Check `spec`, reserve its partitions, and name each partition with
-    /// the lane of its shard.
-    fn admit_topic(&self, held: &HeldTopic) -> Result<Vec<(Lane, Creation)>, CreateError> {
+    /// Check `held`, reserve its partitions, and name each with the lane of its
+    /// shard: first those that do not serve yet, then the others.
+    fn admit_topic(&self, held: &HeldTopic) -> Result<[Vec<(Lane, Creation)>; 2], CreateError> {
         self.check_topic(held)?;
         let setup = self.setup.as_ref().ok_or(CreateError::Disabled)?;
         let class = setup.topics.ok_or(CreateError::Disabled)?;
@@ -256,8 +269,11 @@ impl LogHandles {
             })
             .collect::<Result<Vec<_>, CreateError>>()?;
         let groups: Vec<_> = partitions.iter().map(|(_, creation)| creation.id).collect();
-        self.table.admit_topic(&class, &topic, &groups)?;
-        Ok(partitions)
+        let ready = self.table.admit_topic(&class, &topic, &groups)?;
+        let (ready, missing) = partitions
+            .into_iter()
+            .partition(|(_, creation)| ready.contains(&creation.id));
+        Ok([missing, ready])
     }
 
     /// The partitions this broker holds of topic `id`, each with the lane
@@ -309,10 +325,13 @@ impl LogHandles {
         rows.map(|(topic, _)| topic.id).collect()
     }
 
-    /// Whether this broker serves every partition of the runtime topic `id`.
-    pub(crate) fn serves(&self, id: uuid::Uuid) -> bool {
-        let mut rows = self.table.topic_rows().into_iter();
-        rows.any(|(topic, state)| topic.id == id && state == LogState::Ready)
+    /// How many partitions of the runtime topic `id` this broker serves: all it
+    /// had when it last served them all.
+    pub(crate) fn serves(&self, id: uuid::Uuid) -> u32 {
+        let rows = self.table.topic_rows().into_iter();
+        let served =
+            |(topic, state): &(TopicRef, LogState)| topic.id == id && *state == LogState::Ready;
+        rows.filter(served).map(|(topic, _)| topic.partitions).sum()
     }
 
     /// The catalog topic and the class its topics share, when the
@@ -334,29 +353,32 @@ impl LogHandles {
     /// Create this broker's copy of a topic: every partition, on the shard
     /// its ID places it. Clients find the topic on this broker once the
     /// call answers `Ok`. A topic that is ready answers `Ok` again, once it
-    /// has the retention targets of `held` if those are newer than its own.
-    /// A call that failed part way may be repeated. Dropping the future does
-    /// not cancel what was queued.
+    /// is as `held` has it, if that is newer. The partitions it has learn of
+    /// others once those serve: until then, it is the topic it was, also after
+    /// a restart. A call that failed part way may be repeated. Dropping the
+    /// future does not cancel what was queued.
     pub(crate) fn hold_topic(
         &self,
         held: &HeldTopic,
     ) -> impl Future<Output = Result<(), CreateError>> + Send + 'static + use<> {
         let admitted = self.admit_topic(held);
         async move {
-            let mut answers = Vec::new();
-            for (lane, creation) in admitted? {
-                let (reply, answer) = oneshot::channel();
-                let creation = Box::new(creation);
-                let sent = lane.send(Command::Create { creation, reply }).await;
-                sent.map_err(|_| CreateError::Stopped)?;
-                answers.push(answer);
+            for partitions in admitted? {
+                let mut answers = Vec::new();
+                for (lane, creation) in partitions {
+                    let (reply, answer) = oneshot::channel();
+                    let creation = Box::new(creation);
+                    let sent = lane.send(Command::Create { creation, reply }).await;
+                    sent.map_err(|_| CreateError::Stopped)?;
+                    answers.push(answer);
+                }
+                let mut held = Ok(());
+                for answer in answers {
+                    held = held.and(answer.await.unwrap_or(Err(CreateError::Stopped)));
+                }
+                held?;
             }
-            let mut created = Ok(());
-            for answer in answers {
-                let answered = answer.await.unwrap_or(Err(CreateError::Stopped));
-                created = created.and(answered);
-            }
-            created
+            Ok(())
         }
     }
 
@@ -509,13 +531,36 @@ impl Broker {
     ///
     /// # Errors
     ///
-    /// See [`RetentionError`]. After `Busy` the same call may be repeated.
+    /// See [`ChangeError`]. After `Busy` the same call may be repeated.
     pub fn set_retention(
         &self,
         id: TopicId,
         retention: RetentionChange,
-    ) -> impl Future<Output = Result<(), RetentionError>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), ChangeError>> + Send + 'static + use<> {
         self.logs.set_retention(id, retention)
+    }
+
+    /// Give a topic more partitions: `partitions` of them from then on, on
+    /// every broker of the deployment. The catalog topic orders the change as
+    /// it does a creation. The call answers once this broker holds the new
+    /// partitions; a topic that has this many already answers `Ok` too. No
+    /// partition ever goes, and only topics created at run time can grow.
+    ///
+    /// Records keep their partitions. Keys go to other partitions from then
+    /// on, so records of one key before and after the change are in no order
+    /// to each other, and deduplication does not match them. Running clients
+    /// notice the new count within seconds. Consumer groups that existed
+    /// before read the new partitions from their first record.
+    ///
+    /// # Errors
+    ///
+    /// See [`ChangeError`]. After `Busy` the same call may be repeated.
+    pub fn add_partitions(
+        &self,
+        id: TopicId,
+        partitions: u32,
+    ) -> impl Future<Output = Result<(), ChangeError>> + Send + 'static + use<> {
+        self.logs.add_partitions(id, partitions)
     }
 
     /// Catalog entries this broker has applied since it started, from the

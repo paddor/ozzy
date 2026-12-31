@@ -51,10 +51,39 @@ pub enum TopicWriterError {
     },
 }
 
+impl TopicWriterError {
+    /// The error for one more observer.
+    fn duplicate(&self) -> Self {
+        match self {
+            Self::Configuration => Self::Configuration,
+            Self::UnknownPartition { partition } => Self::UnknownPartition {
+                partition: *partition,
+            },
+            Self::Broker(error) => Self::Broker(error.duplicate()),
+            Self::Writer(error) => Self::Writer(error.clone()),
+            Self::Send { partition, source } => Self::Send {
+                partition: *partition,
+                source: source.clone(),
+            },
+        }
+    }
+}
+
 struct Partition {
     number: u32,
     target: PartitionIncarnation,
     writer: Writer,
+}
+
+impl Partition {
+    /// The partition with one more producer handle.
+    fn try_clone(&self) -> Result<Self, TopicWriterError> {
+        Ok(Self {
+            number: self.number,
+            target: self.target,
+            writer: self.writer.try_clone()?,
+        })
+    }
 }
 
 fn keyed_index(key: &[u8], seed: u64, partitions: usize) -> usize {

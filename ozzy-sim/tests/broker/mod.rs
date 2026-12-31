@@ -37,6 +37,7 @@ mod runtime_logs;
 mod runtime_topic_config;
 mod runtime_topic_faults;
 mod runtime_topic_groups;
+mod runtime_topic_growth;
 mod runtime_topic_retention;
 mod runtime_topics;
 mod samples;
