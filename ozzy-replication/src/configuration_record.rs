@@ -8,8 +8,9 @@ const HASH_CONTEXT: &str = "ozzy fixed durable replica configuration v1";
 const MAGIC: &[u8; 8] = b"OZYVOTER";
 const DIGEST_START: usize = 192;
 // Version 2 (XXH3-128 integrity), length 256, external principal binding,
-// current native wire version, canonical operation schema 1, reserved zero.
-const HEADER: [u8; 8] = [0, 2, 1, 0, 1, ozzy_proto::VERSION, 1, 0];
+// constant 1, canonical operation schema 1, reserved zero. The constant was the
+// protocol version once. That one changes without the stored record.
+const HEADER: [u8; 8] = [0, 2, 1, 0, 1, 1, 1, 0];
 
 /// One persistent voter and its independently authenticated principal binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub struct ConfiguredVoter {
 
 /// Canonical immutable configuration for three authenticated durable voters.
 ///
-/// The record fixes the native wire version and canonical operation schema 1.
+/// The record fixes canonical operation schema 1, not the protocol version.
 /// Endpoint addresses and local tuning are deliberately excluded.
 /// Authentication still belongs to the transport adapter: loading this record
 /// does not authenticate a peer or authorize a restarted voter to enter normal.

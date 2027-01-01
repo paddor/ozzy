@@ -12,6 +12,7 @@ use bytes::Bytes;
 use omq_tokio::{IdentitySocket, Message, Options, SocketType};
 use ozzy_io::signal::StateSignal;
 use ozzy_proto::admin::{decode_reply, encode_request};
+use ozzy_proto::{EnvelopeError, VERSION};
 use std::cell::{Cell, RefCell};
 use std::{collections::BTreeMap, fmt, time::Duration};
 use tokio::sync::Mutex;
@@ -58,11 +59,15 @@ pub enum Unanswered {
     /// The request does not encode: it is too large, for example. It was not
     /// sent.
     Invalid,
+    /// The broker speaks this protocol version, and this client another one. The
+    /// request was not sent.
+    Version(u8),
 }
 
 impl fmt::Display for Unanswered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Version(version) => return EnvelopeError::Major(*version).fmt(f),
             Self::Unreachable => "the broker is not connected",
             Self::Busy => "too many admin requests wait",
             Self::TimedOut => "no reply in time; the request may still take effect",
@@ -84,8 +89,12 @@ pub struct Admin {
     /// Keeps the socket's IO threads running: they stop with the last
     /// handle of the context.
     _context: crate::Context,
-    /// The broker's routing identity, once its handshake finished.
-    broker: RefCell<Option<Bytes>>,
+    /// The broker's routing identity and its connection, once its handshake
+    /// finished.
+    broker: RefCell<Option<(Bytes, u64)>>,
+    /// The connection whose broker speaks this client's protocol version, and
+    /// that broker's release if it told.
+    checked: RefCell<Option<(u64, Option<String>)>>,
     next: Cell<u64>,
     /// Each waiting request's ID, with its reply once it arrived.
     waiting: RefCell<BTreeMap<u64, Option<Reply>>>,
@@ -177,6 +186,7 @@ impl Admin {
             socket: socket.identity_routing()?,
             _context: context.clone(),
             broker: RefCell::new(None),
+            checked: RefCell::new(None),
             next: Cell::new(0),
             waiting: RefCell::new(BTreeMap::new()),
             receiving: Mutex::new(()),
@@ -189,12 +199,20 @@ impl Admin {
     pub async fn connected(&self) -> bool {
         let connections = self.socket.connections().await.unwrap_or_default();
         // An ended connection stays listed until its last replies are read.
-        let ready = connections
-            .into_iter()
-            .find(|connection| connection.peer_info.is_some() && !connection.ended);
+        let ready = connections.into_iter().find_map(|connection| {
+            let peer = connection.peer_info.filter(|_| !connection.ended)?;
+            Some((connection.identity, peer.connection_id))
+        });
         let connected = ready.is_some();
-        self.broker.replace(ready.map(|ready| ready.identity));
+        self.broker.replace(ready);
         connected
+    }
+
+    /// The release of the broker that answered last, such as `1.2.3`. `None`
+    /// before the first reply, and for a release up to 0.18.0.
+    pub fn release(&self) -> Option<String> {
+        let checked = self.checked.borrow();
+        checked.as_ref().and_then(|(_, release)| release.clone())
     }
 
     /// Send `request` and wait for its reply until `deadline`, and for the
@@ -206,7 +224,42 @@ impl Admin {
     ///
     /// [`Unanswered`] says why no reply came.
     pub async fn ask(&self, request: &Request, deadline: Instant) -> Result<Reply, Unanswered> {
-        let broker = self.broker(deadline).await?;
+        let (broker, connection) = self.broker(deadline).await?;
+        self.check_version(&broker, connection, deadline).await?;
+        self.exchange(&broker, request, deadline).await
+    }
+
+    /// Ask the broker on a new `connection` which protocol version it speaks. One
+    /// of another version could misread any other request.
+    async fn check_version(
+        &self,
+        broker: &Bytes,
+        connection: u64,
+        deadline: Instant,
+    ) -> Result<(), Unanswered> {
+        let checked = self.checked.borrow().as_ref().map(|checked| checked.0);
+        if checked == Some(connection) {
+            return Ok(());
+        }
+        let (protocol, release) = match self.exchange(broker, &Request::Version, deadline).await? {
+            Reply::Version { protocol, release } => (protocol, Some(release)),
+            // Brokers of the first version may not know the request.
+            _ => (1, None),
+        };
+        if protocol != VERSION {
+            return Err(Unanswered::Version(protocol));
+        }
+        self.checked.replace(Some((connection, release)));
+        Ok(())
+    }
+
+    /// Send `request` to `broker` and wait for its reply.
+    async fn exchange(
+        &self,
+        broker: &Bytes,
+        request: &Request,
+        deadline: Instant,
+    ) -> Result<Reply, Unanswered> {
         // Counted only now, as others may have come while this one waited.
         if self.waiting.borrow().len() >= WAITING {
             return Err(Unanswered::Busy);
@@ -217,7 +270,7 @@ impl Admin {
         let waiting = Waiting::new(self, id);
         if self
             .socket
-            .try_send_to(&broker, Message::from(bytes))
+            .try_send_to(broker, Message::from(bytes))
             .is_err()
         {
             // It may have restarted; the next request looks for it again.
@@ -232,8 +285,8 @@ impl Admin {
         let _ = self.socket.into_inner().close().await;
     }
 
-    /// The broker's routing identity, once it is connected.
-    async fn broker(&self, deadline: Instant) -> Result<Bytes, Unanswered> {
+    /// The broker's routing identity and connection, once it is connected.
+    async fn broker(&self, deadline: Instant) -> Result<(Bytes, u64), Unanswered> {
         loop {
             if let Some(broker) = self.broker.borrow().clone() {
                 return Ok(broker);

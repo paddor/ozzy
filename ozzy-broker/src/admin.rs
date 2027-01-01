@@ -200,6 +200,7 @@ impl Admin {
     async fn answer(&mut self, asker: &Asker, request: Request) -> Option<Reply> {
         let asker = || asker.clone();
         Some(match request {
+            Request::Version => Reply::version(),
             Request::Broker => Reply::Broker(self.facts()),
             Request::Counters => Reply::Counters(self.counters()),
             Request::Partitions => self.partitions().await,

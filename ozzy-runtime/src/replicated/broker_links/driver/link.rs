@@ -47,6 +47,9 @@ pub(super) struct Hello {
     pub(super) next: Duration,
     /// The handshake frame waiting to be sent.
     pub(super) handshake: Option<Message>,
+    /// The protocol version that the broker refused the last HELLO with, as it
+    /// speaks no other.
+    pub(super) refused: Option<u8>,
 }
 
 /// Correlated requests on a link: the one waiting for room to be sent, the
@@ -108,6 +111,7 @@ impl LinkState {
                 retry: config.retry_interval,
                 next: Duration::ZERO,
                 handshake: None,
+                refused: None,
             },
             connection: None,
             missing_route: false,
@@ -226,6 +230,7 @@ impl LinkState {
         sessions.disconnect(self.remote);
         self.replace(None);
         self.hello.handshake = None;
+        self.hello.refused = None;
         self.hello.next = Duration::ZERO;
         self.missing_route = true;
         self.shared.changed.notify_changed();

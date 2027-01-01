@@ -90,6 +90,8 @@ pub(crate) fn per_second(now: u64, before: u64, elapsed_ms: u64) -> Option<f64> 
 /// The latest replies of one broker, and what they say is out of date.
 #[derive(Debug)]
 pub(crate) struct Facts {
+    /// The Ozzy release it runs, if it told.
+    pub(crate) release: Option<String>,
     pub(crate) broker: Option<Broker>,
     pub(crate) counters: Samples<Counters>,
     pub(crate) partitions: Option<Partitions>,
@@ -120,6 +122,7 @@ pub(crate) struct Facts {
 impl Facts {
     pub(crate) const fn new() -> Self {
         Self {
+            release: None,
             broker: None,
             counters: Samples::new(),
             partitions: None,

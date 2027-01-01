@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- `ozzy::admin::Unanswered`, `ozzy_proto::admin::Request`, `ozzy_proto::admin::Reply`,
+  and `ozzy_telemetry::Event` have a new variant for the protocol version. Stores and
+  messages stay as they are.
+
+### Added
+
+- The protocol version is now a number of its own, apart from the release. Brokers,
+  clients, gateways, and consoles of one protocol version work together, so brokers
+  can be upgraded one at a time while clients write and read. 0.18.0 and this release
+  have protocol version 1. See "Upgrade" in `GETTING_STARTED.md`.
+- Programs of different protocol versions say so. A broker logs which version it
+  refuses and counts it as `version_refusal`, and `ozzy-tui` and `ozzy-admin status`
+  show that as a problem. A client whose brokers all speak another version ends with
+  an error that names both, where it waited until a timeout or failed with an
+  unrelated error.
+- `--version` of `ozzy`, `ozzy-tui`, `ozzy-admin`, and `ozzy-kafka` prints the release
+  and the protocol version. `ozzy-tui` and `ozzy-admin status` show the release of
+  each broker, and `ozzy::admin::Admin::release` returns it.
+
 ### Fixed
 
 - A reader whose checkpoint or filter names partitions that its topic got later no

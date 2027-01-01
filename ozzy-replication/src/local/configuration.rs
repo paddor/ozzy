@@ -63,7 +63,8 @@ impl Configuration {
         bytes[..8].copy_from_slice(b"OZYLOCAL");
         bytes[8..12].copy_from_slice(&[
             ozzy_journal::integrity::PROFILE,
-            ozzy_proto::VERSION,
+            // Once the protocol version, which changes without this record.
+            1,
             1,
             1,
         ]);

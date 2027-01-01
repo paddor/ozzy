@@ -424,6 +424,9 @@ events! {
         /// Connection refused because nobody holds its key, or its identity
         /// belongs to another key. Its peer dials again every second.
         ClientKeyRefusal => "client_key_refusal",
+        /// HELLO refused because its sender speaks another protocol version. It
+        /// says HELLO again and again.
+        VersionRefusal => "version_refusal",
         /// Source progress update request decoded by the broker, including
         /// retries and refusals.
         ProgressUpdateRequest => "progress_update_request",

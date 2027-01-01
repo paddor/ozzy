@@ -13,6 +13,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Debug, Parser)]
 #[command(
     name = "ozzy-kafka",
+    version = ozzy_proto::version_text(),
     about = "Kafka protocol gateway beside one Ozzy broker"
 )]
 struct Args {

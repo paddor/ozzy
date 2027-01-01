@@ -47,7 +47,8 @@ architecture change. Skills for common tasks live in `.claude/skills/`.
 - Keep wire codecs and replication/core state sans-I/O. Payloads stay opaque outside
   their defined metadata. Preserve integrity checks, stale-work fencing, and
   fail-closed recovery. No compatibility/versioning scaffolding for older
-  formats until the project says otherwise.
+  formats until the project says otherwise. Raise `ozzy_proto::VERSION`, once per
+  release, when earlier releases could misread a message or an operation.
 - Broker/SDK integration tests use OMQ inproc and memory-only file I/O. Control
   execution, completion, and faults explicitly; test under bounded load first.
   Reuse one broker/storage test harness across modes/backends. Keep

@@ -6,7 +6,7 @@ use super::{
     LinkState, Local, Message, Opcode, Packet, Reply, btree_map, group_rejection, handshake, nack,
     packet, progress_rejection, reader_rejection,
 };
-use ozzy_proto::nack::code;
+use ozzy_proto::{EnvelopeError, nack::code};
 
 impl LinkState {
     pub(in crate::replicated::broker_links) fn receive(
@@ -14,8 +14,15 @@ impl LinkState {
         local: &mut Local,
         message: &Message,
     ) -> Result<(), BrokerLinkError> {
-        let Ok(packet) = packet(message, self.remote, self.limits) else {
-            return Ok(());
+        let packet = match packet(message, self.remote, self.limits) {
+            Ok(packet) => packet,
+            Err(BrokerLinkError::Envelope(EnvelopeError::Major(version))) => {
+                if self.link().is_none() {
+                    self.hello.refused = Some(version);
+                }
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
         };
         if matches!(packet.envelope.opcode, Opcode::Hello | Opcode::Welcome) {
             return self.negotiate(&mut local.sessions, packet);
@@ -114,6 +121,7 @@ impl LinkState {
             )
         });
         if let Some(link) = handled.replaced {
+            self.hello.refused = None;
             if self.link().is_some() {
                 self.replace(Some(link));
             } else {

@@ -25,6 +25,7 @@ const LOOK: Duration = Duration::from_millis(50);
 #[derive(Debug, Parser)]
 #[command(
     name = "ozzy-tui",
+    version = ozzy_proto::version_text(),
     about = "Live status and administration of an Ozzy deployment"
 )]
 struct Args {

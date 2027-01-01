@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 use bytes::Bytes;
 use futures::StreamExt;
 use omq_tokio::{Identity, IdentitySocket, Message};
-use ozzy_proto::{EnvelopeLimits, NodeId, Opcode, Packet, RequestId, decode_packet};
+use ozzy_proto::{EnvelopeError, EnvelopeLimits, NodeId, Opcode, Packet, RequestId, decode_packet};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 
 use super::{BrokerLinkError, LinkSessions, Shared, readers, routing};
@@ -192,6 +192,10 @@ impl Driver {
 
     pub(super) async fn run(mut self) {
         let result = self.serve().await;
+        // First, as closing the links ends the requests, which then tell why.
+        if let Err(error) = &result {
+            let _ = self.shared.failure.set(error.to_string());
+        }
         for link in &mut self.links {
             link.close(&mut self.local.sessions);
         }
@@ -286,6 +290,19 @@ impl Driver {
         };
         if let Some(link) = self.links.iter_mut().find(|link| link.remote == remote) {
             link.receive(&mut self.local, &Message::with_prefix(identity, body))?;
+            if let Some(version) = link.hello.refused {
+                self.refused(version)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// End this owner once every broker it is connected to speaks another protocol
+    /// version, one of them `version`. Nothing would ever be answered.
+    fn refused(&self, version: u8) -> Result<(), BrokerLinkError> {
+        let refused = |link: &LinkState| link.connection.is_none() || link.hello.refused.is_some();
+        if self.links.iter().all(refused) {
+            return Err(EnvelopeError::Major(version).into());
         }
         Ok(())
     }

@@ -22,8 +22,10 @@ How Ozzy crates reach crates.io. For maintainers.
 2. In [CHANGELOG.md](CHANGELOG.md), add `## [<version>] - <YYYY-MM-DD>`
    directly below `## [Unreleased]`, with categorized subsections. Never edit
    existing version sections.
-3. Write the release's [sample](ozzy-sim/samples/README.md), which later
-   releases open. A test fails until it is there.
+3. Write the release's [samples](ozzy-sim/samples/README.md): stores that later
+   releases open, and the messages it writes. A test fails until they are there.
+   If the [protocol version](doc/PROTOCOL.md#versions) changed, say so under
+   Breaking, and add a row to the table there.
 4. Merge with all required checks green.
 5. Check the `Release-plz` run and the crates.io pages.
 6. To retry a failed release, dispatch `Release-plz` manually on `main` after
