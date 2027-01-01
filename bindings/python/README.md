@@ -5,7 +5,13 @@ Python 3.12+ on Linux, as a thin layer over the Rust SDK.
 
 ## Install
 
-Requires Rust 1.93+. From the repository root:
+Requires Rust 1.93+. There is no package on PyPI; pip builds it from the repository:
+
+```sh
+pip install "git+https://github.com/paddor/ozzy@ozzy-v0.18.0#subdirectory=bindings/python"
+```
+
+Or from the root of a checkout, as the examples below expect:
 
 ```sh
 python3 -m venv tmp/venv

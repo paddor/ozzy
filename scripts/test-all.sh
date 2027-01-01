@@ -10,8 +10,11 @@ if [[ "${OZZY_TEST_ALL_REEXEC:-}" != 1 ]]; then
 fi
 
 phase=${1:-all}
-if [[ $# -gt 1 || ! "$phase" =~ ^(all|lint|tests)$ ]]; then
-    printf 'Usage: %s [all|lint|tests]\n' "$0" >&2
+# CI splits the tests over several machines, each with one part, such as 2/3.
+part=${2:-1/1}
+if [[ $# -gt 2 || ! "$phase" =~ ^(all|lint|tests)$ || ! "$part" =~ ^[0-9]+/[0-9]+$ ]] \
+    || [[ $# -eq 2 && "$phase" != tests ]]; then
+    printf 'Usage: %s [all|lint|tests [PART/PARTS]]\n' "$0" >&2
     exit 2
 fi
 
@@ -41,8 +44,12 @@ check_phase sync sync
 # No more tests at once than there are cores. More finish no sooner, and each
 # takes longer, some longer than they may.
 cores=$(nproc)
-check_phase tests cargo nextest run --workspace --test-threads $((cores < 8 ? cores : 8)) \
+check_phase tests cargo nextest run --workspace --partition "hash:$part" \
+    --test-threads $((cores < 8 ? cores : 8)) \
     --status-level fail --final-status-level "${NEXTEST_FINAL_STATUS_LEVEL:-fail}"
+if [[ "$part" != 1/* ]]; then
+    exit 0
+fi
 check_phase doctests cargo test --workspace --doc
 RUSTDOCFLAGS='-D warnings' check_phase docs cargo doc \
     -p ozzy \
