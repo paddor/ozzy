@@ -41,15 +41,18 @@ impl BufferPool {
         }
     }
 
-    /// An immutable copy of `bytes`.
-    pub(crate) fn copy(&mut self, bytes: &[u8]) -> Bytes {
-        if bytes.len() <= Self::MAX_RECORD_BYTES
-            && let Some(buffer) = self.buffer(bytes.len())
+    /// An immutable copy of a record's `parts`, one after the other, of `bytes`
+    /// in total.
+    pub(crate) fn copy(&mut self, parts: &[&[u8]], bytes: usize) -> Bytes {
+        if bytes <= Self::MAX_RECORD_BYTES
+            && let Some(buffer) = self.buffer(bytes)
         {
-            buffer.extend_from_slice(bytes);
+            for part in parts {
+                buffer.extend_from_slice(part);
+            }
             return buffer.split().freeze();
         }
-        Bytes::copy_from_slice(bytes)
+        super::record::concat(parts, bytes)
     }
 
     /// A buffer with room for `len` bytes, if the pool has one.
@@ -107,6 +110,10 @@ mod tests {
     const RECORD: usize = 1000;
     const PER_BUFFER: usize = BufferPool::BUFFER_BYTES / RECORD;
 
+    fn copy(pool: &mut BufferPool, record: &[u8]) -> Bytes {
+        pool.copy(&[record], record.len())
+    }
+
     fn within(record: &Bytes, buffer: &Bytes) -> bool {
         let start = buffer.as_ptr() as usize;
         let at = record.as_ptr() as usize;
@@ -117,14 +124,14 @@ mod tests {
     fn copies_fill_one_buffer_in_order() {
         let mut pool = BufferPool::new(None);
         let records: Vec<Bytes> = (0..PER_BUFFER)
-            .map(|i| pool.copy(&[i as u8; RECORD]))
+            .map(|i| copy(&mut pool, &[i as u8; RECORD]))
             .collect();
         for (i, record) in records.iter().enumerate() {
             assert_eq!(record.as_ref(), &[i as u8; RECORD]);
             assert!(within(record, &records[0]));
         }
         assert_eq!(pool.buffers, 1);
-        let next = pool.copy(&[9; RECORD]);
+        let next = copy(&mut pool, &[9; RECORD]);
         assert!(!within(&next, &records[0]));
         assert_eq!(pool.buffers, 2);
     }
@@ -132,20 +139,24 @@ mod tests {
     #[test]
     fn a_buffer_returns_once_its_records_are_gone() {
         let mut pool = BufferPool::new(Some(2 * BufferPool::BUFFER_BYTES));
-        let first: Vec<Bytes> = (0..PER_BUFFER).map(|_| pool.copy(&[1; RECORD])).collect();
+        let first: Vec<Bytes> = (0..PER_BUFFER)
+            .map(|_| copy(&mut pool, &[1; RECORD]))
+            .collect();
         let start = first[0].clone();
-        let second: Vec<Bytes> = (0..PER_BUFFER).map(|_| pool.copy(&[2; RECORD])).collect();
+        let second: Vec<Bytes> = (0..PER_BUFFER)
+            .map(|_| copy(&mut pool, &[2; RECORD]))
+            .collect();
         drop(first);
         // `start` still holds the first buffer: the pool is full, so copies
         // get their own allocations and keep their bytes.
-        let own = pool.copy(&[3; RECORD]);
+        let own = copy(&mut pool, &[3; RECORD]);
         assert!(!within(&own, &start) && !within(&own, &second[0]));
         assert_eq!(own.as_ref(), &[3; RECORD]);
         let start_address = start.as_ptr();
         drop(start);
         // Each copy checks the next buffer in turn, so the first comes back
         // within one rotation over the pool.
-        let copies: Vec<Bytes> = (0..2).map(|_| pool.copy(&[4; RECORD])).collect();
+        let copies: Vec<Bytes> = (0..2).map(|_| copy(&mut pool, &[4; RECORD])).collect();
         assert!(copies.iter().any(|copy| copy.as_ptr() == start_address));
         assert!(copies.iter().all(|copy| copy.as_ref() == [4; RECORD]));
         assert_eq!(pool.buffers, 2);
@@ -155,16 +166,20 @@ mod tests {
     #[test]
     fn a_held_buffer_does_not_block_the_ones_behind_it() {
         let mut pool = BufferPool::new(Some(3 * BufferPool::BUFFER_BYTES));
-        let held = pool.copy(&[1; RECORD]);
+        let held = copy(&mut pool, &[1; RECORD]);
         for _ in 1..PER_BUFFER {
-            drop(pool.copy(&[1; RECORD]));
+            drop(copy(&mut pool, &[1; RECORD]));
         }
-        let second: Vec<Bytes> = (0..PER_BUFFER).map(|_| pool.copy(&[2; RECORD])).collect();
+        let second: Vec<Bytes> = (0..PER_BUFFER)
+            .map(|_| copy(&mut pool, &[2; RECORD]))
+            .collect();
         let second_address = second[0].as_ptr();
         drop(second);
-        let third: Vec<Bytes> = (0..PER_BUFFER).map(|_| pool.copy(&[3; RECORD])).collect();
+        let third: Vec<Bytes> = (0..PER_BUFFER)
+            .map(|_| copy(&mut pool, &[3; RECORD]))
+            .collect();
         // The first buffer is held, so the rotation moves past it.
-        let reused = pool.copy(&[4; RECORD]);
+        let reused = copy(&mut pool, &[4; RECORD]);
         assert_eq!(reused.as_ptr(), second_address);
         assert_eq!(held.as_ref(), &[1; RECORD]);
         assert!(third.iter().all(|record| record.as_ref() == [3; RECORD]));
@@ -174,12 +189,12 @@ mod tests {
     fn idle_buffers_are_freed_one_per_rotation() {
         let mut pool = BufferPool::new(None);
         let burst: Vec<Bytes> = (0..4 * PER_BUFFER)
-            .map(|_| pool.copy(&[1; RECORD]))
+            .map(|_| copy(&mut pool, &[1; RECORD]))
             .collect();
         assert_eq!(pool.buffers, 4);
         drop(burst);
         for _ in 0..4 * PER_BUFFER {
-            drop(pool.copy(&[2; RECORD]));
+            drop(copy(&mut pool, &[2; RECORD]));
         }
         assert!(pool.buffers <= 2, "{} buffers", pool.buffers);
     }
@@ -188,10 +203,10 @@ mod tests {
     fn large_records_get_their_own_allocation() {
         let mut pool = BufferPool::new(None);
         let input = vec![5; BufferPool::MAX_RECORD_BYTES + 1];
-        assert_eq!(pool.copy(&input), input);
+        assert_eq!(copy(&mut pool, &input), input);
         assert_eq!(pool.buffers, 0);
         let input = vec![6; BufferPool::MAX_RECORD_BYTES];
-        assert_eq!(pool.copy(&input), input);
+        assert_eq!(copy(&mut pool, &input), input);
         assert_eq!(pool.buffers, 1);
     }
 }

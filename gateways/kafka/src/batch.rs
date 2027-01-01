@@ -149,12 +149,7 @@ impl<'a> Batch<'a> {
         usize::try_from(self.count).map_err(|_| Invalid::Corrupt)
     }
 
-    /// Bytes the records take as the producer sent them.
-    pub const fn sent_bytes(&self) -> usize {
-        self.records.len()
-    }
-
-    /// Bytes [`Batch::records`] with `limit` takes decoded, at most.
+    /// Bytes that [`Batch::decode`] with `limit` gives, at most.
     pub fn decoded_bound(&self, limit: usize) -> usize {
         match self.codec {
             Codec::None => self.records.len().min(limit),
@@ -162,26 +157,23 @@ impl<'a> Batch<'a> {
         }
     }
 
-    /// The records in order, if they take at most `limit` bytes decoded.
-    /// Compressed records are decoded into `decoded` first.
-    pub fn records<'b>(
-        &self,
-        decoded: &'b mut Vec<u8>,
-        limit: usize,
-    ) -> Result<Vec<Record<'b>>, Invalid>
+    /// The records as they are without compression, if that is at most `limit`
+    /// bytes. Compressed records are decoded into `decoded`, which is empty.
+    pub fn decode<'b>(&self, decoded: &'b mut Vec<u8>, limit: usize) -> Result<&'b [u8], Invalid>
     where
         'a: 'b,
     {
-        let bytes = if self.codec == Codec::None {
-            if self.records.len() > limit {
-                return Err(Invalid::TooLarge);
-            }
-            self.records
-        } else {
-            let start = decoded.len();
-            self.codec.decode(self.records, decoded, limit)?;
-            &decoded[start..]
-        };
+        if self.codec == Codec::None {
+            return Some(self.records)
+                .filter(|records| records.len() <= limit)
+                .ok_or(Invalid::TooLarge);
+        }
+        self.codec.decode(self.records, decoded, limit)?;
+        Ok(decoded)
+    }
+
+    /// The records in order, from the `bytes` that [`Self::decode`] gave.
+    pub fn records<'b>(&self, bytes: &'b [u8]) -> Result<Vec<Record<'b>>, Invalid> {
         let mut reader = Reader::new(bytes);
         let count = self.count()?;
         if count > reader.remaining() / LEAST_RECORD {
@@ -195,6 +187,19 @@ impl<'a> Batch<'a> {
             return Err(Invalid::Corrupt);
         }
         Ok(records)
+    }
+
+    /// Both steps in one.
+    #[cfg(test)]
+    pub fn read_all<'b>(
+        &self,
+        decoded: &'b mut Vec<u8>,
+        limit: usize,
+    ) -> Result<Vec<Record<'b>>, Invalid>
+    where
+        'a: 'b,
+    {
+        self.records(self.decode(decoded, limit)?)
     }
 }
 

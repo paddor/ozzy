@@ -601,8 +601,8 @@ fn valued(sequence: i32) -> Vec<Bytes> {
     let batch = encode(None, 0, 1, &[sent]);
     let mut decoded = Vec::new();
     let batches = crate::batch::batches(&batch).unwrap();
-    let read = batches[0].records(&mut decoded, 4096).unwrap();
-    stored_record::parts(&read[0]).into_iter().collect()
+    let read = batches[0].read_all(&mut decoded, 4096).unwrap();
+    stored_record::owned_parts(&read[0]).into_iter().collect()
 }
 
 /// That record, sent by `by` in a transaction for partition `to` of a topic.

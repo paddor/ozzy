@@ -4,7 +4,7 @@ pub(super) use super::progress::Progress;
 mod test_support;
 use super::{PendingRecord, RecordInput, Writer, WriterConfig, WriterError};
 use super::{WriterRuntime, pipe};
-use super::{inbox::Inbox, payload::Body};
+use super::{inbox::Inbox, payload::Body, record::Lengths};
 use crate::signal::{CloseSignal, DataSignal, StateSignal};
 use omq_tokio::message::Payload;
 use ozzy_proto::{
@@ -121,7 +121,7 @@ pub(super) struct Queued {
     pub(super) sequence: u64,
     pub(super) completion: Completion,
     /// Part lengths of a multipart record; `None` is one part of `body.len()`.
-    pub(super) lengths: Option<Box<[u32]>>,
+    pub(super) lengths: Option<Lengths>,
     pub(super) body: Body,
     /// Holds its admission bytes in the producer handle's pending budget
     /// until confirmation releases them; dropping it otherwise releases them.
@@ -157,7 +157,7 @@ impl Queued {
     }
     /// Number of parts, including empty parts.
     pub(super) fn parts(&self) -> usize {
-        self.lengths.as_ref().map_or(1, |lengths| lengths.len())
+        self.lengths.as_ref().map_or(1, Lengths::len)
     }
 
     fn admission_bytes(&self) -> usize {
@@ -290,15 +290,9 @@ impl Shared {
         let metadata = parts
             .checked_mul(4)
             .and_then(|n| n.checked_add(ozzy_proto::append::IDENTITY_METADATA_BYTES + 30 + due));
-        let Some(bytes) = bytes.filter(|&n| {
-            n <= limits
-                .envelope
-                .max_payload_bytes
-                .min(limits.max_record_bytes)
-        }) else {
-            return Err(WriterError::RecordLimits);
-        };
-        if record.message_id.as_bytes() == &[0; 16]
+        let most = limits.envelope.max_payload_bytes;
+        if bytes > most.min(limits.max_record_bytes)
+            || record.message_id.as_bytes() == &[0; 16]
             || parts == 0
             || parts > limits.max_parts
             || metadata.is_none_or(|n| n > limits.envelope.max_metadata_bytes)
@@ -349,22 +343,10 @@ impl Shared {
         // Normalize caller-owned slices before assigning a sequence. No await
         // or caller destructor interrupts the ticket-to-publication interval,
         // so a flush that captures `next` after the seal covers every ticket.
-        let lengths = if parts > 1 {
-            let lengths: Result<Box<[u32]>, _> = record
-                .parts()
-                .map(|part| u32::try_from(part.len()))
-                .collect();
-            let Ok(lengths) = lengths else {
-                return Some(Err(WriterError::RecordLimits));
-            };
-            Some(lengths)
-        } else {
-            None
-        };
         if self.resources.is_some() {
             record.detach_shared();
         }
-        let body = Body::take(record, bytes);
+        let (body, lengths) = Body::take(record);
         let admitted_at = crate::profiling::enabled().then(tokio::time::Instant::now);
         let Ok(sequence) = self
             .next

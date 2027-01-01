@@ -145,7 +145,7 @@ pub(crate) fn counts(bytes: &[u8]) -> Result<Vec<usize>, Invalid> {
     let mut counts = Vec::new();
     for batch in batches(bytes)? {
         let mut decoded = Vec::new();
-        counts.push(batch.records(&mut decoded, LIMIT)?.len());
+        counts.push(batch.read_all(&mut decoded, LIMIT)?.len());
     }
     Ok(counts)
 }
@@ -221,7 +221,7 @@ fn a_batch_gives_its_records_and_its_producer() {
             },
         ];
         let mut decoded = Vec::new();
-        assert_eq!(batch.records(&mut decoded, LIMIT).unwrap(), expected);
+        assert_eq!(batch.read_all(&mut decoded, LIMIT).unwrap(), expected);
         // Plain records are read where they are.
         assert_eq!(decoded.is_empty(), codec == Codec::None);
     }
@@ -229,7 +229,7 @@ fn a_batch_gives_its_records_and_its_producer() {
     let two = [encode(None, 0, 5, &sample()), encode(None, 4, 6, &sample())].concat();
     let read = batches(&two).unwrap();
     let mut decoded = Vec::new();
-    let second = read[1].records(&mut decoded, LIMIT).unwrap();
+    let second = read[1].read_all(&mut decoded, LIMIT).unwrap();
     assert_eq!((read.len(), second[0].timestamp), (2, 6));
     assert_eq!(batches(&[]), Ok(Vec::new()));
 }
@@ -463,7 +463,7 @@ fn batch_records<'b>(
     let mut reader = Reader::new(bytes);
     let batch = Batch::read(&mut reader)?;
     assert_eq!(reader.remaining(), 0);
-    batch.records(decoded, limit)
+    batch.read_all(decoded, limit)
 }
 
 #[test]
@@ -568,7 +568,10 @@ fn the_layout_matches_kafka_byte_for_byte() {
         value: Some(b"v"),
         headers: Vec::new(),
     };
-    assert_eq!(read[0].records(&mut Vec::new(), LIMIT).unwrap(), [expected]);
+    assert_eq!(
+        read[0].read_all(&mut Vec::new(), LIMIT).unwrap(),
+        [expected]
+    );
     assert_eq!(read[0].producer, None);
     // And the test's own encoder writes the same bytes.
     let sent = Sent {
@@ -630,7 +633,7 @@ fn a_built_batch_is_what_a_producer_would_send() {
     let out = builder.finish();
     let read = batches(&out).unwrap();
     let mut decoded = Vec::new();
-    let got = read[0].records(&mut decoded, LIMIT).unwrap();
+    let got = read[0].read_all(&mut decoded, LIMIT).unwrap();
     let expected: Vec<_> = (records.iter().zip(times))
         .map(|(sent, time)| record_of(sent, time))
         .collect();

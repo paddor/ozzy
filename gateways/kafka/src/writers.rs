@@ -8,13 +8,13 @@
 //! from before they are decoded until they are confirmed.
 
 use crate::api::{error, sentinel};
-use crate::batch::{Batch, Codec, Invalid, Producer, Record};
+use crate::batch::{Batch, Invalid, Producer};
+use crate::routes;
 use crate::sequences::Numbered;
 use crate::transactions::{self, order::after, record::Staged};
-use crate::{record, routes};
 use bytes::Bytes;
 use ozzy::{
-    BrokerLinks, MessageId, RecordInput, RetryPolicy, SharedTopicPendingRecord, SharedTopicWriter,
+    BrokerLinks, RecordInput, RetryPolicy, SharedTopicPendingRecord, SharedTopicWriter,
     SharedTopicWriterConfig, TopicId, TopicWriterError, WriterError,
 };
 use std::{
@@ -28,6 +28,9 @@ use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore},
     time::Instant,
 };
+
+mod kept;
+use kept::Kept;
 
 /// How the gateway appends.
 #[derive(Debug, Clone)]
@@ -54,12 +57,9 @@ pub struct Producing {
 impl Producing {
     /// What a batch of `records` records and `bytes` decoded bytes counts
     /// against [`Producing::decoded_bytes`]: the bytes, and per record its
-    /// decoded form, its input, and its pending confirmation.
+    /// decoded form, what is added to it, and its pending confirmation.
     const fn charge(records: usize, bytes: usize) -> usize {
-        const RECORD: usize = size_of::<Record<'static>>()
-            + size_of::<RecordInput>()
-            + size_of::<SharedTopicPendingRecord>()
-            + 64;
+        const RECORD: usize = Kept::RECORD + size_of::<SharedTopicPendingRecord>() + 64;
         bytes.saturating_add(records.saturating_mul(RECORD))
     }
 
@@ -252,9 +252,12 @@ impl Writers {
         let charge = Arc::clone(&self.decoded).acquire_many_owned(most);
         let charge = tokio::time::timeout_at(deadline, charge).await;
         let mut charged = (charge.ok().and_then(Result::ok)).ok_or(error::REQUEST_TIMED_OUT)?;
-        let (inputs, decoded) = self.inputs(batch, &to)?;
+        let mut decoded = Vec::new();
+        let bytes = (batch.decode(&mut decoded, limit)).map_err(Invalid::code)?;
+        let records = batch.records(bytes).map_err(Invalid::code)?;
+        let kept = Kept::new(records, batch, &to, producing.writer.limits)?;
         // Return what decoding did not take.
-        let taken = Producing::charge(count, decoded);
+        let taken = Producing::charge(count, bytes.len());
         if let Some(taken) = charged.split(taken) {
             charged = taken;
         }
@@ -267,6 +270,10 @@ impl Writers {
             // Its producer sends it again, behind the others.
             return Err(error::LEADER_NOT_AVAILABLE);
         }
+        let inputs = (0..kept.len()).map(|index| {
+            let kept = &kept;
+            move |writer: &mut SharedTopicWriter| kept.input(index, writer)
+        });
         let admitted = self.send((name, led.number), writer, inputs, deadline);
         let admitted = admitted.await?;
         Ok(Admitted {
@@ -285,35 +292,38 @@ impl Writers {
         deadline: Instant,
     ) -> Result<Admitted, i16> {
         let writer = self.writer(name, led, deadline).await?;
+        let inputs = inputs.into_iter().map(|input| |_: &mut _| input);
         self.send((name, led.number), writer, inputs, deadline)
             .await
     }
 
-    /// Admit `inputs` to partition `number` of topic `name` through its `writer`.
-    async fn send(
+    /// Admit `inputs` to partition `number` of topic `name` through its `writer`,
+    /// which each of them is made for.
+    async fn send<I>(
         &self,
         (name, number): (&str, u32),
         writer: Rc<Shared>,
-        inputs: Vec<RecordInput>,
+        inputs: impl ExactSizeIterator<Item = I>,
         deadline: Instant,
-    ) -> Result<Admitted, i16> {
+    ) -> Result<Admitted, i16>
+    where
+        I: FnOnce(&mut SharedTopicWriter) -> RecordInput,
+    {
         let mut records = Vec::with_capacity(inputs.len());
-        {
-            let turn = tokio::time::timeout_at(deadline, writer.turn.lock());
-            let mut turn = turn.await.map_err(|_| error::REQUEST_TIMED_OUT)?;
+        let sent = tokio::time::timeout_at(deadline, async {
+            let mut turn = writer.turn.lock().await;
             for input in inputs {
+                let input = input(&mut turn);
                 // A full writer holds the turn: its topic takes no more
                 // until brokers confirm.
-                let sent = turn.send_to_partition(input, number);
-                match tokio::time::timeout_at(deadline, sent).await {
-                    Ok(Ok(record)) => records.push(record),
-                    Ok(Err(failure)) => {
-                        drop(turn);
-                        return Err(self.failed(name, &writer, &failure));
-                    }
-                    Err(_) => return Err(error::REQUEST_TIMED_OUT),
-                }
+                records.push(turn.send_to_partition(input, number).await?);
             }
+            Ok(())
+        });
+        match sent.await {
+            Ok(Ok(())) => {}
+            Ok(Err(failure)) => return Err(self.failed(name, &writer, &failure)),
+            Err(_) => return Err(error::REQUEST_TIMED_OUT),
         }
         Ok(Admitted {
             writer,
@@ -322,44 +332,6 @@ impl Writers {
             numbered: None,
             _charged: None,
         })
-    }
-
-    /// The writer inputs of `batch`'s records for `to`, and the bytes they took
-    /// decoded.
-    fn inputs(&self, batch: &Batch<'_>, to: &Target<'_>) -> Result<(Vec<RecordInput>, usize), i16> {
-        let (limit, limits) = (self.producing.batch_bytes, self.producing.writer.limits);
-        let mut decoded = Vec::new();
-        let records = batch.records(&mut decoded, limit);
-        let records = records.map_err(Invalid::code)?;
-        let mut inputs = Vec::with_capacity(records.len());
-        for (index, kept) in records.iter().enumerate() {
-            let parts = record::parts(kept);
-            let staged = match to {
-                Target::Topic(..) => None,
-                Target::Staged(staging) => Some(staging.header(batch, index)?),
-            };
-            let bytes: usize = staged.iter().chain(&parts).map(Bytes::len).sum();
-            if bytes > limits.max_record_bytes || parts.len() + 1 > limits.max_parts {
-                return Err(error::MESSAGE_TOO_LARGE);
-            }
-            inputs.push(match (staged, batch.producer) {
-                // Its sequence tells one that comes again.
-                (Some(staged), _) => {
-                    let parts = std::iter::once(staged).chain(parts);
-                    RecordInput::multipart(MessageId::new(), parts)
-                }
-                // A retried batch of an idempotent producer repeats its IDs.
-                (None, Some(producer)) => {
-                    RecordInput::multipart(record::message_id(producer, index), parts)
-                }
-                (None, None) => RecordInput::multipart(MessageId::new(), parts),
-            });
-        }
-        let taken = match batch.codec {
-            Codec::None => batch.sent_bytes(),
-            Codec::Gzip | Codec::Snappy | Codec::Lz4 | Codec::Zstd => decoded.len(),
-        };
-        Ok((inputs, taken))
     }
 
     /// Close the writer `admitted` used, after it failed. The next batch

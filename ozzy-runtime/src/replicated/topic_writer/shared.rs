@@ -338,6 +338,11 @@ impl SharedTopicWriter {
     pub fn copy_record(&mut self, message_id: MessageId, bytes: &[u8]) -> RecordInput {
         self.state.copy_record(message_id, bytes)
     }
+    /// Copy several parts like [`Self::copy_record`], one after the other into
+    /// one payload. Readers get them back as the parts they are here.
+    pub fn copy_parts(&mut self, message_id: MessageId, parts: &[&[u8]]) -> RecordInput {
+        self.state.copy_parts(message_id, parts)
+    }
     /// Choose a partition before assigning a sequence. Keys are not stored;
     /// absent keys stay on one partition until one batch target of keyless
     /// bytes went there, then move to another partition at random, starting

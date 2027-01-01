@@ -1,6 +1,9 @@
 //! Payload ownership is independent of admission and confirmation capacity.
 
-use super::{RecordInput, record::InlineBody};
+use super::{
+    RecordInput,
+    record::{InlineBody, Lengths},
+};
 #[cfg(test)]
 use bytes::Bytes;
 use omq_tokio::message::Payload;
@@ -12,11 +15,15 @@ pub(super) enum Body {
 }
 
 impl Body {
-    pub(super) fn take(input: &mut RecordInput, bytes: usize) -> Self {
-        match input.take_inline() {
+    /// Move the body out of `input`, and the lengths of its parts if it does
+    /// not have exactly one.
+    pub(super) fn take(input: &mut RecordInput) -> (Self, Option<Lengths>) {
+        let lengths = input.take_lengths();
+        let body = match input.take_inline() {
             Some(body) => Self::Inline(body),
-            None => Self::Packed(input.take_payload(bytes)),
-        }
+            None => Self::Packed(input.take_payload()),
+        };
+        (body, lengths)
     }
 
     #[cfg(test)]
