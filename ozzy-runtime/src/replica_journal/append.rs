@@ -67,9 +67,13 @@ pub struct AppendBuffer {
     /// Due times of a scheduled producer batch, kept beside its APPEND body
     /// until the leader assigns schedule sequences.
     schedule: Option<Box<schedule::Scheduled>>,
+    /// The batch as it came, while `bodies` and `entries` leave out the
+    /// duplicates in it. It comes back if the proposal is not admitted.
     dedup_original: Option<Box<dedup::Original>>,
     dedup_charge: Option<crate::memory::Charge>,
+    /// The journal accepted this exact content. Every change clears it.
     validated: bool,
+    /// What the requester of a proposal demands. `None` for received history.
     pub(super) proposal_policy: Option<ozzy_proto::append::Policy>,
     pub(super) proposal_authority: Option<ozzy_proto::append::Authority>,
     /// The producer of every APPEND entry; none for zero or several producers.
@@ -77,10 +81,14 @@ pub struct AppendBuffer {
     /// Progress updates joined into this proposal after the first, one per
     /// later operation.
     pub(super) progress_riders: Vec<super::progress::Session>,
+    /// The writer whose pool this arena is from.
     owner_generation: JournalGeneration,
     limits: PipelineLimits,
+    /// One for each operation, in log order. Each names its range of `bodies`.
     entries: Vec<Descriptor>,
     bodies: body::Body,
+    /// Position and chain digest of each entry, once the batch has its place
+    /// in the log.
     pub(super) prepared: Vec<PreparedOperation>,
     pub(super) body_digests: Vec<Digest>,
     _lease: OwnedSemaphorePermit,

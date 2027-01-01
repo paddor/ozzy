@@ -71,21 +71,25 @@ pub(super) struct Work {
     scope: Scope,
     pub(super) live: VecDeque<Live>,
     pub(super) proposals: Proposals,
-    // Core-admitted proposal waiting for physical journal capacity.
+    /// Core-admitted proposal waiting for physical journal capacity.
     pub(super) ready: Option<(
         ozzy_replication::WriteTicket,
         crate::replica_journal::ValidatedAppend,
     )>,
     /// The partition is being handed over: nothing new is proposed.
     pub(super) held: bool,
-    // A proposal is waiting for live-window room; counts each wait once.
+    /// A proposal is waiting for live-window room; counts each wait once.
     window_full: bool,
     pub(super) sync: SyncBatch,
-    // When the last disk-quorum write completed.
+    /// When the last disk-quorum write completed.
     last_persisted: Option<Duration>,
+    /// The furthest prefix each voter acknowledged in `scope`, by voter slot. A
+    /// hint for replay, which checks its digest before it relies on it.
     cursors: [Option<Prefix>; 3],
-    // The commit each backup was told. A repeat waits for the core heartbeat.
+    /// The commit each backup was told. A repeat waits for the core heartbeat.
     pub(super) announcements: announce::Announcements,
+    /// The latest commit past the accepted log, with its sender. It is taken
+    /// in once the operations it covers are here.
     deferred_commit: Option<(NodeId, Commit)>,
     replay: replay::Replays,
     pub(super) receive: receive::Receive,

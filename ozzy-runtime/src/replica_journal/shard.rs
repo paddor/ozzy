@@ -51,21 +51,31 @@ impl Default for ShardJournalConfig {
     reason = "independent progress, failure and shutdown observations"
 )]
 pub struct ShardJournal {
+    /// `None` while `active` has it.
     state: Option<Box<State>>,
+    /// Bytes that retention freed, readable while a command has the owner.
     reclaimed: super::owned::Reclaimed,
+    /// The command that runs, which gives the state back.
     active: Option<CommandWork>,
+    /// Ends when a received suffix that found no memory may try again.
     capacity_wait: Option<LocalBoxFuture<'static, ()>>,
     poller: super::execution::PollWaker,
     /// Boxed, so the partition's execution enum stays small.
     detached: Box<detached::Detached>,
+    /// Write groups in flight, which complete in log order.
     writes: FuturesOrdered<LocalBoxFuture<'static, super::OwnedCompletedWrite>>,
+    /// What finished without the owner and is not installed in it yet.
     completed: VecDeque<Completed>,
     config: ShardJournalConfig,
     timestamp: Box<dyn Fn() -> ClockReading>,
+    /// The last step found nothing to write.
     idle: bool,
+    /// Nothing new is accepted. What was accepted is still written.
     closing: bool,
+    /// Storage is uncertain. Nothing is written any more.
     failed: bool,
     shutdown: Option<LocalBoxFuture<'static, bool>>,
+    /// `shutdown` is over.
     finished: bool,
 }
 

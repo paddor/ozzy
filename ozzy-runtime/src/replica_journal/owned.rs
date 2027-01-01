@@ -95,20 +95,29 @@ pub struct OwnedJournal {
     room: room::Room,
     space: space::Space,
     dedup: dedup::State,
+    /// Limits for a topic with delay. Without them only the bounds of the held
+    /// rows in memory apply, at their defaults.
     delay: Option<DelayLimits>,
+    /// Scheduled records that are not released yet.
     held: Option<held::Held>,
     history: history::ElectionSource,
     replay: replay::Replay,
     check: check::Check,
+    /// History kept for the copies that rebuild from this one, by voter slot.
     donors: [Option<donor::Source>; 3],
     tail: Tail,
     writeback: writeback::Writeback,
     read_limits: ozzy_journal_segment::PartitionReadLimits,
+    /// Goes with every read that runs without the owner. A result with another
+    /// key is of another owner and refused.
     read_key: std::rc::Rc<()>,
+    /// Where partitions ended in the log of the last installation.
     pub(in crate::replica_journal) installed_ends: Option<install::InstalledEnds>,
     limits: JournalLimits,
     recovery: CanonicalRecoveryLimits,
     arenas: super::arenas::OwnedArenas,
+    /// A mutation failed, was dropped, or runs right now. Each sets it first
+    /// and clears it when it succeeds, so a canceled one leaves it set.
     faulted: bool,
 }
 

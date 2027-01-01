@@ -104,6 +104,8 @@ pub struct ReplicaActor {
     timed: bool,
     /// What the copy does about history that its primary retired.
     catch_up: catch_up::CatchUp,
+    /// What gives other brokers the history for a new copy. `None` unless
+    /// [`Self::enable_recovery`] was called.
     donors: Option<Box<donors::Donors>>,
     seat: Seat,
     config: ActorConfig,
@@ -114,20 +116,34 @@ pub struct ReplicaActor {
     ids: ActorIds,
     journal: ReplicaJournal,
     link: link::Link,
+    /// Encode scratch for the bodies of history that a peer fetched.
     payload: Vec<u8>,
     arenas: arenas::Arenas,
     jobs: io::Jobs,
+    /// The driver waits for the journal to persist this. Until then the copy
+    /// serves no history to an election.
     promise: Option<PromiseTicket>,
     pin: election::ElectionPin,
+    /// The log that the primary of a new view selected, with its sender. A
+    /// backup installs it once it found what the two logs share.
     start: Option<(NodeId, StartView)>,
+    /// What an election found out about the logs of the voters.
     lookup: Lookup,
+    /// The one fetch of history from a voter, this one included: to find out
+    /// what two logs share, or to install a selected one.
     transfer: Option<Transfer>,
     /// A resumed primary's log whose end it would not let this backup
     /// fetch: it sends it itself. Never cleared: it matches only that exact
     /// source, and any later log is another source.
     tail_refused: Option<LogSource>,
+    /// How much of the selected log the journal staged. `None` unless an
+    /// installation began there.
     staged: Option<Prefix>,
+    /// The view that the journal persisted last, by a promise or an
+    /// installation. The driver may be in a later one already.
     journal_scope: Scope,
+    /// The view and writer that the journal published as active. The copy
+    /// serves only while this matches the driver's.
     activated: Option<(Scope, JournalGeneration)>,
     vote: vote::Vote,
     status: SharedStatus,

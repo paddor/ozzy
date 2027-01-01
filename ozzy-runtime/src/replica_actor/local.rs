@@ -111,17 +111,22 @@ impl Durability {
 #[derive(Debug)]
 pub struct LocalActor {
     journal: ReplicaJournal,
+    /// Time of the current round, which the caller gives.
     now: std::time::Duration,
     retention: RetentionDue,
     releases: Releases,
+    /// A maintenance step just finished; the next command goes to writers.
     foreground_turn_due: bool,
     driver: Driver,
     config: LocalActorConfig,
     ingress: Ingress,
     submitters: Vec<ProposalSubmitter>,
     proposals: Proposals,
+    /// Admitted proposals that wait for their reply, in log order.
     live: VecDeque<Live>,
+    /// The one command that uses the journal as a whole.
     pending: Option<Pending>,
+    /// Writes and their sync, which go on beside it.
     durability: Durability,
     /// When each profiled stage in flight started.
     started: StageStarts,
