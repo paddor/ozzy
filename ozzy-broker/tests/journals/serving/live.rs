@@ -406,9 +406,10 @@ async fn fetches_too_large(takes: DataLimits) {
     let config = SharedTopicWriterConfig::new(limits());
     let open = SharedTopicWriter::open(&writing, "orders", config, RetryPolicy::default());
     let mut writer = live_many(&brokers, "open writer", open).await.unwrap();
-    // The check for a lost record comes long after this test.
+    // The check for a lost record comes after 20 of these, too late for
+    // `live_many`.
     let config = TopicReaderConfig {
-        refresh: Duration::from_secs(60),
+        refresh: Duration::from_millis(500),
         ..TopicReaderConfig::default()
     };
     let open = TopicReader::open(reading.clone(), "orders", config);
