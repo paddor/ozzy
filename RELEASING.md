@@ -51,8 +51,9 @@ How Ozzy crates reach crates.io. For maintainers.
 comes from the Rust workspace. Refresh `bindings/python/uv.lock` after a version
 bump and run `scripts/check-python.sh` for Python 3.12 and 3.14 before preparing
 wheels. Build commands and supported APIs live in the
-[Python SDK README](bindings/python/README.md). Python packages are not uploaded
-by the crates.io release workflow.
+[Python SDK README](bindings/python/README.md); raise the tag in its install
+command once the crates are out. Python packages are not uploaded by the crates.io
+release workflow.
 
 ## Java package
 
