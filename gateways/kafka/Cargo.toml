@@ -9,7 +9,10 @@ authors.workspace = true
 repository.workspace = true
 description = "Kafka protocol gateway for Ozzy brokers."
 readme = "README.md"
-publish = false
+publish = ["crates-io"]
+keywords = ["event-streaming", "kafka", "gateway", "omq", "ozzy"]
+categories = ["network-programming", "command-line-utilities"]
+include.workspace = true
 
 [dependencies]
 base64.workspace = true
@@ -21,7 +24,7 @@ futures.workspace = true
 lz4rip = { workspace = true, features = ["frame"] }
 mimalloc.workspace = true
 omq-tokio.workspace = true
-ozzy = { path = "../../ozzy", features = ["deployment", "passwords"] }
+ozzy = { workspace = true, features = ["deployment", "passwords"] }
 ozzy-config.workspace = true
 ozzy-io.workspace = true
 ozzy-proto.workspace = true
@@ -37,7 +40,7 @@ zrip.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
-ozzy-broker.workspace = true
+ozzy-broker = { path = "../../ozzy-broker" }
 ozzy-sim = { workspace = true, features = ["broker"] }
 rcgen.workspace = true
 tempfile.workspace = true

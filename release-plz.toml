@@ -42,6 +42,10 @@ name = "ozzy-journal-segment"
 release = true
 
 [[package]]
+name = "ozzy-kafka"
+release = true
+
+[[package]]
 name = "ozzy-proto"
 release = true
 
