@@ -19,54 +19,47 @@ fn async_suffix_execution_observation_crash_cuts_select_only_complete_histories(
     drop(journal);
     let image = controller.crash(true).unwrap().0;
     let ops = operations(protected, &BODIES[1..4], 1);
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..800 {
-            let (mut controller, io) = setup(image.clone());
-            let journal = drive(&mut controller, open(io, 3)).unwrap();
-            let selected = journal.current();
-            let replacement = request(&journal, position(ops[1]));
-            let done = super::super::recovery::run_cut(
-                &mut controller,
-                async {
-                    let mut installer = journal
-                        .begin_suffix_replacement(stream_request(replacement, position(ops[2])))
-                        .await??;
-                    for chunk in ops.chunks(2) {
-                        installer.append_chunk(chunk).await??;
-                    }
-                    Box::pin(installer.finish()).await
-                },
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let journal = drive(&mut controller, open(io, 12)).unwrap();
-            assert_eq!(
-                controller
-                    .image()
-                    .bytes(Path::new("/group/segments/1.log"), false)
-                    .unwrap(),
-                original
-            );
-            if journal.current() == selected {
-                assert!(!done);
-                assert_eq!(journal.accepted_position().unwrap(), protected);
-                assert_eq!(journal.committed_position().unwrap(), protected);
-                assert_eq!(journal.manifest.promised_view, 0);
-            } else {
-                assert_eq!(journal.accepted_position().unwrap(), position(ops[2]));
-                assert_eq!(journal.committed_position().unwrap(), position(ops[1]));
-                assert_eq!(journal.manifest.last_normal_view, 2);
-                assert_eq!(drive(&mut controller, replay(&journal)).len(), 4);
-            }
-            if done {
-                finished = true;
-                break;
-            }
+    every_cut(800, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io, 3)).unwrap();
+        let selected = journal.current();
+        let replacement = request(&journal, position(ops[1]));
+        let done = run_cut(
+            &mut controller,
+            async {
+                let mut installer = journal
+                    .begin_suffix_replacement(stream_request(replacement, position(ops[2])))
+                    .await??;
+                for chunk in ops.chunks(2) {
+                    installer.append_chunk(chunk).await??;
+                }
+                Box::pin(installer.finish()).await
+            },
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 12)).unwrap();
+        assert_eq!(
+            controller
+                .image()
+                .bytes(Path::new("/group/segments/1.log"), false)
+                .unwrap(),
+            original
+        );
+        if journal.current() == selected {
+            assert!(!done);
+            assert_eq!(journal.accepted_position().unwrap(), protected);
+            assert_eq!(journal.committed_position().unwrap(), protected);
+            assert_eq!(journal.manifest.promised_view, 0);
+        } else {
+            assert_eq!(journal.accepted_position().unwrap(), position(ops[2]));
+            assert_eq!(journal.committed_position().unwrap(), position(ops[1]));
+            assert_eq!(journal.manifest.last_normal_view, 2);
+            assert_eq!(drive(&mut controller, replay(&journal)).len(), 4);
         }
-        assert!(finished);
-    }
+        done
+    });
 }
 
 #[test]
@@ -94,7 +87,7 @@ fn async_suffix_abort_crash_cuts_never_delete_selected_history() {
                 .unwrap()
                 .unwrap();
         }
-        let done = super::super::recovery::run_cut(&mut controller, installer.abort(), cut, false);
+        let done = run_cut(&mut controller, installer.abort(), cut, false);
         let (mut controller, io) = setup(controller.crash(true).unwrap().0);
         let journal = drive(&mut controller, open(io, 12)).unwrap();
         assert_eq!(journal.current(), selected);

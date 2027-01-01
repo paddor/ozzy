@@ -284,51 +284,28 @@ fn failed_index_deletion_barrier_never_unlinks_its_payload_segment() {
 fn retirement_and_deletion_crash_cuts_preserve_the_selected_checkpoint() {
     let image = retained_baseline();
     let floors = RetentionFloors::new(vec![]).unwrap();
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..500 {
-            let (mut controller, io) = setup(image.clone());
-            let mut journal = drive(&mut controller, open(io, 3)).unwrap();
-            let done = {
-                let mut future = std::pin::pin!(async {
-                    steps::retire(&mut journal, &floors, budget()).await?;
-                    journal.reclaim_unreferenced_segments(2).await
-                });
-                let mut done = false;
-                for _ in 0..cut {
-                    if let Poll::Ready(result) = poll(future.as_mut()) {
-                        result.unwrap();
-                        done = true;
-                        break;
-                    }
-                    let (id, stage) = controller.jobs()[0];
-                    match stage {
-                        Stage::Queued => {
-                            controller.execute(id, Effect::Normal).unwrap();
-                            if immediate {
-                                controller.deliver(id).unwrap();
-                            }
-                        }
-                        Stage::Executed => controller.deliver(id).unwrap(),
-                    }
-                }
-                done
-            };
-            drop(journal);
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let journal = drive(&mut controller, open(io, 4)).unwrap();
-            assert_eq!(journal.committed_position().unwrap().op_number, 2);
-            assert_eq!(
-                drive(&mut controller, steps::checkpoint_state(&journal))
-                    .unwrap()
-                    .unwrap(),
-                b"retained state"
-            );
-            if done {
-                finished = true;
-                break;
-            }
-        }
-        assert!(finished);
-    }
+    every_cut(500, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, open(io, 3)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            async {
+                steps::retire(&mut journal, &floors, budget()).await?;
+                journal.reclaim_unreferenced_segments(2).await
+            },
+            cut,
+            immediate,
+        );
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 4)).unwrap();
+        assert_eq!(journal.committed_position().unwrap().op_number, 2);
+        assert_eq!(
+            drive(&mut controller, steps::checkpoint_state(&journal))
+                .unwrap()
+                .unwrap(),
+            b"retained state"
+        );
+        done
+    });
 }

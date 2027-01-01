@@ -77,7 +77,7 @@ fn every_crash_cut_of_an_expansion_leaves_a_store_the_next_call_finishes() {
         let mut halves = 0;
         for cut in 0..2000 {
             let (mut controller, io) = setup(image.clone());
-            let done = super::recovery::run_cut(&mut controller, expand(io, 2), cut, immediate);
+            let done = run_cut(&mut controller, expand(io, 2), cut, immediate);
             let (mut controller, io) = setup(controller.crash(true).unwrap().0);
             let (manifest, configuration, position) = selected(&mut controller, io.clone());
             assert_eq!(position, accepted, "cut {cut} lost history");

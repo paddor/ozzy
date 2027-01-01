@@ -219,44 +219,38 @@ fn spare_preparation_allocates_a_spare_without_writing_it() {
 #[test]
 fn roll_from_the_spare_crash_cuts_keep_confirmed_history() {
     let image = spare_image();
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..600 {
-            let (mut controller, io) = setup(image.clone());
-            let journal = drive(&mut controller, open(io, 2)).unwrap();
-            let done = super::recovery::run_cut(
-                &mut controller,
-                async {
-                    let (pending, work) =
-                        journal.begin_owned_roll(32768, 4, LogPosition::GENESIS)?;
-                    let mut journal = pending.complete(work.publish().await)?.unwrap();
-                    append_confirmed(&mut journal).await;
-                    Ok::<_, DirectoryError>(journal)
-                },
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let mut journal = drive(&mut controller, open(io, 3)).unwrap();
-            let accepted = journal.accepted_position().unwrap().op_number;
-            assert!(matches!(accepted, 3 | 4), "cut {cut}: {accepted}");
-            assert!(matches!(journal.writer.header().segment_id(), 1 | 2));
-            // Whatever the cut left, cleanup, appends, and the next roll work.
-            drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
-            drive(&mut controller, append_confirmed(&mut journal));
-            let journal = roll(&mut controller, journal);
-            drop(journal);
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let journal = drive(&mut controller, open(io, 4)).unwrap();
-            assert_eq!(journal.accepted_position().unwrap().op_number, accepted + 1);
-            if done {
-                assert_eq!(accepted, 4);
-                finished = true;
-                break;
-            }
+    every_cut(600, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io, 2)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            async {
+                let (pending, work) = journal.begin_owned_roll(32768, 4, LogPosition::GENESIS)?;
+                let mut journal = pending.complete(work.publish().await)?.unwrap();
+                append_confirmed(&mut journal).await;
+                Ok::<_, DirectoryError>(journal)
+            },
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let mut journal = drive(&mut controller, open(io, 3)).unwrap();
+        let accepted = journal.accepted_position().unwrap().op_number;
+        assert!(matches!(accepted, 3 | 4), "cut {cut}: {accepted}");
+        assert!(matches!(journal.writer.header().segment_id(), 1 | 2));
+        // Whatever the cut left, cleanup, appends, and the next roll work.
+        drive(&mut controller, journal.reclaim_unreferenced_segments(8)).unwrap();
+        drive(&mut controller, append_confirmed(&mut journal));
+        let journal = roll(&mut controller, journal);
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 4)).unwrap();
+        assert_eq!(journal.accepted_position().unwrap().op_number, accepted + 1);
+        if done {
+            assert_eq!(accepted, 4);
         }
-        assert!(finished);
-    }
+        done
+    });
 }
 
 #[test]

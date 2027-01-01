@@ -205,53 +205,30 @@ fn unexpected_nested_checkpoint_directory_refuses_bounded_cleanup() {
 #[test]
 fn checkpoint_and_manifest_cleanup_crash_cuts_keep_selected_sources() {
     let image = obsolete_checkpoint_image();
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..500 {
-            let (mut controller, io) = setup(image.clone());
-            let mut journal = drive(&mut controller, open(io, 3)).unwrap();
-            let done = {
-                let mut future = std::pin::pin!(async {
-                    journal.reclaim_unreferenced_checkpoints(1).await?;
-                    journal.reclaim_unreferenced_metadata(128).await
-                });
-                let mut done = false;
-                for _ in 0..cut {
-                    if let Poll::Ready(result) = poll(future.as_mut()) {
-                        result.unwrap();
-                        done = true;
-                        break;
-                    }
-                    let (id, stage) = controller.jobs()[0];
-                    match stage {
-                        Stage::Queued => {
-                            controller.execute(id, Effect::Normal).unwrap();
-                            if immediate {
-                                controller.deliver(id).unwrap();
-                            }
-                        }
-                        Stage::Executed => controller.deliver(id).unwrap(),
-                    }
-                }
-                done
-            };
-            drop(journal);
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let mut journal = drive(&mut controller, open(io, 4)).unwrap();
-            assert_eq!(journal.committed_position().unwrap().op_number, 2);
-            assert_eq!(
-                drive(&mut controller, steps::checkpoint_state(&journal))
-                    .unwrap()
-                    .unwrap(),
-                b"second state"
-            );
-            drive(&mut controller, journal.reclaim_unreferenced_checkpoints(1)).unwrap();
-            drive(&mut controller, journal.reclaim_unreferenced_metadata(128)).unwrap();
-            if done {
-                finished = true;
-                break;
-            }
-        }
-        assert!(finished);
-    }
+    every_cut(500, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, open(io, 3)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            async {
+                journal.reclaim_unreferenced_checkpoints(1).await?;
+                journal.reclaim_unreferenced_metadata(128).await
+            },
+            cut,
+            immediate,
+        );
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let mut journal = drive(&mut controller, open(io, 4)).unwrap();
+        assert_eq!(journal.committed_position().unwrap().op_number, 2);
+        assert_eq!(
+            drive(&mut controller, steps::checkpoint_state(&journal))
+                .unwrap()
+                .unwrap(),
+            b"second state"
+        );
+        drive(&mut controller, journal.reclaim_unreferenced_checkpoints(1)).unwrap();
+        drive(&mut controller, journal.reclaim_unreferenced_metadata(128)).unwrap();
+        done
+    });
 }

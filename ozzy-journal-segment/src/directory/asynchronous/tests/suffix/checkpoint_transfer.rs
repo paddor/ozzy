@@ -187,80 +187,71 @@ fn checkpoint_selection_crash_cuts_leave_old_or_complete_nonvoting_history() {
     });
     let plan = state.prepare(1, &body, &identities).unwrap();
     state.apply(plan, &mut identities).unwrap();
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..800 {
-            let (mut controller, io) = setup(image.clone());
-            let journal = drive(&mut controller, open_nonvoting(io, 2)).unwrap();
-            let mut replacement = request(&journal, accepted);
-            replacement.promised_view = 2;
-            replacement.last_normal_view = 2;
-            let done = super::super::recovery::run_cut(
-                &mut controller,
-                async {
-                    let id = CheckpointId::from_bytes([92; 16]);
-                    let inbox = receive_or_discard(&journal, &encode_image(&state), id)
-                        .await?
-                        .unwrap();
-                    let mut installing = journal
-                        .begin_checkpoint_replacement(
-                            CONFIG,
-                            stream_request(replacement, accepted),
-                            CheckpointRecovery {
-                                predecessor: anchor,
-                                position: anchor,
-                            },
-                        )
-                        .await??;
-                    installing.append_chunk(&source[1..]).await??;
-                    let journal = Box::pin(installing.finish_with_checkpoint(
-                        CanonicalCheckpointImport {
-                            id,
+    every_cut(800, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open_nonvoting(io, 2)).unwrap();
+        let mut replacement = request(&journal, accepted);
+        replacement.promised_view = 2;
+        replacement.last_normal_view = 2;
+        let done = run_cut(
+            &mut controller,
+            async {
+                let id = CheckpointId::from_bytes([92; 16]);
+                let inbox = receive_or_discard(&journal, &encode_image(&state), id)
+                    .await?
+                    .unwrap();
+                let mut installing = journal
+                    .begin_checkpoint_replacement(
+                        CONFIG,
+                        stream_request(replacement, accepted),
+                        CheckpointRecovery {
+                            predecessor: anchor,
                             position: anchor,
-                            image: &inbox,
-                            state_limits: StateLimits::default(),
-                            snapshot_limits: StateSnapshotLimits::default(),
                         },
-                    ))
+                    )
                     .await??;
-                    inbox.discard().await?;
-                    Ok::<_, crate::SuffixReplacementError>(journal)
-                },
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let journal = drive(&mut controller, open_nonvoting(io.clone(), 12)).unwrap();
-            assert!(
-                drive(&mut controller, open(io, 13)).is_err(),
-                "still nonvoting at cut {cut}"
-            );
-            if journal.current() == selected {
-                assert!(!done);
-                assert!(journal.manifest.checkpoint.is_none());
-                assert_eq!(journal.accepted_position().unwrap(), LogPosition::GENESIS);
-            } else {
-                assert_eq!(journal.manifest.checkpoint.unwrap().position, anchor);
-                assert_eq!(journal.accepted_position().unwrap(), accepted);
-                let checkpoint = journal.capture_checkpoint().unwrap();
-                let restored = drive(
-                    &mut controller,
-                    checkpoint.decode_canonical_state(
-                        StateLimits::default(),
-                        StateSnapshotLimits::default(),
-                    ),
-                )
-                .unwrap();
-                assert_eq!(restored.revision(), 1);
-                assert_eq!(drive(&mut controller, replay(&journal)).len(), 2);
-            }
-            if done {
-                finished = true;
-                break;
-            }
+                installing.append_chunk(&source[1..]).await??;
+                let journal = Box::pin(installing.finish_with_checkpoint(
+                    CanonicalCheckpointImport {
+                        id,
+                        position: anchor,
+                        image: &inbox,
+                        state_limits: StateLimits::default(),
+                        snapshot_limits: StateSnapshotLimits::default(),
+                    },
+                ))
+                .await??;
+                inbox.discard().await?;
+                Ok::<_, crate::SuffixReplacementError>(journal)
+            },
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open_nonvoting(io.clone(), 12)).unwrap();
+        assert!(
+            drive(&mut controller, open(io, 13)).is_err(),
+            "still nonvoting at cut {cut}"
+        );
+        if journal.current() == selected {
+            assert!(!done);
+            assert!(journal.manifest.checkpoint.is_none());
+            assert_eq!(journal.accepted_position().unwrap(), LogPosition::GENESIS);
+        } else {
+            assert_eq!(journal.manifest.checkpoint.unwrap().position, anchor);
+            assert_eq!(journal.accepted_position().unwrap(), accepted);
+            let checkpoint = journal.capture_checkpoint().unwrap();
+            let restored = drive(
+                &mut controller,
+                checkpoint
+                    .decode_canonical_state(StateLimits::default(), StateSnapshotLimits::default()),
+            )
+            .unwrap();
+            assert_eq!(restored.revision(), 1);
+            assert_eq!(drive(&mut controller, replay(&journal)).len(), 2);
         }
-        assert!(finished);
-    }
+        done
+    });
 }
 
 async fn open_nonvoting(io: ozzy_io::Local, generation: u128) -> Result<Journal, DirectoryError> {

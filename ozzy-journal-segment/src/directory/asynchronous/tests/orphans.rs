@@ -118,72 +118,62 @@ fn orphan_cleanup_crash_cuts_preserve_selected_bytes_and_unknown_names() {
         .bytes(Path::new("/group/segments/1.log"), true)
         .unwrap()
         .to_vec();
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..500 {
-            let (mut controller, io) = setup(image.clone());
-            let mut journal = drive(&mut controller, open(io, 3)).unwrap();
-            let done = {
-                let mut future = std::pin::pin!(reclaim(&mut journal));
-                let mut done = false;
-                for _ in 0..cut {
-                    if let Poll::Ready(result) = poll(future.as_mut()) {
-                        result.unwrap();
-                        done = true;
-                        break;
-                    }
-                    advance(&mut controller, immediate);
+    every_cut(500, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, open(io, 3)).unwrap();
+        let done = {
+            let mut future = std::pin::pin!(reclaim(&mut journal));
+            let mut done = false;
+            for _ in 0..cut {
+                if let Poll::Ready(result) = poll(future.as_mut()) {
+                    result.unwrap();
+                    done = true;
+                    break;
                 }
-                done
-            };
-            drop(journal);
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let mut journal = drive(&mut controller, open(io, 4)).unwrap();
-            drive(&mut controller, reclaim(&mut journal)).unwrap();
-            let after = controller.image();
-            assert!(!after.exists(
-                &journal.root().join("checkpoints").join("77".repeat(16)),
-                true
-            ));
+                advance(&mut controller, immediate);
+            }
+            done
+        };
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let mut journal = drive(&mut controller, open(io, 4)).unwrap();
+        drive(&mut controller, reclaim(&mut journal)).unwrap();
+        let after = controller.image();
+        assert!(!after.exists(
+            &journal.root().join("checkpoints").join("77".repeat(16)),
+            true
+        ));
+        assert_eq!(
+            after
+                .bytes(Path::new("/group/segments/1.log"), true)
+                .unwrap(),
+            selected
+        );
+        for relative in ["segments/unknown", "indexes/unknown", "MANIFEST.01"] {
+            assert_eq!(
+                after.bytes(&journal.root().join(relative), true).unwrap(),
+                b"preserve"
+            );
+        }
+        for relative in [
+            "segments/9.log".to_owned(),
+            format!("indexes/9-{}.idx", "ab".repeat(32)),
+            format!("indexes/10-{}.idx", "ab".repeat(32)),
+        ] {
             assert_eq!(
                 after
-                    .bytes(Path::new("/group/segments/1.log"), true)
-                    .unwrap(),
-                selected
+                    .bytes(&journal.root().join(relative), true)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotFound
             );
-            for relative in ["segments/unknown", "indexes/unknown", "MANIFEST.01"] {
-                assert_eq!(
-                    after.bytes(&journal.root().join(relative), true).unwrap(),
-                    b"preserve"
-                );
-            }
-            for relative in [
-                "segments/9.log".to_owned(),
-                format!("indexes/9-{}.idx", "ab".repeat(32)),
-                format!("indexes/10-{}.idx", "ab".repeat(32)),
-            ] {
-                assert_eq!(
-                    after
-                        .bytes(&journal.root().join(relative), true)
-                        .unwrap_err()
-                        .kind(),
-                    io::ErrorKind::NotFound
-                );
-            }
-            assert_eq!(
-                drive(&mut controller, journal.reclaim_unreferenced_checkpoints(1))
-                    .unwrap()
-                    .removed_checkpoint_ids,
-                []
-            );
-            if done {
-                finished = true;
-                break;
-            }
         }
-        assert!(
-            finished,
-            "all physical execution and completion cuts must finish"
+        assert_eq!(
+            drive(&mut controller, journal.reclaim_unreferenced_checkpoints(1))
+                .unwrap()
+                .removed_checkpoint_ids,
+            []
         );
-    }
+        done
+    });
 }
