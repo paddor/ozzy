@@ -1,10 +1,6 @@
 use super::*;
 use bytes::Bytes;
 
-fn slices(parts: &[Bytes; 3]) -> [&[u8]; 3] {
-    [&parts[0], &parts[1], &parts[2]]
-}
-
 #[test]
 fn a_record_reads_back_with_nulls_headers_and_time() {
     let records = [
@@ -30,7 +26,7 @@ fn a_record_reads_back_with_nulls_headers_and_time() {
     for record in records {
         let parts = owned_parts(&record);
         assert_eq!(&parts[0][..], record.value.unwrap_or_default());
-        assert_eq!(stored(&slices(&parts)), Some(record));
+        assert_eq!(stored(&parts), Some(record));
     }
 }
 
@@ -65,7 +61,7 @@ fn other_records_are_not_taken_for_the_gateways() {
         headers: vec![(b"h", None)],
     };
     let written = owned_parts(&record);
-    let [value, key, trailer] = slices(&written);
+    let [value, key, trailer] = written.each_ref().map(Bytes::as_ref);
     // A native record of one part or of three.
     assert_eq!(stored(&[value]), None);
     assert_eq!(stored(&[value, key]), None);

@@ -47,15 +47,16 @@ pub fn trailer(record: &Record<'_>, out: &mut Vec<u8>) {
 
 /// Read back what [`parts`] gave. `None` for any other record: a native
 /// producer's, or one whose trailer is not whole.
-pub fn stored<'a>(parts: &[&'a [u8]]) -> Option<Record<'a>> {
-    let &[value, key, trailer] = parts else {
+pub fn stored<P: AsRef<[u8]>>(parts: &[P]) -> Option<Record<'_>> {
+    let [value, key, trailer] = parts else {
         return None;
     };
+    let (value, key, trailer) = (value.as_ref(), key.as_ref(), trailer.as_ref());
     let mut reader = Reader::new(trailer.strip_prefix(&MAGIC)?);
     let flags = reader.i8().ok()?;
     let timestamp = reader.i64().ok()?;
     let count = reader.count(true, 2).ok()??;
-    let mut headers: Vec<Header<'a>> = Vec::with_capacity(count);
+    let mut headers: Vec<Header<'_>> = Vec::with_capacity(count);
     for _ in 0..count {
         let name = reader.nullable_bytes(true).ok()??;
         headers.push((name, reader.nullable_bytes(true).ok()?));
@@ -71,13 +72,13 @@ pub fn stored<'a>(parts: &[&'a [u8]]) -> Option<Record<'a>> {
 /// The Kafka record that `parts` serve: what [`parts`] gave, or for a
 /// native producer's record, its parts joined into `joined` as the value,
 /// with no key, time, or headers.
-pub fn served<'a>(parts: &[&'a [u8]], joined: &'a mut Vec<u8>) -> Record<'a> {
+pub fn served<'a, P: AsRef<[u8]>>(parts: &'a [P], joined: &'a mut Vec<u8>) -> Record<'a> {
     if let Some(record) = stored(parts) {
         return record;
     }
     joined.clear();
     for part in parts {
-        joined.extend_from_slice(part);
+        joined.extend_from_slice(part.as_ref());
     }
     let joined: &'a Vec<u8> = joined;
     Record {
