@@ -131,10 +131,8 @@ impl Recovery {
             || repaired.log.last_normal_view > repaired.scope.view
             || [repaired.log.accepted, repaired.log.committed]
                 .iter()
-                .any(|prefix| (prefix.op.0 == 0) != (prefix.digest == crate::Digest::ZERO))
-            || repaired.log.committed.op > repaired.log.accepted.op
-            || (repaired.log.committed.op == repaired.log.accepted.op
-                && repaired.log.committed != repaired.log.accepted)
+                .any(|prefix| !prefix.well_formed())
+            || !repaired.log.committed.within(repaired.log.accepted)
         {
             return Err(RecoveryError::StoragePending);
         }

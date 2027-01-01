@@ -36,8 +36,7 @@ impl RecoveryLog {
         if self.generation.0 == 0
             || !crate::view_change::valid_prefix(self.accepted)
             || !crate::view_change::valid_prefix(self.committed)
-            || self.committed.op > self.accepted.op
-            || (self.committed.op == self.accepted.op && self.committed != self.accepted)
+            || !self.committed.within(self.accepted)
         {
             return Err(RecoveryError::InvalidResponse);
         }

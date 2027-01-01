@@ -21,10 +21,11 @@ pub(super) fn validate_election_view(scope: Scope) -> Result<(), WireError> {
 }
 
 pub(super) fn validate_prefix(prefix: Prefix) -> Result<(), WireError> {
-    if (prefix.op.0 == 0) != (prefix.digest == Digest::ZERO) || prefix.op.0 == u64::MAX {
-        return Err(WireError::Prefix);
+    if crate::view_change::valid_prefix(prefix) {
+        Ok(())
+    } else {
+        Err(WireError::Prefix)
     }
-    Ok(())
 }
 
 /// Replica fields over the shared layout reader.

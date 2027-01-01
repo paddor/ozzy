@@ -38,7 +38,6 @@ impl Receiver {
             received_bytes: 0,
         };
         report.validate_shape()?;
-        capacities(limits)?;
         Ok(Self {
             report,
             released: base,

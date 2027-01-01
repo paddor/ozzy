@@ -11,8 +11,7 @@ mod flow;
 mod prepare;
 mod publication;
 pub use publication::{
-    PUBLICATION_BYTES, PUBLICATION_TOPIC_BYTES, decode_publication, encode_publication,
-    publication_topic,
+    PUBLICATION_TOPIC_BYTES, decode_publication, encode_publication, publication_topic,
 };
 mod checkpoint;
 mod error;

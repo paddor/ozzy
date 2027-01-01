@@ -10,7 +10,7 @@ pub use selection::HistoryEvidence;
 use ozzy_proto::NodeId;
 
 use crate::{
-    Configuration, Digest, JournalGeneration, NormalReplica, OpNumber, Prefix, ReplicaSnapshot,
+    Configuration, JournalGeneration, NormalReplica, OpNumber, Prefix, ReplicaSnapshot,
     ReplicationError, Scope, Status, SyncTicket, VoterIndex, VoterSet, Voters, WriteTicket,
 };
 
@@ -500,7 +500,7 @@ impl ViewChange {
 }
 
 pub(crate) fn valid_prefix(prefix: Prefix) -> bool {
-    prefix.op.0 != u64::MAX && ((prefix.op.0 == 0) == (prefix.digest == Digest::ZERO))
+    prefix.op.0 != u64::MAX && prefix.well_formed()
 }
 
 fn validate_report(report: DoViewChange) -> Result<(), ViewChangeError> {
@@ -508,8 +508,7 @@ fn validate_report(report: DoViewChange) -> Result<(), ViewChangeError> {
     if log.last_normal_view >= report.scope.view
         || !valid_prefix(log.accepted)
         || !valid_prefix(log.committed)
-        || log.committed.op > log.accepted.op
-        || (log.committed.op == log.accepted.op && log.committed != log.accepted)
+        || !log.committed.within(log.accepted)
     {
         return Err(ViewChangeError::InvalidReport);
     }

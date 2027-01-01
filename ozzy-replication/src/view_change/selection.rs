@@ -135,8 +135,7 @@ impl ViewChange {
         source: LogSource,
         prefix: Prefix,
     ) -> Result<(), ViewChangeError> {
-        if prefix.op > source.accepted.op
-            || (prefix.op == source.accepted.op && prefix != source.accepted)
+        if !prefix.within(source.accepted)
             || (prefix.op == OpNumber(0) && prefix.digest != Digest::ZERO)
         {
             return Err(self.conflict());

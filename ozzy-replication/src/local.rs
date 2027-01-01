@@ -69,7 +69,7 @@ impl Driver {
         recovered: Prefix,
         limits: PipelineLimits,
     ) -> Result<Self, Error> {
-        if generation.0 == 0 || (recovered.op.0 == 0) != (recovered.digest == crate::Digest::ZERO) {
+        if generation.0 == 0 || !recovered.well_formed() {
             return Err(Error::Lineage);
         }
         if limits.max_operations == 0
