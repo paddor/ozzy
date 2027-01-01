@@ -369,9 +369,7 @@ impl Writer {
 
     /// Pending bytes `record` charges: payload plus any multipart length table.
     pub(super) fn pending_bytes(record: &RecordInput) -> usize {
-        let (parts, bytes) = record.parts().fold((0, 0), |(parts, bytes), part| {
-            (parts + 1, bytes + part.len())
-        });
+        let (parts, bytes) = record.shape();
         state::admission_bytes(bytes, parts)
     }
 

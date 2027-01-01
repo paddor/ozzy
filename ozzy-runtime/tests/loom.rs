@@ -302,6 +302,69 @@ fn a_rolled_back_reservation_wakes_the_sender_it_turned_away() {
 }
 
 #[test]
+fn a_record_that_did_not_wake_a_collecting_driver_is_found_by_its_next_scan() {
+    loom::model(|| {
+        let changed = std::sync::Arc::new(signal::StateSignal::default());
+        let inbox = Arc::new(inbox::Inbox::new(4, 8, changed));
+        let work = Arc::new(signal::DataSignal::default());
+        let lane = Arc::new(AtomicBool::new(false));
+        inbox.collect(4, 8);
+        let sender = {
+            let (inbox, work, lane) = (inbox.clone(), work.clone(), lane.clone());
+            thread::spawn(move || {
+                inbox.reserve(1).unwrap().publish();
+                lane.store(true, Ordering::Release);
+                work.mark_if(|| inbox.useful());
+            })
+        };
+        // Its APPEND got confirmed: nothing else wakes the driver after this.
+        inbox.collected();
+        let found = lane.load(Ordering::Acquire);
+        sender.join().unwrap();
+        assert!(found || ready(&work));
+    });
+}
+
+#[test]
+fn records_that_fill_a_batch_together_wake_its_driver() {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(3);
+    model.check(|| {
+        let changed = std::sync::Arc::new(signal::StateSignal::default());
+        let inbox = Arc::new(inbox::Inbox::new(4, 8, changed));
+        let work = Arc::new(signal::DataSignal::default());
+        let lane = Arc::new(AtomicUsize::new(0));
+        inbox.collect(2, 8);
+        let senders = [1, 1].map(|bytes| {
+            let (inbox, work, lane) = (inbox.clone(), work.clone(), lane.clone());
+            thread::spawn(move || {
+                inbox.reserve(bytes).unwrap().publish();
+                lane.fetch_add(1, Ordering::Release);
+                work.mark_if(|| inbox.useful());
+            })
+        });
+        // A turn in between that finds no more than one record collects again.
+        let found = work.drain(|| {
+            inbox.collected();
+            lane.load(Ordering::Acquire)
+        });
+        if found < 2 {
+            inbox.collect(2, 8);
+        }
+        for sender in senders {
+            sender.join().unwrap();
+        }
+        assert!(found == 2 || ready(&work));
+    });
+}
+
+/// Whether the owner of `work` would wake.
+fn ready(work: &signal::DataSignal) -> bool {
+    let mut context = Context::from_waker(std::task::Waker::noop());
+    pin!(work.ready()).poll(&mut context).is_ready()
+}
+
+#[test]
 fn an_interest_raised_before_a_scan_is_never_lost() {
     loom::model(|| {
         let changed = std::sync::Arc::new(signal::StateSignal::default());

@@ -64,11 +64,12 @@ class ClientConfig:
     all parts together; a larger one raises ValueError. max_packet_bytes bounds
     the payload of one request sent or frame received, and a record has to fit.
     max_records and max_parts bound one request, which holds a batch of records
-    for one partition, so max_parts also bounds one record. Raise max_records for
-    throughput with small records; at most 2048 are used. reader_max_records and
-    reader_max_parts bound a received frame. They do not depend on the former:
-    brokers may put records of several requests into one frame. The brokers have
-    limits of their own, and a record above theirs fails its send.
+    for one partition, so max_parts also bounds one record. At most 2048 records
+    are used. A batch of small records is full at 64 KiB or at one of these, so low
+    values cost throughput. reader_max_records and reader_max_parts bound a
+    received frame. They do not depend on the former: brokers may put records of
+    several requests into one frame. The brokers have limits of their own, and a
+    record above theirs fails its send.
 
     reader_queue_messages (1 to 64) is how many published frames are held per
     partition until the application takes them. A consumer that is further behind
@@ -98,8 +99,8 @@ class ClientConfig:
     max_consumers: int = 1
     max_packet_bytes: int = 1024 * 1024
     max_record_bytes: int = 64 * 1024
-    max_records: int = 64
-    max_parts: int = 256
+    max_records: int = 1024
+    max_parts: int = 2048
     request_timeout: float = 5.0
     compression: Literal["lz4", "zstd", "raw"] = "lz4"
     reader_queue_messages: int = 32

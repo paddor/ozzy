@@ -26,7 +26,22 @@
   `kafka-transactions` in the deployment, which `ozzy quickstart` declares. Records
   reach their topics when the transaction is committed, so every reader sees only
   committed ones. A `*` pattern in a principal's rights does not cover that topic.
+- `SharedTopicWriter::copy_parts` makes a record of several parts like `copy_record`
+  one of a single part, in the writer's reused buffers.
 - `BrokerLinks::routed_topics` names the topics whose routes take room.
+
+### Changed
+
+- Producers take less CPU under load. A record that joins a partial batch no longer
+  wakes the SDK thread, which can send that batch only once it is full or an earlier
+  one is confirmed.
+- Records of several parts are copied once on their way, into reused buffers, and no
+  longer twice with an allocation for each part. With both changes, one Kafka gateway
+  thread writes a third more records of 100 bytes per second, and a fifth more of
+  1,000 bytes. `RecordInput::multipart` copies the parts at once, not at admission.
+- Python and Java producers put up to 1,024 records and 2,048 parts into one batch
+  by default, where it was 64 and 256. Python writes records of 100 bytes nearly three
+  times as fast. Memory use and the latency of single records stay the same.
 
 ### Fixed
 

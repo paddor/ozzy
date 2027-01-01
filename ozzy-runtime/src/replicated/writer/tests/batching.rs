@@ -137,6 +137,63 @@ async fn partial_batch_waits_for_an_unconfirmed_append_and_full_batch_pipelines(
 }
 
 #[tokio::test]
+async fn a_collecting_driver_sleeps_until_its_batch_is_full() {
+    let mut settings = config(8, 64);
+    settings.batch_target_bytes = 8;
+    settings.limits.max_records = 4;
+    let (mut writer, mut shared) = Shared::channel_with_capacity(settings, 8);
+    let limits = shared.config.limits;
+    let work = shared.work.clone();
+    let woken = || work.ready().now_or_never().is_some();
+    let mut batch = Batch::new();
+    let mut select = |shared: &mut state::Driver, next, in_flight| {
+        let selected = work.drain(|| batch.select(next, limits, in_flight, shared));
+        selected.unwrap().then(|| batch.take_payload().unwrap())
+    };
+    // A driver without a batch wants the first record at once.
+    writer.send(input(1, b"ab")).await.unwrap();
+    assert!(woken());
+    // An earlier APPEND is unconfirmed, so this record starts a batch.
+    assert!(select(&mut shared, 0, true).is_none());
+    assert!(!woken());
+    // Another one changes nothing for the driver, and the one that fills the
+    // batch does, by its bytes or as the last of four.
+    writer.send(input(2, b"cd")).await.unwrap();
+    assert!(!woken());
+    writer.send(input(3, b"efgh")).await.unwrap();
+    assert!(woken());
+    assert_eq!(
+        select(&mut shared, 0, true).unwrap().as_slice(),
+        b"abcdefgh"
+    );
+    shared.stage(3);
+    // With no record left it collects nothing, so the next one wakes it.
+    assert!(select(&mut shared, 3, true).is_none());
+    writer.send(input(4, b"x")).await.unwrap();
+    assert!(woken());
+    assert!(select(&mut shared, 3, true).is_none());
+    for id in 5..=7 {
+        assert!(!woken());
+        writer.send(input(id, b"x")).await.unwrap();
+    }
+    assert!(woken());
+    assert_eq!(select(&mut shared, 3, true).unwrap().as_slice(), b"xxxx");
+    shared.stage(7);
+    // A confirmation ends the collecting with what is there, and a flush too.
+    writer.send(input(8, b"y")).await.unwrap();
+    assert!(select(&mut shared, 7, true).is_none());
+    writer.send(input(9, b"z")).await.unwrap();
+    assert!(!woken());
+    assert_eq!(select(&mut shared, 7, false).unwrap().as_slice(), b"yz");
+    shared.stage(9);
+    writer.send(input(10, b"y")).await.unwrap();
+    assert!(select(&mut shared, 9, true).is_none());
+    drop(writer.flush());
+    assert!(woken());
+    assert_eq!(select(&mut shared, 9, true).unwrap().as_slice(), b"y");
+}
+
+#[tokio::test]
 async fn renegotiated_record_ceiling_checks_every_record_in_a_request() {
     let mut settings = config(4, 64);
     settings.limits.max_records = 4;

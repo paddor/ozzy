@@ -52,10 +52,10 @@ impl<'py> FromPyObject<'_, 'py> for Part {
 }
 
 impl Part {
-    fn bytes(self) -> Bytes {
+    fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Shared(body) => Bytes::copy_from_slice(&body),
-            Self::Copied(body) => Bytes::from(body),
+            Self::Shared(body) => body,
+            Self::Copied(body) => body,
         }
     }
     /// The record of this one part. A `bytes` view is copied into the
@@ -82,7 +82,8 @@ impl Payload {
             Self::Single(part) => part.record(id, writer),
             Self::Multipart(mut parts) if parts.len() == 1 => parts.remove(0).record(id, writer),
             Self::Multipart(parts) => {
-                RecordInput::multipart(id, parts.into_iter().map(Part::bytes))
+                let parts: Vec<_> = parts.iter().map(Part::as_slice).collect();
+                writer.copy_parts(id, &parts)
             }
         }
     }

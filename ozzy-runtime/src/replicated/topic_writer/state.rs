@@ -146,6 +146,11 @@ impl Partitions {
         RecordInput::copy_pooled(message_id, bytes, &mut self.buffers)
     }
 
+    /// Copy `parts` into this handle's reused payload buffers.
+    pub(super) fn copy_parts(&mut self, message_id: MessageId, parts: &[&[u8]]) -> RecordInput {
+        RecordInput::copy_parts_pooled(message_id, parts, &mut self.buffers)
+    }
+
     fn select(&mut self, selection: TopicSelection<'_>) -> Result<usize, TopicWriterError> {
         Ok(match selection {
             TopicSelection::Key(key) => keyed_index(key, self.seed, self.entries.len()),

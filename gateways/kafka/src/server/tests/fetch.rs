@@ -118,7 +118,7 @@ fn records(bytes: &[u8]) -> Vec<(i64, Sent)> {
         let mut decoded = Vec::new();
         let owned = |bytes: &[u8]| bytes.to_vec();
         for (index, record) in read
-            .records(&mut decoded, 1 << 20)
+            .read_all(&mut decoded, 1 << 20)
             .unwrap()
             .iter()
             .enumerate()
@@ -441,7 +441,7 @@ impl Fixture {
                     .collect(),
             };
             let input =
-                RecordInput::multipart(ozzy::MessageId::new(), crate::record::parts(&record));
+                RecordInput::multipart(ozzy::MessageId::new(), crate::record::owned_parts(&record));
             let number = u32::try_from(partition).unwrap();
             let pending = writer.send_to_partition(input, number).await.unwrap();
             pending.confirmed().await.unwrap();

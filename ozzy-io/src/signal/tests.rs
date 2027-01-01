@@ -50,6 +50,17 @@ fn marks_before_wait_and_during_drain_remain_ready() {
 }
 
 #[test]
+fn work_the_owner_cannot_use_yet_leaves_it_asleep() {
+    let signal = DataSignal::default();
+    signal.mark_if(|| false);
+    assert!(poll(pin!(signal.ready())).is_pending());
+    signal.mark_if(|| true);
+    // Once marked, later work asks nothing and takes nothing back.
+    signal.mark_if(|| unreachable!("the owner wakes already"));
+    assert!(poll(pin!(signal.ready())).is_ready());
+}
+
+#[test]
 fn canceled_data_wait_cannot_steal_readiness_or_a_later_wake() {
     let signal = DataSignal::default();
     {

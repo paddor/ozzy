@@ -403,14 +403,8 @@ impl Cursor<'_> {
                     None => return Ok(()),
                 },
             };
-            let parts: Vec<&[u8]> = record
-                .payload
-                .as_slice()
-                .iter()
-                .map(AsRef::as_ref)
-                .collect();
             let mut joined = Vec::new();
-            let kafka = record::served(&parts, &mut joined);
+            let kafka = record::served(record.payload.as_slice(), &mut joined);
             let need = Builder::bound(&kafka) + if batch.is_empty() { OVERHEAD } else { 0 };
             let first = room.taken == 0;
             if !first && batch.len() + need > most {

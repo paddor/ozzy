@@ -1,6 +1,7 @@
 //! Small application inputs stay inline; large owned buffers remain reusable.
 
 use bytes::Bytes;
+use omq_tokio::message::{MAX_INLINE_PAYLOAD, Payload};
 use ozzy_proto::MessageId;
 use smallvec::SmallVec;
 
@@ -14,8 +15,7 @@ use smallvec::SmallVec;
 /// admission moves them without another copy; up to 128 bytes stay inline
 /// through SDK intake and grouping.
 /// Larger single buffers remain shared until admission can reuse their unique
-/// storage. Multipart descriptors use inline storage for two parts and
-/// preserve empty parts and their ordering.
+/// storage. Several parts are copied into one payload at once.
 #[derive(Debug, Clone)]
 pub struct RecordInput {
     /// Stable application identity, unchanged by transport retries. Must not be
@@ -24,17 +24,22 @@ pub struct RecordInput {
     /// again the same ID, and the same partition or key.
     pub message_id: MessageId,
     body: InputBody,
+    /// Unless it has exactly one part: how long each is. They are in the body
+    /// one after the other.
+    lengths: Option<Lengths>,
     due_millis: Option<u64>,
 }
+
+/// Part lengths, in place for the few parts that most records have.
+pub(super) type Lengths = SmallVec<[u32; 4]>;
 
 #[derive(Debug, Clone)]
 enum InputBody {
     /// Already the queued entry's payload: one copy, made by the caller.
-    Packed(omq_tokio::message::Payload),
+    Packed(Payload),
     Inline(InlineBody),
     Single(Bytes),
     Shared(Bytes),
-    Multipart(SmallVec<[Bytes; 2]>),
 }
 
 #[derive(Debug, Clone)]
@@ -65,17 +70,15 @@ impl InlineBody {
     pub(super) fn as_slice(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
     }
-    /// Concatenate parts totalling `bytes`, at most `INLINE_BYTES`.
-    fn concat(parts: &[Bytes], bytes: usize) -> Self {
-        debug_assert!(bytes <= RecordInput::INLINE_BYTES);
+    /// Concatenate parts of together at most `INLINE_BYTES`.
+    fn concat(parts: &[&[u8]]) -> Self {
         let mut body = Self::empty();
-        let mut offset = 0;
+        let mut end = 0;
         for part in parts {
-            body.bytes[offset..offset + part.len()].copy_from_slice(part);
-            offset += part.len();
+            body.bytes[end..end + part.len()].copy_from_slice(part);
+            end += part.len();
         }
-        debug_assert_eq!(offset, bytes);
-        body.len = bytes as u8;
+        body.len = end as u8;
         body
     }
 }
@@ -91,23 +94,28 @@ impl RecordInput {
     /// Largest single payload held directly inside an application input.
     pub const INLINE_BYTES: usize = 128;
 
+    /// A record of one part.
+    const fn one(message_id: MessageId, body: InputBody) -> Self {
+        Self {
+            message_id,
+            body,
+            lengths: None,
+            due_millis: None,
+        }
+    }
+
     /// One part. Small payloads are detached into inline storage immediately.
     pub fn single(message_id: MessageId, bytes: Bytes) -> Self {
         if bytes.len() <= Self::INLINE_BYTES {
             return Self::copy_from_slice(message_id, &bytes);
         }
-        Self {
-            message_id,
-            body: InputBody::Single(bytes),
-            due_millis: None,
-        }
+        Self::one(message_id, InputBody::Single(bytes))
     }
 
     /// Copy one part, without a heap allocation for payloads up to 128 bytes.
     /// A larger copy is its exact-size transport payload at once, so
     /// admission takes it without converting it again.
     pub fn copy_from_slice(message_id: MessageId, bytes: &[u8]) -> Self {
-        use omq_tokio::message::{MAX_INLINE_PAYLOAD, Payload};
         let body = if bytes.len() <= MAX_INLINE_PAYLOAD {
             InputBody::Packed(Payload::from_slice(bytes))
         } else if bytes.len() <= Self::INLINE_BYTES {
@@ -115,11 +123,7 @@ impl RecordInput {
         } else {
             InputBody::Packed(Payload::from_bytes(Bytes::copy_from_slice(bytes)))
         };
-        Self {
-            message_id,
-            body,
-            due_millis: None,
-        }
+        Self::one(message_id, body)
     }
 
     /// Copy one part like [`Self::copy_from_slice`], into a slice of a reused
@@ -132,10 +136,41 @@ impl RecordInput {
         if bytes.len() <= Self::INLINE_BYTES {
             return Self::copy_from_slice(message_id, bytes);
         }
-        Self {
+        Self::one(
             message_id,
-            body: InputBody::Packed(omq_tokio::message::Payload::from_bytes(pool.copy(bytes))),
-            due_millis: None,
+            InputBody::Packed(Payload::from_bytes(pool.copy(&[bytes], bytes.len()))),
+        )
+    }
+
+    /// Copy several parts like [`Self::copy_pooled`], into one payload.
+    pub(crate) fn copy_parts_pooled(
+        message_id: MessageId,
+        parts: &[&[u8]],
+        pool: &mut super::buffer_pool::BufferPool,
+    ) -> Self {
+        match parts {
+            [part] => Self::copy_pooled(message_id, part, pool),
+            parts => Self::join(message_id, parts, |bytes| pool.copy(parts, bytes)),
+        }
+    }
+
+    /// One payload of these parts, of which `copy` makes the one that is too
+    /// large to stay inline.
+    fn join(message_id: MessageId, parts: &[&[u8]], copy: impl FnOnce(usize) -> Bytes) -> Self {
+        let bytes = parts.iter().map(|part| part.len()).sum();
+        let body = if bytes <= MAX_INLINE_PAYLOAD {
+            InputBody::Packed(Payload::from_slice(InlineBody::concat(parts).as_slice()))
+        } else if bytes <= Self::INLINE_BYTES {
+            InputBody::Inline(InlineBody::concat(parts))
+        } else {
+            InputBody::Packed(Payload::from_bytes(copy(bytes)))
+        };
+        // No writer takes a record with a part of 4 GiB, so a shorter length
+        // for one only has to stay within the body.
+        let lengths = (parts.iter()).map(|part| u32::try_from(part.len()).unwrap_or(u32::MAX));
+        Self {
+            lengths: Some(lengths.collect()),
+            ..Self::one(message_id, body)
         }
     }
 
@@ -144,27 +179,21 @@ impl RecordInput {
     /// to 128 bytes, and one whose allocation has another user: a record in
     /// flight is charged by its own size, not by that of the buffer behind it.
     pub fn shared(message_id: MessageId, bytes: Bytes) -> Self {
-        Self {
-            message_id,
-            body: InputBody::Shared(bytes),
-            due_millis: None,
-        }
+        Self::one(message_id, InputBody::Shared(bytes))
     }
 
-    /// Preserve ordered parts. An empty collection is rejected by writer
-    /// admission; a single empty part is a valid record and still uses capacity.
+    /// Copy these parts into one payload, which keeps their order and
+    /// boundaries. An empty collection is rejected by writer admission; a single
+    /// empty part is a valid record and still uses capacity.
     pub fn multipart(message_id: MessageId, parts: impl IntoIterator<Item = Bytes>) -> Self {
-        let mut parts: SmallVec<[Bytes; 2]> = parts.into_iter().collect();
+        let mut parts: SmallVec<[Bytes; 4]> = parts.into_iter().collect();
         if parts.len() == 1
             && let Some(part) = parts.pop()
         {
             return Self::single(message_id, part);
         }
-        Self {
-            message_id,
-            body: InputBody::Multipart(parts),
-            due_millis: None,
-        }
+        let parts: SmallVec<[&[u8]; 4]> = parts.iter().map(Bytes::as_ref).collect();
+        Self::join(message_id, &parts, |bytes| concat(&parts, bytes))
     }
 
     /// Hold this record until `due_millis`, an absolute Unix time in
@@ -185,28 +214,31 @@ impl RecordInput {
     /// Borrow opaque parts in their original order, without materializing a table.
     #[inline]
     pub fn parts(&self) -> impl ExactSizeIterator<Item = &[u8]> + Clone {
-        match &self.body {
-            InputBody::Packed(payload) => Parts::Single(Some(payload.as_slice())),
-            InputBody::Inline(body) => Parts::Single(Some(body.as_slice())),
-            InputBody::Single(body) | InputBody::Shared(body) => Parts::Single(Some(body)),
-            InputBody::Multipart(parts) => Parts::Multipart(parts.iter()),
+        match &self.lengths {
+            None => Parts::Single(Some(self.bytes())),
+            Some(lengths) => Parts::Joined(self.bytes(), lengths.iter()),
         }
     }
 
-    /// Part count and total payload bytes in one pass. `None` on overflow.
-    #[inline]
-    pub(super) fn shape(&self) -> (usize, Option<usize>) {
+    fn bytes(&self) -> &[u8] {
         match &self.body {
-            InputBody::Packed(payload) => (1, Some(payload.len())),
-            InputBody::Inline(body) => (1, Some(body.as_slice().len())),
-            InputBody::Single(body) | InputBody::Shared(body) => (1, Some(body.len())),
-            InputBody::Multipart(parts) => (
-                parts.len(),
-                parts
-                    .iter()
-                    .try_fold(0_usize, |sum, part| sum.checked_add(part.len())),
-            ),
+            InputBody::Packed(payload) => payload.as_slice(),
+            InputBody::Inline(body) => body.as_slice(),
+            InputBody::Single(body) | InputBody::Shared(body) => body,
         }
+    }
+
+    /// Part count and total payload bytes.
+    #[inline]
+    pub(super) fn shape(&self) -> (usize, usize) {
+        let parts = self.lengths.as_ref().map_or(1, SmallVec::len);
+        (parts, self.bytes().len())
+    }
+
+    /// Move the part lengths out, `None` for one part. Called before the body is
+    /// taken, as they say where its parts are.
+    pub(super) fn take_lengths(&mut self) -> Option<Lengths> {
+        self.lengths.take()
     }
 
     /// Move the caller's inline bytes into SDK intake without transport packing.
@@ -221,12 +253,11 @@ impl RecordInput {
         Some(taken)
     }
 
-    /// Move the `bytes`-long payload out, leaving an empty body. Called only
-    /// after validation and successful capacity admission. Dropping
-    /// caller-owned parts here can return other slots to this writer;
-    /// admission holds no shared lock while running these destructors.
-    pub(super) fn take_payload(&mut self, bytes: usize) -> omq_tokio::message::Payload {
-        use omq_tokio::message::Payload;
+    /// Move the payload out, leaving an empty body. Called only after
+    /// validation and successful capacity admission. Dropping caller-owned
+    /// storage here can return other slots to this writer; admission holds no
+    /// shared lock while running its destructor.
+    pub(super) fn take_payload(&mut self) -> Payload {
         match std::mem::replace(&mut self.body, InputBody::Inline(InlineBody::empty())) {
             InputBody::Packed(payload) => payload,
             InputBody::Inline(body) => Payload::from_slice(body.as_slice()),
@@ -239,25 +270,24 @@ impl RecordInput {
                 bytes.shrink_to_fit();
                 Payload::from_bytes(Bytes::from(bytes))
             }
-            // Never retain a large caller-owned backing for tiny parts.
-            InputBody::Multipart(parts) if bytes <= Self::INLINE_BYTES => {
-                Payload::from_slice(InlineBody::concat(&parts, bytes).as_slice())
-            }
-            InputBody::Multipart(parts) => {
-                let mut body = Vec::with_capacity(bytes);
-                for part in &parts {
-                    body.extend_from_slice(part);
-                }
-                Payload::from_bytes(Bytes::from(body))
-            }
         }
     }
+}
+
+/// Parts of `bytes` in total, one after the other.
+pub(super) fn concat(parts: &[&[u8]], bytes: usize) -> Bytes {
+    let mut body = Vec::with_capacity(bytes);
+    for part in parts {
+        body.extend_from_slice(part);
+    }
+    Bytes::from(body)
 }
 
 #[derive(Clone)]
 enum Parts<'a> {
     Single(Option<&'a [u8]>),
-    Multipart(std::slice::Iter<'a, Bytes>),
+    /// What is left of the body, and the lengths of the parts in it.
+    Joined(&'a [u8], std::slice::Iter<'a, u32>),
 }
 
 impl<'a> Iterator for Parts<'a> {
@@ -265,13 +295,17 @@ impl<'a> Iterator for Parts<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Single(bytes) => bytes.take(),
-            Self::Multipart(parts) => parts.next().map(Bytes::as_ref),
+            Self::Joined(rest, lengths) => {
+                let (part, others) = rest.split_at(*lengths.next()? as usize);
+                *rest = others;
+                Some(part)
+            }
         }
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let size = match self {
             Self::Single(bytes) => usize::from(bytes.is_some()),
-            Self::Multipart(parts) => parts.len(),
+            Self::Joined(_, lengths) => lengths.len(),
         };
         (size, Some(size))
     }
@@ -290,7 +324,7 @@ mod tests {
             let mut record =
                 RecordInput::shared(MessageId::from_bytes([1; 16]), owner.slice(..size));
             record.detach_shared();
-            let payload = record.take_payload(size);
+            let payload = record.take_payload();
             assert_eq!(payload.as_slice(), vec![7; size]);
             if size != 0 {
                 assert_ne!(payload.as_slice().as_ptr(), pointer);
@@ -310,7 +344,7 @@ mod tests {
             assert_eq!(copied.parts().next().unwrap(), vec![7; size]);
             let mut input = RecordInput::single(MessageId::new(), Bytes::from(vec![7; size]));
             assert_eq!(matches!(input.body, InputBody::Packed(_)), packed);
-            let payload = input.take_payload(size);
+            let payload = input.take_payload();
             assert_eq!(payload.as_slice(), vec![7; size]);
             assert_eq!(input.parts().next().unwrap(), b"");
         }
@@ -321,9 +355,9 @@ mod tests {
         for size in [129, 1000, 65536] {
             let mut input = RecordInput::copy_from_slice(MessageId::new(), &vec![7; size]);
             assert!(matches!(input.body, InputBody::Packed(_)));
-            assert_eq!(input.shape(), (1, Some(size)));
+            assert_eq!(input.shape(), (1, size));
             assert_eq!(input.clone().parts().next().unwrap(), vec![7; size]);
-            let payload = input.take_payload(size);
+            let payload = input.take_payload();
             assert_eq!(payload.as_slice(), vec![7; size]);
             assert_eq!(input.parts().next().unwrap(), b"");
         }
@@ -340,9 +374,31 @@ mod tests {
                 );
                 let expected: Vec<u8> = input.parts().flatten().copied().collect();
                 assert_eq!(input.parts().len(), count);
-                assert_eq!(input.take_payload(expected.len()).as_slice(), expected);
+                assert_eq!(input.take_lengths().is_none(), count == 1);
+                assert_eq!(input.take_payload().as_slice(), expected);
                 assert_eq!(input.parts().flatten().count(), 0);
             }
+        }
+    }
+
+    #[test]
+    fn copied_parts_share_a_reused_buffer_and_keep_their_boundaries() {
+        let mut pool = super::super::buffer_pool::BufferPool::new(None);
+        let id = MessageId::new();
+        let parts: [&[u8]; 4] = [&[1; 200], &[], &[2; 7], &[3]];
+        let first = RecordInput::copy_parts_pooled(id, &parts, &mut pool);
+        let second = RecordInput::copy_parts_pooled(id, &parts, &mut pool);
+        for input in [&first, &second] {
+            assert!(input.parts().eq(parts));
+            assert_eq!(input.shape(), (4, 208));
+        }
+        let after = first.bytes().as_ptr().wrapping_add(208);
+        assert_eq!(second.bytes().as_ptr(), after);
+        // Small ones stay inline, one part has no lengths, and none is none.
+        for parts in [&[&[4_u8; 9][..], &[5; 60]][..], &[&[6; 300]], &[]] {
+            let input = RecordInput::copy_parts_pooled(id, parts, &mut pool);
+            assert!(input.parts().eq(parts.iter().copied()));
+            assert_eq!(input.lengths.is_none(), parts.len() == 1);
         }
     }
 
@@ -351,7 +407,7 @@ mod tests {
         let bytes = Bytes::from_static(b"same payload");
         let pointer = bytes.as_ptr();
         let mut input = RecordInput::shared(MessageId::new(), bytes);
-        let payload = input.take_payload(12);
+        let payload = input.take_payload();
         assert_eq!(payload.as_slice(), b"same payload");
         assert_eq!(payload.as_slice().as_ptr(), pointer);
     }

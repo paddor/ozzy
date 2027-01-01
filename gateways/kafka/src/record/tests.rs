@@ -1,8 +1,5 @@
 use super::*;
-
-fn slices(parts: &[Bytes; 3]) -> [&[u8]; 3] {
-    [&parts[0], &parts[1], &parts[2]]
-}
+use bytes::Bytes;
 
 #[test]
 fn a_record_reads_back_with_nulls_headers_and_time() {
@@ -27,9 +24,9 @@ fn a_record_reads_back_with_nulls_headers_and_time() {
         },
     ];
     for record in records {
-        let parts = parts(&record);
+        let parts = owned_parts(&record);
         assert_eq!(&parts[0][..], record.value.unwrap_or_default());
-        assert_eq!(stored(&slices(&parts)), Some(record));
+        assert_eq!(stored(&parts), Some(record));
     }
 }
 
@@ -50,7 +47,7 @@ fn the_trailer_layout_is_fixed() {
         2, b'h', 2, b'x',                   // "h" = "x"
         2, b'n', 0,                         // "n" = null
     ];
-    let parts = parts(&record);
+    let parts = owned_parts(&record);
     assert_eq!((&parts[0][..], &parts[1][..]), (&b"v"[..], &b""[..]));
     assert_eq!(&parts[2][..], trailer);
 }
@@ -63,8 +60,8 @@ fn other_records_are_not_taken_for_the_gateways() {
         value: Some(b"v"),
         headers: vec![(b"h", None)],
     };
-    let written = parts(&record);
-    let [value, key, trailer] = slices(&written);
+    let written = owned_parts(&record);
+    let [value, key, trailer] = written.each_ref().map(Bytes::as_ref);
     // A native record of one part or of three.
     assert_eq!(stored(&[value]), None);
     assert_eq!(stored(&[value, key]), None);

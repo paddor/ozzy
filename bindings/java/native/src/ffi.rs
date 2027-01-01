@@ -402,26 +402,22 @@ unsafe extern "C" fn try_send_parts(
         if count == 0 {
             return Err(input::invalid("record needs at least one part"));
         }
-        // One copy of the packed body; parts share it until admission packs it.
-        let packed = bytes::Bytes::copy_from_slice(body);
-        let mut offset = 0_usize;
+        let mut rest = body;
         let mut parts = Vec::with_capacity(count);
         for &length in lengths {
-            let end = usize::try_from(length)
+            let (part, others) = usize::try_from(length)
                 .ok()
-                .and_then(|length| offset.checked_add(length))
-                .filter(|&end| end <= packed.len())
+                .and_then(|length| rest.split_at_checked(length))
                 .ok_or_else(|| input::invalid("invalid multipart lengths"))?;
-            parts.push(packed.slice(offset..end));
-            offset = end;
+            parts.push(part);
+            rest = others;
         }
-        if offset != packed.len() {
+        if !rest.is_empty() {
             return Err(input::invalid("invalid multipart lengths"));
         }
-        drop(packed);
-        let record = RecordInput::multipart(message_id(hi, lo, generate)?, parts);
         // SAFETY: Java holds the producer's exclusive lease.
         let writer = unsafe { producer(pointer)? };
+        let record = writer.copy_parts(message_id(hi, lo, generate)?, &parts);
         admit(writer, input::due(record, due), key, route, output)
     })
 }

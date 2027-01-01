@@ -3,10 +3,10 @@
 
 use crate::signal::StateSignal;
 #[cfg(all(test, ozzy_loom))]
-use loom::sync::atomic::{AtomicUsize, Ordering};
+use loom::sync::atomic::{AtomicUsize, Ordering, fence};
 use std::sync::Arc;
 #[cfg(not(all(test, ozzy_loom)))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
 #[derive(Debug)]
 pub(super) struct Inbox {
@@ -15,6 +15,10 @@ pub(super) struct Inbox {
     pub(super) capacity: usize,
     pub(super) capacity_bytes: usize,
     changed: Arc<StateSignal>,
+    /// What fills the batch that the driver collects, see [`Self::collect`].
+    /// No records: it collects none.
+    full_records: AtomicUsize,
+    full_bytes: AtomicUsize,
 }
 
 impl Inbox {
@@ -25,7 +29,35 @@ impl Inbox {
             capacity,
             capacity_bytes,
             changed,
+            full_records: AtomicUsize::new(0),
+            full_bytes: AtomicUsize::new(0),
         }
+    }
+
+    /// The driver has a partial batch and an APPEND on its way. Until that is
+    /// confirmed it can send nothing before `records` or `bytes` are queued,
+    /// so no record before those needs to wake it.
+    pub(super) fn collect(&self, records: usize, bytes: usize) {
+        self.full_bytes.store(bytes, Ordering::Relaxed);
+        self.full_records.store(records, Ordering::Release);
+    }
+
+    /// The driver wants every record again. Call this before looking for
+    /// records: the fence pairs with the one of [`crate::signal::DataSignal`],
+    /// so the driver finds each record that did not wake it.
+    pub(super) fn collected(&self) {
+        if self.full_records.load(Ordering::Relaxed) != 0 {
+            self.full_records.store(0, Ordering::Relaxed);
+            fence(Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the driver can do something with what is queued.
+    pub(super) fn useful(&self) -> bool {
+        let records = self.full_records.load(Ordering::Acquire);
+        records == 0
+            || self.queued.load(Ordering::Acquire) >= records
+            || self.queued_bytes.load(Ordering::Acquire) >= self.full_bytes.load(Ordering::Relaxed)
     }
 
     /// Reserve one record of `bytes`. An empty inbox admits any permitted

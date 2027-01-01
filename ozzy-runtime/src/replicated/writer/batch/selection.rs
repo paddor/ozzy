@@ -100,6 +100,25 @@ impl Selection {
             || self.metadata == metadata_limit;
         Ok(())
     }
+
+    /// How many records, or how many bytes of admission, fill this partial
+    /// selection if the next records are like these. Rather too few than too
+    /// many: sizing them tells whether it is full.
+    pub(super) fn full_at(
+        &self,
+        limits: DataLimits,
+        target_bytes: usize,
+        cap: usize,
+    ) -> (usize, usize) {
+        let fit = |used: usize, limit: usize| (limit - used) / used.div_ceil(self.records);
+        let more = (cap - self.records)
+            .min(fit(self.parts, limits.max_parts))
+            .min(fit(self.metadata, limits.envelope.max_metadata_bytes));
+        // Admission also charges the length table of a multipart record.
+        let tables = (self.parts - self.records) * size_of::<u32>();
+        let bytes = target_bytes.min(limits.envelope.max_payload_bytes);
+        (self.records + more.max(1), bytes + tables)
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +231,29 @@ mod tests {
             }
             assert_eq!((resumed.records, resumed.bytes, resumed.full), whole);
         }
+    }
+
+    #[test]
+    fn a_partial_selection_tells_what_fills_it() {
+        let full_at = |shape, count, limits: DataLimits| {
+            let mut selection = Selection::new(0);
+            let shapes = std::iter::repeat_n(shape, count);
+            selection.extend(shapes, limits, 128, 8).unwrap();
+            assert!(!selection.full);
+            selection.full_at(limits, 128, 8)
+        };
+        assert_eq!(
+            full_at((16, 1, Encoding::Raw, false), 3, limits()),
+            (8, 128)
+        );
+        // Two records of three parts leave room for two parts. Admission charges
+        // their six lengths; those of one part have none, so count four.
+        let parts = full_at((16, 3, Encoding::Raw, false), 2, limits());
+        assert_eq!(parts, (3, 128 + 4 * 4));
+        // Each record takes 24 bytes of metadata.
+        let mut small = limits();
+        small.envelope.max_metadata_bytes = 24 * 5 + 1;
+        assert_eq!(full_at((16, 1, Encoding::Raw, false), 2, small), (5, 128));
     }
 
     #[test]
