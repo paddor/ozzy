@@ -21,7 +21,12 @@ pub(super) struct Batch {
     /// A partial selection waiting for an in-flight APPEND. Records queued
     /// later extend it, so each record is sized once per request.
     partial: Option<Partial>,
+    /// How many records like those of the last request fill the next one.
+    fill: usize,
 }
+
+/// Metadata bytes of a request without records.
+const FIXED_METADATA_BYTES: usize = append::IDENTITY_METADATA_BYTES + 10;
 
 /// A partial selection and the inputs it was sized with.
 struct Partial {
@@ -54,7 +59,7 @@ impl Sizing {
                 partial.sizing == self && index + partial.selection.records <= records.len()
             })
             .map_or_else(
-                || Selection::new(append::IDENTITY_METADATA_BYTES + 10),
+                || Selection::new(FIXED_METADATA_BYTES),
                 |partial| partial.selection,
             );
         selection.extend(
@@ -114,6 +119,7 @@ impl Batch {
             waiting_for_payload: false,
             payload: None,
             partial: None,
+            fill: 1,
         }
     }
 
@@ -144,10 +150,13 @@ impl Batch {
             return Ok(false);
         };
         let index = usize::try_from(next - first.sequence).map_err(|_| Error::Response)?;
+        let force = next < force_through || sealed;
         if records.get(index).is_none() {
+            if !force && in_flight {
+                shared.inbox.collect(self.fill, target_bytes);
+            }
             return Ok(false);
         }
-        let force = next < force_through || sealed;
         let mut cap = limits.max_records.min(super::MAX_APPEND_RECORDS);
         if next < force_through {
             cap = cap.min((force_through - next) as usize);
@@ -168,6 +177,8 @@ impl Batch {
             self.partial = Some(Partial { sizing, selection });
             return Ok(false);
         }
+        let cap = limits.max_records.min(super::MAX_APPEND_RECORDS);
+        self.fill = selection.records_like_these(limits, cap, FIXED_METADATA_BYTES);
         Ok(self.pack(shared, index..index + count))
     }
 

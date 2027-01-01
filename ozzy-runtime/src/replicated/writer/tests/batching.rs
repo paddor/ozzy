@@ -167,20 +167,20 @@ async fn a_collecting_driver_sleeps_until_its_batch_is_full() {
         b"abcdefgh"
     );
     shared.stage(3);
-    // With no record left it collects nothing, so the next one wakes it.
+    // With no record left it waits for a whole batch of them.
     assert!(select(&mut shared, 3, true).is_none());
-    writer.send(input(4, b"x")).await.unwrap();
-    assert!(woken());
-    assert!(select(&mut shared, 3, true).is_none());
-    for id in 5..=7 {
+    for id in 4..=7 {
         assert!(!woken());
         writer.send(input(id, b"x")).await.unwrap();
     }
     assert!(woken());
     assert_eq!(select(&mut shared, 3, true).unwrap().as_slice(), b"xxxx");
     shared.stage(7);
+    // With nothing in flight the next record goes alone, so it wakes.
+    assert!(select(&mut shared, 7, false).is_none());
     // A confirmation ends the collecting with what is there, and a flush too.
     writer.send(input(8, b"y")).await.unwrap();
+    assert!(woken());
     assert!(select(&mut shared, 7, true).is_none());
     writer.send(input(9, b"z")).await.unwrap();
     assert!(!woken());

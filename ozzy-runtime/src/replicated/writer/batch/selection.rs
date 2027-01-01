@@ -108,6 +108,15 @@ impl Selection {
         let bytes = target_bytes.min(limits.envelope.max_payload_bytes);
         (self.records + more.max(1), bytes + tables)
     }
+
+    /// How many records like these fill a request of their own, whose metadata
+    /// starts at `fixed` bytes.
+    pub(super) fn records_like_these(&self, limits: DataLimits, cap: usize, fixed: usize) -> usize {
+        let fit = |used: usize, limit: usize| limit / used.div_ceil(self.records);
+        let metadata = limits.envelope.max_metadata_bytes - fixed;
+        cap.min(fit(self.parts, limits.max_parts))
+            .min(fit(self.metadata - fixed, metadata))
+    }
 }
 
 #[cfg(test)]
@@ -210,6 +219,24 @@ mod tests {
         let mut small = limits();
         small.envelope.max_metadata_bytes = 24 * 5 + 1;
         assert_eq!(full_at((16, 1, false), 2, small), (5, 128));
+    }
+
+    #[test]
+    fn a_request_tells_how_many_records_like_its_own_fill_the_next() {
+        let like = |shape, count, limits: DataLimits| {
+            let mut selection = Selection::new(100);
+            let shapes = std::iter::repeat_n(shape, count);
+            selection.extend(shapes, limits, 128, 8).unwrap();
+            selection.records_like_these(limits, 8, 100)
+        };
+        assert_eq!(like((16, 1, false), 1, limits()), 8);
+        // Eight parts hold two records of three, whether or not it was full.
+        assert_eq!(like((16, 3, false), 1, limits()), 2);
+        assert_eq!(like((16, 3, false), 3, limits()), 2);
+        // Each record takes 24 bytes of metadata.
+        let mut small = limits();
+        small.envelope.max_metadata_bytes = 100 + 24 * 5 + 1;
+        assert_eq!(like((16, 1, false), 2, small), 5);
     }
 
     #[test]
