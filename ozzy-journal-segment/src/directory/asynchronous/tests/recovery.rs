@@ -285,32 +285,6 @@ fn failed_async_recovery_publication_fences_even_after_configuration_rename() {
     assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
 }
 
-pub(super) fn run_cut<T, E: std::fmt::Debug>(
-    controller: &mut Controller,
-    future: impl std::future::Future<Output = Result<T, E>>,
-    cut: usize,
-    immediate: bool,
-) -> bool {
-    let mut future = std::pin::pin!(future);
-    for _ in 0..cut {
-        if let Poll::Ready(result) = poll(future.as_mut()) {
-            result.unwrap();
-            return true;
-        }
-        let (id, stage) = controller.jobs()[0];
-        match stage {
-            Stage::Queued => {
-                controller.execute(id, Effect::Normal).unwrap();
-                if immediate {
-                    controller.deliver(id).unwrap();
-                }
-            }
-            Stage::Executed => controller.deliver(id).unwrap(),
-        }
-    }
-    false
-}
-
 #[test]
 fn async_quarantine_and_private_reset_crash_cuts_never_restore_voting_configuration() {
     let image = damaged();
@@ -319,93 +293,79 @@ fn async_quarantine_and_private_reset_crash_cuts_never_restore_voting_configurat
         .unwrap()
         .to_vec();
     let marker = crate::directory::recovery::recovery_marker(CONFIG).unwrap();
-    for immediate in [false, true] {
-        let mut completed = false;
-        for cut in 0..512 {
-            let (mut controller, io) = setup(image.clone());
-            let directory = drive(&mut controller, repair_directory(io)).unwrap();
-            let done = run_cut(
-                &mut controller,
-                async {
-                    directory
-                        .quarantine_for_recovery(CONFIG)
-                        .await?
-                        .recover_nonvoting(CONFIG, JournalGeneration(3), 4)
-                        .await
-                },
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            assert_eq!(
-                controller
-                    .image()
-                    .bytes(Path::new("/group/segments/1.log"), false)
-                    .unwrap(),
-                original
-            );
-            let configuration = controller
+    every_cut(512, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let directory = drive(&mut controller, repair_directory(io)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            async {
+                directory
+                    .quarantine_for_recovery(CONFIG)
+                    .await?
+                    .recover_nonvoting(CONFIG, JournalGeneration(3), 4)
+                    .await
+            },
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        assert_eq!(
+            controller
                 .image()
-                .bytes(Path::new("/group/CONFIGURATION"), false)
-                .unwrap();
-            if configuration == CONFIG {
-                assert!(!done);
-                let directory = drive(&mut controller, repair_directory(io)).unwrap();
-                assert_eq!(directory.manifest().segments[0].segment_id, 1);
-            } else {
-                assert_eq!(configuration, marker);
-                assert!(drive(&mut controller, open(io.clone(), 9)).is_err());
-                let directory = drive(&mut controller, recovering_directory(io)).unwrap();
-                assert!(matches!(directory.manifest().segments[0].segment_id, 1 | 3));
-            }
-            if done {
-                completed = true;
-                break;
-            }
+                .bytes(Path::new("/group/segments/1.log"), false)
+                .unwrap(),
+            original
+        );
+        let configuration = controller
+            .image()
+            .bytes(Path::new("/group/CONFIGURATION"), false)
+            .unwrap();
+        if configuration == CONFIG {
+            assert!(!done);
+            let directory = drive(&mut controller, repair_directory(io)).unwrap();
+            assert_eq!(directory.manifest().segments[0].segment_id, 1);
+        } else {
+            assert_eq!(configuration, marker);
+            assert!(drive(&mut controller, open(io.clone(), 9)).is_err());
+            let directory = drive(&mut controller, recovering_directory(io)).unwrap();
+            assert!(matches!(directory.manifest().segments[0].segment_id, 1 | 3));
         }
-        assert!(completed);
-    }
+        done
+    });
 }
 
 #[test]
 fn async_recovered_configuration_crash_cuts_select_only_complete_validated_images() {
     let image = replacement();
     let marker = crate::directory::recovery::recovery_marker(CONFIG).unwrap();
-    for immediate in [false, true] {
-        let mut completed = false;
-        for cut in 0..512 {
-            let (mut controller, io) = setup(image.clone());
-            let mut journal = drive(&mut controller, reopen_replacement(io, 3)).unwrap();
-            let authority = publication(&journal);
-            let done = run_cut(
-                &mut controller,
-                journal.publish_recovered_configuration(CONFIG, authority, recovery_limits()),
-                cut,
-                immediate,
-            );
-            drop(journal);
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let configuration = controller
-                .image()
-                .bytes(Path::new("/group/CONFIGURATION"), false)
-                .unwrap();
-            if configuration == CONFIG {
-                let journal = drive(&mut controller, open(io, 9)).unwrap();
-                assert_eq!(journal.accepted_position().unwrap().op_number, 1);
-                assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
-            } else {
-                assert!(!done);
-                assert_eq!(configuration, marker);
-                assert!(drive(&mut controller, open(io.clone(), 9)).is_err());
-                assert!(drive(&mut controller, recovering_directory(io)).is_ok());
-            }
-            if done {
-                completed = true;
-                break;
-            }
+    every_cut(512, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, reopen_replacement(io, 3)).unwrap();
+        let authority = publication(&journal);
+        let done = run_cut(
+            &mut controller,
+            journal.publish_recovered_configuration(CONFIG, authority, recovery_limits()),
+            cut,
+            immediate,
+        );
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let configuration = controller
+            .image()
+            .bytes(Path::new("/group/CONFIGURATION"), false)
+            .unwrap();
+        if configuration == CONFIG {
+            let journal = drive(&mut controller, open(io, 9)).unwrap();
+            assert_eq!(journal.accepted_position().unwrap().op_number, 1);
+            assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
+        } else {
+            assert!(!done);
+            assert_eq!(configuration, marker);
+            assert!(drive(&mut controller, open(io.clone(), 9)).is_err());
+            assert!(drive(&mut controller, recovering_directory(io)).is_ok());
         }
-        assert!(completed);
-    }
+        done
+    });
 }
 
 #[test]

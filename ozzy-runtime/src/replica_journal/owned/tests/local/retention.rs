@@ -96,13 +96,13 @@ fn append(
 /// Run captured cleanup and retirement work and install it, as the shard does
 /// between writes.
 pub(super) fn run_retention_jobs(controller: &mut Controller, journal: &mut OwnedJournal) {
-    if let Some(work) = journal.take_cleanup_work() {
+    if let Some(work) = journal.retention.take_cleanup_work() {
         let done = drive(controller, Box::pin(work.run()));
         journal.complete_cleanup(done);
     }
-    if let Some(work) = journal.take_retirement_work() {
+    if let Some(work) = journal.retention.take_retirement_work() {
         let done = drive(controller, Box::pin(work.run()));
-        journal.complete_retirement(done);
+        journal.retention.complete_retirement(done);
         drive(controller, journal.finish_retirement())
             .unwrap()
             .unwrap();
@@ -349,7 +349,7 @@ fn a_cached_release_index_does_not_pin_retired_segments_past_cleanup_beside_writ
     // A release after a restart caches an index that pins every segment.
     let limits = journal.recovery.index;
     let index = drive(&mut controller, journal.journal.retry_snapshot(limits)).unwrap();
-    journal.held.as_mut().unwrap().indexes.release = Some(index);
+    journal.delayed.held_mut().unwrap().indexes.release = Some(index);
     limit_bytes(&mut controller, &mut journal, &mut driver, 65536);
     let retired = config.root.join("segments/1.log");
     for _ in 0..4 {
@@ -689,12 +689,12 @@ fn capture_cleanup_beside_writes(
     };
     // The first pass after opening sweeps while holding the journal.
     turn(controller, &mut journal, &driver);
-    assert!(!journal.cleaning());
+    assert!(!journal.retention.cleaning());
     roll(controller, &mut journal);
     let stale = config.root.join("segments/0.log");
     super::super::maintenance::orphan(controller, io, stale.clone());
     turn(controller, &mut journal, &driver);
-    assert!(journal.cleaning());
+    assert!(journal.retention.cleaning());
     (journal, driver, stale)
 }
 
@@ -702,17 +702,17 @@ fn capture_cleanup_beside_writes(
 fn cleanup_runs_beside_appends_and_a_roll() {
     let (mut controller, io) = setup();
     let (mut journal, mut driver, stale) = capture_cleanup_beside_writes(&mut controller, &io);
-    let work = journal.take_cleanup_work().unwrap();
+    let work = journal.retention.take_cleanup_work().unwrap();
     // Admission, writes, and a roll continue while the captured pass waits.
     append(&mut controller, &mut journal, &mut driver, 12, 1, 1);
     roll(&mut controller, &mut journal);
     let active = journal.journal.ready().unwrap().manifest().segments.clone();
     let bytes = controller.image().bytes(&stale, false).unwrap().len() as u64;
-    let reclaimed = journal.reclaimed();
+    let reclaimed = journal.retention.reclaimed.clone();
     let before = reclaimed.bytes();
     let done = drive(&mut controller, Box::pin(work.run()));
     journal.complete_cleanup(done);
-    assert!(!journal.cleaning());
+    assert!(!journal.retention.cleaning());
     assert!(!journal.is_faulted());
     assert!(!controller.image().exists(&stale, false));
     assert!(reclaimed.bytes() >= before + bytes);
@@ -736,7 +736,7 @@ fn cleanup_runs_beside_appends_and_a_roll() {
 fn a_failed_cleanup_job_fences_the_owner() {
     let (mut controller, io) = setup();
     let (mut journal, _driver, stale) = capture_cleanup_beside_writes(&mut controller, &io);
-    let work = journal.take_cleanup_work().unwrap();
+    let work = journal.retention.take_cleanup_work().unwrap();
     let done = drive_except(&mut controller, Box::pin(work.run()), None, |operation| {
         if matches!(operation, Operation::RemoveFile { .. }) {
             Effect::FailAfter(std::io::ErrorKind::Other)
@@ -746,7 +746,7 @@ fn a_failed_cleanup_job_fences_the_owner() {
     });
     journal.complete_cleanup(done);
     assert!(journal.is_faulted());
-    assert!(!journal.cleaning());
+    assert!(!journal.retention.cleaning());
     // The removal may have happened; only its directory sync is uncertain.
     let _ = controller.image().exists(&stale, false);
 }

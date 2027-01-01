@@ -1,43 +1,14 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationKind, OperationLimits,
-    canonical_body_digest, encode_operation_body,
-};
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, OperationId, RequestId};
+use ozzy_journal::operation::{CanonicalOperation, OperationKind, canonical_body_digest};
+use ozzy_proto::RequestId;
 use ozzy_replication::flow::{Channel, FlowError, ReceiveEpoch, Receiver};
 use ozzy_replication::wire::{
     self, FlowMessage, FlowProbe, FlowState, Operation, PeerBinding, Prepare, ReplicaMessage,
     WireError, WireLimits,
 };
-use ozzy_replication::{Configuration, Digest, PipelineLimits, Prefix};
+use ozzy_replication::{Digest, PipelineLimits, Prefix};
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
-fn session() -> LinkSessionId {
-    LinkSessionId::from_bytes([9; 16])
-}
-fn epoch() -> ReceiveEpoch {
-    ReceiveEpoch::new(20).unwrap()
-}
+use crate::fixture::{barrier_body, configuration, epoch, node, session};
+
 fn binding(peer: u8) -> PeerBinding {
     PeerBinding::new(configuration(), node(peer), session()).unwrap()
 }
@@ -176,17 +147,7 @@ fn only_the_matching_live_probe_can_authorize_opening_a_reported_epoch() {
 }
 
 fn bodies() -> Vec<Vec<u8>> {
-    [12, 13]
-        .map(|value| {
-            encode_operation_body(
-                &OperationBody::Barrier(Barrier {
-                    operation_id: OperationId::from_bytes([value; 16]),
-                }),
-                OperationLimits::default(),
-            )
-            .unwrap()
-        })
-        .into()
+    [12, 13].map(barrier_body).into()
 }
 fn operations(bodies: &[Vec<u8>]) -> Vec<Operation<'_>> {
     let mut previous = Prefix::GENESIS;
@@ -211,18 +172,22 @@ fn operations(bodies: &[Vec<u8>]) -> Vec<Operation<'_>> {
         .collect()
 }
 
-#[test]
-fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
-    let bodies = bodies();
-    let ops = operations(&bodies);
-    let prepare = Prepare {
+/// A PREPARE of these operations, with nothing committed.
+fn prepare<'a>(operations: &'a [wire::Operation<'a>]) -> Prepare<'a> {
+    Prepare {
         scope: configuration().scope(),
         committed: Prefix::GENESIS,
-        operations: &ops,
-    };
-    let mut metadata = [0xff; 512];
-    let mut payload = [0xff; 64];
-    let encoded = wire::encode_flow_prepare(
+        operations,
+    }
+}
+
+/// Encodes a PREPARE of broker 0 for the receive epoch.
+fn encode(
+    prepare: Prepare<'_>,
+    metadata: &mut [u8],
+    payload: &mut [u8],
+) -> Result<wire::Encoded, WireError> {
+    wire::encode_flow_prepare(
         wire::EncodeContext {
             sender: node(0),
             session: session(),
@@ -230,10 +195,18 @@ fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
         },
         epoch(),
         prepare,
-        &mut metadata,
-        &mut payload,
+        metadata,
+        payload,
     )
-    .unwrap();
+}
+
+#[test]
+fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
+    let bodies = bodies();
+    let ops = operations(&bodies);
+    let mut metadata = [0xff; 512];
+    let mut payload = [0xff; 64];
+    let encoded = encode(prepare(&ops), &mut metadata, &mut payload).unwrap();
     assert_eq!(encoded.header[5], 0x51);
     assert_eq!(encoded.metadata_bytes, 180 + 2 * 86);
     assert_eq!(&metadata[80..96], &epoch().get().to_be_bytes());
@@ -266,25 +239,9 @@ fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
 fn wrong_epoch_is_rejected_before_body_hashing() {
     let bodies = bodies();
     let ops = operations(&bodies);
-    let prepare = Prepare {
-        scope: configuration().scope(),
-        committed: Prefix::GENESIS,
-        operations: &ops,
-    };
     let mut metadata = [0xff; 512];
     let mut payload = [0xff; 64];
-    let encoded = wire::encode_flow_prepare(
-        wire::EncodeContext {
-            sender: node(0),
-            session: session(),
-            limits: WireLimits::default(),
-        },
-        epoch(),
-        prepare,
-        &mut metadata,
-        &mut payload,
-    )
-    .unwrap();
+    let encoded = encode(prepare(&ops), &mut metadata, &mut payload).unwrap();
     payload[0] ^= 1;
     for peer in [
         binding(0),
@@ -491,25 +448,9 @@ fn flow_report_rejects_impossible_credit_receipt_and_epoch_fields() {
 fn credited_prepare_rejects_truncated_extended_and_empty_batches_atomically() {
     let bodies = bodies();
     let ops = operations(&bodies);
-    let prepare = Prepare {
-        scope: configuration().scope(),
-        committed: Prefix::GENESIS,
-        operations: &ops,
-    };
     let mut metadata = [0xff; 512];
     let mut payload = [0xff; 64];
-    let encoded = wire::encode_flow_prepare(
-        wire::EncodeContext {
-            sender: node(0),
-            session: session(),
-            limits: WireLimits::default(),
-        },
-        epoch(),
-        prepare,
-        &mut metadata,
-        &mut payload,
-    )
-    .unwrap();
+    let encoded = encode(prepare(&ops), &mut metadata, &mut payload).unwrap();
     for length in 0..=encoded.metadata_bytes + 1 {
         if length == encoded.metadata_bytes {
             continue;
@@ -529,38 +470,9 @@ fn credited_prepare_rejects_truncated_extended_and_empty_batches_atomically() {
         );
     }
     let before = (metadata, payload);
-    assert!(
-        wire::encode_flow_prepare(
-            wire::EncodeContext {
-                sender: node(0),
-                session: session(),
-                limits: WireLimits::default()
-            },
-            epoch(),
-            Prepare {
-                operations: &[],
-                ..prepare
-            },
-            &mut metadata,
-            &mut payload
-        )
-        .is_err()
-    );
+    assert!(encode(prepare(&[]), &mut metadata, &mut payload).is_err());
     assert_eq!((metadata, payload), before);
-    assert!(
-        wire::encode_flow_prepare(
-            wire::EncodeContext {
-                sender: node(0),
-                session: session(),
-                limits: WireLimits::default()
-            },
-            epoch(),
-            prepare,
-            &mut metadata[..100],
-            &mut payload
-        )
-        .is_err()
-    );
+    assert!(encode(prepare(&ops), &mut metadata[..100], &mut payload).is_err());
     assert_eq!((metadata, payload), before);
 }
 

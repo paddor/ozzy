@@ -136,6 +136,26 @@ pub(super) struct SharedReaders {
     grants: Option<grants::Granted>,
 }
 
+/// A buffer for one read at a time, of the size that `config` allows. `wake` is
+/// called when a reader gives it back.
+fn read_buffer(
+    journal: &mut ReplicaJournal,
+    config: SharedReaderConfig,
+    wake: &Arc<AtomicWaker>,
+) -> Result<PartitionReadBuffer, ActorError> {
+    let max_payload_bytes = config.limits.envelope.max_payload_bytes;
+    let buffer = journal.lease_append_buffer_with_limits(PipelineLimits {
+        max_operations: 1,
+        max_body_bytes: max_payload_bytes,
+    })?;
+    let limits = PartitionReadLimits {
+        max_records: config.limits.max_records,
+        max_parts: config.limits.max_parts,
+        max_payload_bytes,
+    };
+    Ok(PartitionReadBuffer::new(buffer, limits, wake.clone()))
+}
+
 impl std::fmt::Debug for SharedReaders {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SharedReaders")
@@ -165,20 +185,8 @@ impl SharedReaders {
         {
             return Err(ActorError::Limits);
         }
-        let buffer = journal.lease_append_buffer_with_limits(PipelineLimits {
-            max_operations: 1,
-            max_body_bytes: config.limits.envelope.max_payload_bytes,
-        })?;
         let wake = Arc::new(AtomicWaker::new());
-        let pool = PartitionReadBuffer::new(
-            buffer,
-            PartitionReadLimits {
-                max_records: config.limits.max_records,
-                max_parts: config.limits.max_parts,
-                max_payload_bytes: config.limits.envelope.max_payload_bytes,
-            },
-            wake.clone(),
-        );
+        let pool = read_buffer(journal, config, &wake)?;
         let publication =
             publication::Publication::new(journal, config, buffers.clone(), wake.clone())?;
         Ok(Self {

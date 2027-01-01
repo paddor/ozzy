@@ -166,6 +166,46 @@ async fn open(io: Local, generation: u128) -> Result<Journal, DirectoryError> {
     )
     .await
 }
+/// Calls `crash_at` with one cut after the other, until the work that it cuts
+/// off ends before the cut. It says whether it did. Once with each completion
+/// delivered right after its job ran, and once a step later.
+fn every_cut(most: usize, mut crash_at: impl FnMut(usize, bool) -> bool) {
+    for immediate in [true, false] {
+        assert!(
+            (0..most).any(|cut| crash_at(cut, immediate)),
+            "the work did not end within {most} steps"
+        );
+    }
+}
+
+/// Runs `future` for `cut` steps. Each runs the oldest storage job, or delivers
+/// its completion: in the same step, if `immediate`. `true` once it ended.
+fn run_cut<T, E: std::fmt::Debug>(
+    controller: &mut Controller,
+    future: impl std::future::Future<Output = Result<T, E>>,
+    cut: usize,
+    immediate: bool,
+) -> bool {
+    let mut future = std::pin::pin!(future);
+    for _ in 0..cut {
+        if let Poll::Ready(result) = poll(future.as_mut()) {
+            result.unwrap();
+            return true;
+        }
+        let (id, stage) = controller.jobs()[0];
+        match stage {
+            Stage::Queued => {
+                controller.execute(id, Effect::Normal).unwrap();
+                if immediate {
+                    controller.deliver(id).unwrap();
+                }
+            }
+            Stage::Executed => controller.deliver(id).unwrap(),
+        }
+    }
+    false
+}
+
 fn baseline() -> Image {
     let (mut controller, io) = setup(Image::default());
     let mut journal = drive(
@@ -314,56 +354,35 @@ async fn open_real(path: &Path, io: Local, generation: u128, limits: Limits) -> 
 #[test]
 fn every_roll_execution_and_observation_cut_recovers_confirmed_history() {
     let image = baseline();
-    for immediate_delivery in [false, true] {
-        let mut finished = false;
-        for cut in 0..200 {
-            let (mut controller, io) = setup(image.clone());
-            let mut journal = drive(&mut controller, open(io, 2)).unwrap();
-            let done = {
-                let mut future = std::pin::pin!(journal.roll_active(32768, 4));
-                let mut done = false;
-                for _ in 0..cut {
-                    if let Poll::Ready(result) = poll(future.as_mut()) {
-                        result.unwrap();
-                        done = true;
-                        break;
-                    }
-                    let (id, stage) = controller.jobs()[0];
-                    match stage {
-                        Stage::Queued => {
-                            controller.execute(id, Effect::Normal).unwrap();
-                            if immediate_delivery {
-                                controller.deliver(id).unwrap();
-                            }
-                        }
-                        Stage::Executed => controller.deliver(id).unwrap(),
-                    }
-                }
-                done
-            };
-            if cut != 0 && !done {
-                assert!(journal.is_faulted());
-            }
-            drop(journal);
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let journal = drive(&mut controller, open(io, 3)).unwrap();
-            assert_eq!(journal.accepted_position().unwrap().op_number, 1);
-            assert!([1, 2].contains(&journal.manifest.segments.len()));
-            let mut replayed = Vec::new();
-            drive(
-                &mut controller,
-                steps::replay(&journal, |operation| replayed.push(operation.op_number)),
-            )
-            .unwrap();
-            assert_eq!(replayed, [1]);
-            if done {
-                assert_eq!(journal.manifest.segments.len(), 2);
-                finished = true;
-                break;
-            }
+    every_cut(200, |cut, immediate_delivery| {
+        let (mut controller, io) = setup(image.clone());
+        let mut journal = drive(&mut controller, open(io, 2)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            journal.roll_active(32768, 4),
+            cut,
+            immediate_delivery,
+        );
+        if cut != 0 && !done {
+            assert!(journal.is_faulted());
         }
-        assert!(finished, "roll did not finish within test cut bound");
-    }
+        drop(journal);
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 3)).unwrap();
+        assert_eq!(journal.accepted_position().unwrap().op_number, 1);
+        assert!([1, 2].contains(&journal.manifest.segments.len()));
+        let mut replayed = Vec::new();
+        drive(
+            &mut controller,
+            steps::replay(&journal, |operation| replayed.push(operation.op_number)),
+        )
+        .unwrap();
+        assert_eq!(replayed, [1]);
+        if done {
+            assert_eq!(journal.manifest.segments.len(), 2);
+        }
+        done
+    });
 }
 
 #[test]

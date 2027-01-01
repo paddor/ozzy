@@ -276,15 +276,7 @@ impl Repair {
                 bytes = 0;
             }
             bytes += entry.body.len();
-            chunk.push(CanonicalOperation {
-                group_id: entry.group_id,
-                configuration_epoch: entry.configuration_epoch,
-                original_view: entry.original_view,
-                op_number: entry.op_number,
-                previous_digest: entry.previous_digest,
-                kind: entry.kind,
-                body: &entry.body,
-            });
+            chunk.push(entry.canonical());
         }
         if !chunk.is_empty() {
             writer

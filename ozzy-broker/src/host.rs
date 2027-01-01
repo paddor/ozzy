@@ -27,26 +27,7 @@ pub fn host_resources() -> Result<HostResources, StartupError> {
         if !affinity.is_set(cpu) {
             continue;
         }
-        let mut node = None;
-        let directory = format!("/sys/devices/system/cpu/cpu{cpu}");
-        match fs::read_dir(&directory) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|error| StartupError::Host(error.to_string()))?;
-                    if let Some(value) = entry.file_name().to_string_lossy().strip_prefix("node") {
-                        let value = value
-                            .parse::<u32>()
-                            .map_err(|error| StartupError::Host(error.to_string()))?;
-                        if node.replace(value).is_some() {
-                            return Err(StartupError::Host("ambiguous CPU NUMA node".to_owned()));
-                        }
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(StartupError::Host(error.to_string())),
-        }
-        cpus.insert(cpu as u32, node);
+        cpus.insert(cpu as u32, numa_node(cpu)?);
     }
     Ok(HostResources {
         cpus,
@@ -55,6 +36,32 @@ pub fn host_resources() -> Result<HostResources, StartupError> {
         open_files: open_files(),
         linux_aio: true,
     })
+}
+
+/// The memory node that `cpu` belongs to. None on a host that names none.
+#[cfg(target_os = "linux")]
+fn numa_node(cpu: usize) -> Result<Option<u32>, StartupError> {
+    let failed = |error: String| StartupError::Host(error);
+    let entries = match std::fs::read_dir(format!("/sys/devices/system/cpu/cpu{cpu}")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error.to_string())),
+    };
+    let mut node = None;
+    for entry in entries {
+        let name = entry
+            .map_err(|error| failed(error.to_string()))?
+            .file_name();
+        if let Some(number) = name.to_string_lossy().strip_prefix("node") {
+            let number = number
+                .parse::<u32>()
+                .map_err(|error| failed(error.to_string()))?;
+            if node.replace(number).is_some() {
+                return Err(failed("ambiguous CPU NUMA node".to_owned()));
+            }
+        }
+    }
+    Ok(node)
 }
 
 /// How many files this process may have open once [`raise_open_files`] ran.

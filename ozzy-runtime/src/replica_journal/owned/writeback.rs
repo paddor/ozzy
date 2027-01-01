@@ -375,7 +375,10 @@ impl OwnedJournal {
             .ok_or(JournalError::AppendMismatch)?
             .install_prepared_group(plan)?;
         self.dedup.install(dedup)?;
-        self.admit_held(&append)?;
+        let images = self.standing.images().ok_or(JournalError::AppendMismatch)?;
+        let references = &self.journal.readable()?.manifest().segments;
+        self.delayed
+            .admit(&append, images, references, self.limits.operations)?;
         self.tail
             .accept(append.prepared.iter().map(|op| op.prefix()));
         self.writeback.operations += append.prepared.len();

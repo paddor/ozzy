@@ -8,7 +8,7 @@
 //! the first passes after opening sweep every class exclusively instead.
 
 use super::super::{JournalError, OwnedJournal, StorageCleanup};
-use super::{Reclaimed, job::Job};
+use super::job::Job;
 use crate::profiling::{Event, Stage};
 use ozzy_journal_segment::{CheckpointReference, SegmentReference, UnselectedFiles};
 use ozzy_proto::CheckpointId;
@@ -38,7 +38,7 @@ pub(super) struct Owed {
 /// One cleanup pass over a captured selection. It borrows no journal owner.
 #[derive(Debug)]
 pub(in crate::replica_journal) struct CleanupWork {
-    attempt: u64,
+    pub(super) attempt: u64,
     files: UnselectedFiles,
     /// Segments and their indexes are owed a pass.
     sources: bool,
@@ -195,7 +195,7 @@ impl OwnedJournal {
     /// Capture the selection for a cleanup job beside later writes.
     fn capture_cleanup(&mut self, owed: Owed) -> Result<(), JournalError> {
         if owed.sources {
-            super::super::maintenance::drop_held_indexes(&mut self.held);
+            self.delayed.drop_indexes();
         }
         // A store that wants no spare yet keeps no retired segment as one.
         let discard = !self.spare_due(self.journal.ready()?);
@@ -250,11 +250,6 @@ impl OwnedJournal {
         Ok(())
     }
 
-    /// Captured cleanup work for the shard to run as a job.
-    pub(in crate::replica_journal) fn take_cleanup_work(&mut self) -> Option<CleanupWork> {
-        self.retention.cleaning.start(|work| work.attempt)
-    }
-
     /// Install a finished pass. A failed one fences this owner: it may have
     /// stopped between unlinking a file and syncing its directory.
     pub(in crate::replica_journal) fn complete_cleanup(&mut self, done: CleanupDone) {
@@ -279,22 +274,12 @@ impl OwnedJournal {
     /// manifest. Objects a reader pins wait for the next selection.
     pub(super) fn cleanup_pending(&self) -> Result<bool, JournalError> {
         let generation = self.journal.ready()?.manifest().generation;
-        Ok(self.cleaning()
+        Ok(self.retention.cleaning()
             || self.retention.left_checkpoint
             || self
                 .retention
                 .cleaned
                 .as_ref()
                 .is_none_or(|cleaned| cleaned.generation != generation))
-    }
-
-    /// The count of file bytes that cleanup removed since this owner opened.
-    pub(in crate::replica_journal) fn reclaimed(&self) -> Reclaimed {
-        self.retention.reclaimed.clone()
-    }
-
-    /// Whether a cleanup pass is captured or running.
-    pub(in crate::replica_journal) fn cleaning(&self) -> bool {
-        self.retention.cleaning.busy()
     }
 }

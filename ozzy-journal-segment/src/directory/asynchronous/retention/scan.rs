@@ -14,6 +14,14 @@ pub(super) struct Summary {
     pub(super) below_floors: bool,
 }
 
+impl Summary {
+    /// The segment holds something that was appended at `millis`.
+    fn aged_to(&mut self, millis: u64) {
+        let newest = &mut self.segment.newest_append_millis;
+        *newest = Some(newest.unwrap_or(0).max(millis));
+    }
+}
+
 impl Journal {
     /// Resident scratch and decode reservation for one maintenance scan.
     /// Independent of segment capacity; physical jobs retain separate admission.
@@ -102,13 +110,7 @@ fn fold_retention(
                 decode_carry_batch(&operation.body, limits)?
             };
             if partition == Some(batch.summary.partition) {
-                result.segment.newest_append_millis = Some(
-                    result
-                        .segment
-                        .newest_append_millis
-                        .unwrap_or(0)
-                        .max(batch.append_timestamp_millis),
-                );
+                result.aged_to(batch.append_timestamp_millis);
             }
             return Ok(());
         }
@@ -124,13 +126,7 @@ fn fold_retention(
         // Like the active segment's read index, count only stored records.
         if partition == Some(batch.summary.partition) && batch.summary.record_count != 0 {
             result.segment.record_end = result.segment.record_end.max(Offset::new(end));
-            result.segment.newest_append_millis = Some(
-                result
-                    .segment
-                    .newest_append_millis
-                    .unwrap_or(0)
-                    .max(batch.append_timestamp_millis),
-            );
+            result.aged_to(batch.append_timestamp_millis);
         }
         if let Some((floors, _)) = floors {
             result.below_floors &= batch.summary.record_count == 0

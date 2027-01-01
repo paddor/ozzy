@@ -3,14 +3,20 @@
 use super::*;
 use futures::{StreamExt as _, stream::FuturesUnordered};
 
-#[tokio::test(flavor = "current_thread")]
-async fn publication_gap_starts_replay_without_waiting_for_refresh() {
-    tokio::time::timeout(Duration::from_secs(10), Box::pin(publication_gap()))
-        .await
-        .unwrap();
+/// A reader of one partition that took its first record from a published frame,
+/// so that it holds no replay subscription. What the broker would send it for
+/// the other records is held back.
+struct LiveReader {
+    harness: Harness,
+    links: BrokerLinks,
+    clock: SdkClock,
+    writer: SharedTopicWriter,
+    reader: TopicReader,
+    primary: NodeId,
+    source: reader::Source,
 }
 
-async fn publication_gap() {
+async fn live_reader(records: u8) -> LiveReader {
     let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
     harness.publish = false;
     harness.readers.hold_records = true;
@@ -22,7 +28,7 @@ async fn publication_gap() {
         )
         .await
         .unwrap();
-    for n in 0..3 {
+    for n in 0..records {
         let pending = writer
             .send(
                 RecordInput::copy_from_slice(MessageId::from_bytes([50 + n; 16]), &[n; 8]),
@@ -40,7 +46,6 @@ async fn publication_gap() {
         partition: multiple::incarnation(0),
         owner_epoch: 1,
     };
-    // Establish and then retire the initial replay subscription using PUB.
     wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
     let first = publication(authority.primary, source, 0, &[(50, 0)], harness.wire);
     links
@@ -51,11 +56,39 @@ async fn publication_gap() {
     drop(record);
     repeat_publication(&links, &mut reader, authority.primary, &first).await;
     wait_for_request(&mut harness, &mut reader, Opcode::Unsubscribe).await;
+    LiveReader {
+        harness,
+        links,
+        clock,
+        writer,
+        reader,
+        primary: authority.primary,
+        source,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn publication_gap_starts_replay_without_waiting_for_refresh() {
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(publication_gap()))
+        .await
+        .unwrap();
+}
+
+async fn publication_gap() {
+    let LiveReader {
+        mut harness,
+        links,
+        clock,
+        writer,
+        mut reader,
+        primary,
+        source,
+    } = live_reader(3).await;
     harness.readers.hold_records = false;
     links
         .inject_reader_publication(
-            authority.primary,
-            &publication(authority.primary, source, 2, &[(52, 2)], harness.wire),
+            primary,
+            &publication(primary, source, 2, &[(52, 2)], harness.wire),
         )
         .await;
     let mut repaired = None;
@@ -481,60 +514,22 @@ async fn try_next_takes_each_received_frame_without_waiting() {
 }
 
 async fn received_frames() {
-    let (mut harness, links, _, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
-    harness.publish = false;
-    harness.readers.hold_records = true;
-    let mut writer = open_writer(&mut harness, &links).await;
-    let mut reader = harness
-        .drive(
-            TopicReader::open(links.clone(), "orders", TopicReaderConfig::default()),
-            true,
-        )
-        .await
-        .unwrap();
-    for n in 0..4 {
-        let pending = writer
-            .send(
-                RecordInput::copy_from_slice(MessageId::from_bytes([50 + n; 16]), &[n; 8]),
-                None,
-            )
-            .await
-            .unwrap();
-        harness.drive(pending.confirmed(), true).await.unwrap();
-    }
-    let source = reader::Source {
-        authority: Authority {
-            group_id: harness.groups[0],
-            ..authority.authority
-        },
-        partition: multiple::incarnation(0),
-        owner_epoch: 1,
-    };
-    // A run of live frames retires the replay subscription.
-    wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
-    let first = publication(authority.primary, source, 0, &[(50, 0)], harness.wire);
-    links
-        .inject_reader_publication(authority.primary, &first)
-        .await;
-    let record = harness.drive(reader.next(), true).await.unwrap();
-    assert_eq!(record.offset, Offset::ZERO);
-    drop(record);
-    repeat_publication(&links, &mut reader, authority.primary, &first).await;
-    wait_for_request(&mut harness, &mut reader, Opcode::Unsubscribe).await;
+    let LiveReader {
+        mut harness,
+        links,
+
+        writer,
+        mut reader,
+        primary,
+        source,
+        ..
+    } = live_reader(4).await;
     // Each further frame is received while nobody polls the reader, and
     // is ready without a broker turn or a wait. The link queues one frame
     // per subscription, so they come one at a time.
     for n in 1..4_u8 {
-        let frame = publication(
-            authority.primary,
-            source,
-            u64::from(n),
-            &[(50 + n, n)],
-            harness.wire,
-        );
-        links
-            .inject_reader_publication(authority.primary, &frame)
-            .await;
+        let frame = publication(primary, source, u64::from(n), &[(50 + n, n)], harness.wire);
+        links.inject_reader_publication(primary, &frame).await;
         let record = reader
             .try_next()
             .unwrap()

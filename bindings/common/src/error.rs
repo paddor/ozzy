@@ -1,5 +1,7 @@
 //! Binding failures, classified so every language maps them to the same kinds.
 
+use ozzy::TopicReaderError;
+
 /// A failure each binding maps to its own error types.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -15,6 +17,15 @@ impl Error {
     /// An SDK failure from any SDK error.
     pub fn sdk(error: impl std::fmt::Display) -> Self {
         Self::Sdk(error.to_string())
+    }
+}
+
+impl From<TopicReaderError> for Error {
+    fn from(error: TopicReaderError) -> Self {
+        match error {
+            TopicReaderError::Closed => Self::Closed("consumer is closed"),
+            error => Self::sdk(error),
+        }
     }
 }
 

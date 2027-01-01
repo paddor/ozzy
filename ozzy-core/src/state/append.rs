@@ -1,8 +1,9 @@
 //! Append admission for materialized records and validated metadata.
 
 use super::{
-    AppendCursor, CanonicalState, Mutation, Offset, PartitionIncarnation, ProducerSequence,
-    StateError, TransitionPlan, require_id,
+    AppendCursor, CanonicalPartition, CanonicalProducer, CanonicalState, Mutation, Offset,
+    PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence, StateError, TransitionPlan,
+    require_id,
 };
 use ahash::AHashSet as HashSet;
 use ozzy_journal::operation::{
@@ -193,15 +194,12 @@ impl CanonicalState {
         if is_owner_batch(&batch) {
             return owner_coordinates(partition, batch);
         }
-        let producer = partition
-            .producer(batch.producer_id)
-            .ok_or(StateError::ProducerMismatch)?;
-        if batch.producer_epoch != producer.producer_epoch {
-            return Err(StateError::ProducerEpochMismatch);
-        }
-        if batch.first_sequence != producer.next_producer_sequence {
-            return Err(StateError::ProducerSequenceMismatch);
-        }
+        let producer = next_producer(
+            partition,
+            batch.producer_id,
+            batch.producer_epoch,
+            batch.first_sequence,
+        )?;
         if batch.first_offset != partition.next_offset {
             return Err(StateError::OffsetMismatch);
         }
@@ -280,6 +278,26 @@ impl CanonicalState {
     }
 }
 
+/// The session of `producer`, whose next batch must have `epoch` and start at
+/// `sequence`.
+pub(super) fn next_producer(
+    partition: &CanonicalPartition,
+    producer: ProducerId,
+    epoch: ProducerEpoch,
+    sequence: ProducerSequence,
+) -> Result<&CanonicalProducer, StateError> {
+    let session = partition
+        .producer(producer)
+        .ok_or(StateError::ProducerMismatch)?;
+    if epoch != session.producer_epoch {
+        return Err(StateError::ProducerEpochMismatch);
+    }
+    if sequence != session.next_producer_sequence {
+        return Err(StateError::ProducerSequenceMismatch);
+    }
+    Ok(session)
+}
+
 /// An owner batch names no producer. Its one writer is fenced by view and
 /// offset instead of a producer session.
 pub(super) fn is_owner_batch(batch: &AppendBatchSummary) -> bool {
@@ -291,7 +309,7 @@ pub(super) fn is_owner_batch(batch: &AppendBatchSummary) -> bool {
 /// An owner batch starts at the next offset of a partition without delay or
 /// deduplication. It keeps no producer state and no retry span.
 fn owner_coordinates(
-    partition: &super::CanonicalPartition,
+    partition: &CanonicalPartition,
     batch: AppendBatchSummary,
 ) -> Result<AppendCursor, StateError> {
     if partition.delay.is_some() || partition.dedup_window_millis.is_some() {

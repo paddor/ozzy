@@ -116,14 +116,7 @@ impl OwnedJournal {
         buffer: AppendBuffer,
     ) -> Result<FetchedHistory, JournalError> {
         self.healthy()?;
-        if request.scope != self.scope
-            || !self.arenas.pool().owns(&buffer)
-            || !buffer.is_empty()
-            || request.max_operations == 0
-            || request.max_body_bytes == 0
-            || request.max_operations as usize > buffer.limits().max_operations
-            || request.max_body_bytes as usize > buffer.limits().max_body_bytes
-        {
+        if request.scope != self.scope || !self.arenas.pool().fits(&buffer, request.limits()) {
             return Err(JournalError::HistorySourceMismatch);
         }
         let result = if let Some(run) = served::run(self, &request).await {

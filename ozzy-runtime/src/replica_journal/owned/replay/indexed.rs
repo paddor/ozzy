@@ -6,7 +6,6 @@
 
 use super::{AppendBuffer, FetchedHistory, JournalError, PipelineLimits};
 use crate::replica_journal::{history::Empty, owned::history::retained_predecessor};
-use ozzy_journal::operation::CanonicalOperation;
 use ozzy_journal_segment::{
     GroupJournal, HistoryError, JournalIndexError, JournalPartitionIndex, OperationRun,
     OperationRunLimits, WRITE_GROUP_ALIGNMENT,
@@ -100,15 +99,7 @@ pub(in crate::replica_journal::owned) async fn fetch(
     }
     let mut end = request.predecessor;
     for operation in &operations[..count] {
-        buffer.push(CanonicalOperation {
-            group_id: operation.group_id,
-            configuration_epoch: operation.configuration_epoch,
-            original_view: operation.original_view,
-            op_number: operation.op_number,
-            previous_digest: operation.previous_digest,
-            kind: operation.kind,
-            body: operation.body.as_ref(),
-        })?;
+        buffer.push(operation.canonical())?;
         buffer.body_digests.push(operation.body_digest);
         end = Prefix {
             op: OpNumber(operation.op_number),

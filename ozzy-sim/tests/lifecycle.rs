@@ -1,34 +1,12 @@
 //! Complete driver lifecycle over bounded deterministic transport and disk adapters.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "simulation test support"
-)]
 
-#[path = "support/lifecycle.rs"]
-mod model;
-
-#[path = "support/lifecycle/availability.rs"]
 mod availability;
-
-#[path = "support/lifecycle/lost_state.rs"]
-mod lost_state;
-
-#[path = "support/lifecycle/storage_faults.rs"]
-mod storage_faults;
-
-#[path = "support/lifecycle/storage_schedule.rs"]
-mod storage_schedule;
-
-#[path = "support/lifecycle/storage_repair.rs"]
-mod storage_repair;
-
-#[path = "support/lifecycle/churn.rs"]
 mod churn;
+mod lost_state;
+mod model;
+mod storage_faults;
+mod storage_repair;
+mod storage_schedule;
 
 use model::{Cluster, DiskAction};
 use ozzy_replication::wire::{Control, FlowMessage, ReplicaMessage};

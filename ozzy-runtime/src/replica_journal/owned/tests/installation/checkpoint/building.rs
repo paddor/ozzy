@@ -38,14 +38,19 @@ fn a_copy_abandons_a_checkpoint_of_its_own() {
         lagging.clean();
         lagging.roll();
         lagging.begin_retirement();
-        let work = lagging.copy.journal.take_retirement_work().unwrap();
+        let work = lagging
+            .copy
+            .journal
+            .retention
+            .take_retirement_work()
+            .unwrap();
         let mut build = Box::pin(work.run());
         let written = (built != Built::BeforeInstallation)
             .then(|| begin_to_write(&mut lagging.controller, build.as_mut()));
         let mut build = Some(build);
         let mut end = |lagging: &mut Lagging| {
             let done = drive(&mut lagging.controller, build.take().unwrap());
-            lagging.copy.journal.complete_retirement(done);
+            lagging.copy.journal.retention.complete_retirement(done);
         };
         if written.is_none() {
             end(&mut lagging);
@@ -61,7 +66,7 @@ fn a_copy_abandons_a_checkpoint_of_its_own() {
         if built == Built::BeforeCleanup {
             end(&mut lagging);
         }
-        assert!(!lagging.copy.journal.retiring());
+        assert!(!lagging.copy.journal.retention.retiring());
         lagging.activate(&offer, &installed.unwrap().unwrap());
         if built == Built::AfterCleanup {
             lagging.clean();
@@ -135,7 +140,12 @@ fn a_view_change_abandons_a_checkpoint_of_its_own() {
         lagging.clean();
         lagging.roll();
         lagging.begin_retirement();
-        let work = lagging.copy.journal.take_retirement_work().unwrap();
+        let work = lagging
+            .copy
+            .journal
+            .retention
+            .take_retirement_work()
+            .unwrap();
         let mut build = Box::pin(work.run());
         begin_to_write(&mut lagging.controller, build.as_mut());
         lagging.keep_log();
@@ -143,7 +153,7 @@ fn a_view_change_abandons_a_checkpoint_of_its_own() {
             lagging.clean();
         }
         let done = drive(&mut lagging.controller, build);
-        lagging.copy.journal.complete_retirement(done);
+        lagging.copy.journal.retention.complete_retirement(done);
         assert_eq!(lagging.names("checkpoints").len(), 1);
         lagging.clean();
         assert_eq!(lagging.names("checkpoints"), [""; 0], "{built:?}");
@@ -159,7 +169,12 @@ fn an_abandoned_build_without_room_leaves_nothing() {
     lagging.clean();
     lagging.roll();
     lagging.begin_retirement();
-    let work = lagging.copy.journal.take_retirement_work().unwrap();
+    let work = lagging
+        .copy
+        .journal
+        .retention
+        .take_retirement_work()
+        .unwrap();
     let mut build = Box::pin(work.run());
     begin_to_write(&mut lagging.controller, build.as_mut());
     lagging.keep_log();
@@ -170,7 +185,7 @@ fn an_abandoned_build_without_room_leaves_nothing() {
         }
         Effect::Normal
     });
-    lagging.copy.journal.complete_retirement(done);
+    lagging.copy.journal.retention.complete_retirement(done);
     lagging.clean();
     assert_eq!(lagging.names("staging"), [""; 0]);
     assert_eq!(lagging.names("checkpoints"), [""; 0]);

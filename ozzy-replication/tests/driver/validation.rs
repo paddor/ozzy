@@ -135,18 +135,7 @@ fn commit_progress_preserves_validation_but_application_changes_its_image() {
             Duration::ZERO,
         )
         .unwrap();
-    let second = PreparedOperation::from_verified(
-        &CanonicalOperation {
-            group_id: configuration().scope().group_id,
-            configuration_epoch: 1,
-            original_view: 0,
-            op_number: 2,
-            previous_digest: operation().prefix().digest,
-            kind: ozzy_journal::operation::OperationKind::Barrier,
-            body: &[2; 16],
-        },
-        canonical_body_digest(&[2; 16]),
-    );
+    let second = barrier(2, 2, operation().prefix().digest);
     assert!(matches!(
         primary.prepare_validated(node(0), before_commit, &[second], Duration::ZERO),
         Ok(Admission::Write { .. })

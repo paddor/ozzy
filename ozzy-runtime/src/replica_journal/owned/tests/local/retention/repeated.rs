@@ -143,7 +143,7 @@ fn retirement_checks_rolled_segments_from_their_read_index() {
         ),
     )
     .unwrap();
-    let work = journal.take_retirement_work().unwrap();
+    let work = journal.retention.take_retirement_work().unwrap();
     let mut read = false;
     let done = drive_except(&mut controller, Box::pin(work.run()), None, |operation| {
         read |= matches!(operation, Operation::Open { path, .. }
@@ -151,7 +151,7 @@ fn retirement_checks_rolled_segments_from_their_read_index() {
         Effect::Normal
     });
     assert!(!read, "retirement read a segment this owner rolled");
-    journal.complete_retirement(done);
+    journal.retention.complete_retirement(done);
     let retired = drive(&mut controller, journal.finish_retirement())
         .unwrap()
         .unwrap();
@@ -231,12 +231,12 @@ fn retirement_writes_its_checkpoint_beside_later_appends() {
         ),
     )
     .unwrap();
-    let work = journal.take_retirement_work().unwrap();
-    assert!(journal.retiring());
+    let work = journal.retention.take_retirement_work().unwrap();
+    assert!(journal.retention.retiring());
     // Admission continues while the checkpoint and prefix scan run.
     append(&mut controller, &mut journal, &mut driver, 12, 4, 1);
     let done = drive(&mut controller, Box::pin(work.run()));
-    journal.complete_retirement(done);
+    journal.retention.complete_retirement(done);
     // An accepted, unconfirmed control operation keeps its identity claim.
     let mut buffer = journal.lease_proposal_buffer().unwrap();
     buffer
@@ -248,7 +248,7 @@ fn retirement_writes_its_checkpoint_beside_later_appends() {
         .unwrap()
         .unwrap();
     assert_eq!(retired.unreferenced_segment_ids, [1]);
-    assert!(!journal.retiring());
+    assert!(!journal.retention.retiring());
     let barrier = ozzy_core::state::IdentityKey::operation(OperationId::from_bytes([98; 16]));
     let images = journal.images().unwrap();
     assert!(images.pending_identities().get(barrier).is_some());

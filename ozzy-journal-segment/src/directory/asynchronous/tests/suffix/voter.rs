@@ -387,7 +387,7 @@ fn cut_after_every_operation(power_loss: bool) {
     for cut in 0..2000 {
         let (mut controller, io) = setup(image.clone());
         let journal = drive(&mut controller, open(io, 20)).unwrap();
-        let done = super::super::recovery::run_cut(
+        let done = run_cut(
             &mut controller,
             Box::pin(catch_up(journal, OFFER)),
             cut,

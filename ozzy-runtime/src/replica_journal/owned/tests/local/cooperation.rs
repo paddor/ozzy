@@ -109,7 +109,7 @@ fn a_checkpoint_encodes_in_slices_before_its_first_file_job() {
     let captured = journal.begin_retirement(driver.begin_validation().unwrap(), id, RETIREMENT);
     drive(&mut controller, captured).unwrap();
     let selected = journal.journal.ready().unwrap().current();
-    let mut run = Box::pin(journal.take_retirement_work().unwrap().run());
+    let mut run = Box::pin(journal.retention.take_retirement_work().unwrap().run());
     let mut slices = 0;
     while controller.jobs().is_empty() {
         assert!(poll(run.as_mut()).is_pending());

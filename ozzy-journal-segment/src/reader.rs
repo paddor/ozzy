@@ -121,10 +121,7 @@ fn decode_body(
     {
         return Err(IndexedReadError::LocationMismatch);
     }
-    if !matches!(
-        operation.kind,
-        OperationKind::Append | OperationKind::ResolvedAppend | OperationKind::Release
-    ) {
+    if !operation.kind.stores_records() {
         return Err(IndexedReadError::NotAppend);
     }
     let body = match operation.body {

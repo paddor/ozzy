@@ -159,6 +159,15 @@ struct CachedBatch {
 const OWN_MESSAGE_BYTES: usize = 16 * 1024;
 
 impl CachedBatch {
+    /// The records from offset `start` on and before `end`, by their place.
+    fn between(&self, start: Offset, end: Offset) -> std::ops::Range<usize> {
+        let first = self.summary.first_offset.get();
+        let count = self.records.len() as u64;
+        let place = |offset: Offset| offset.get().saturating_sub(first).min(count) as usize;
+        let from = place(start);
+        from..place(end).max(from)
+    }
+
     /// Whether readers get this batch as stored, in a message of its own.
     fn goes_alone(&self) -> bool {
         self.prepared

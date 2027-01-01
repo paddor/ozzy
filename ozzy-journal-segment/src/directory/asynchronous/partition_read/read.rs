@@ -276,14 +276,10 @@ impl Read {
 
     /// Loads the operations of `entries` from their cold source segment.
     fn extents(&self, source: Source, entries: &CapturedReadEntries) -> Extents<'_> {
-        let path = self
-            .scope
-            .root
-            .join("segments")
-            .join(source.reference.file_name());
+        let scope = &self.scope;
         let mut cold = self.cold.borrow_mut();
         Extents::new(
-            extent_reader(&self.scope.access, path, source.index, self.scope.limits),
+            extent_reader(&scope.access, &scope.root, source, scope.limits),
             entries.operations(),
             cold.take_run(),
             cold.budget(),

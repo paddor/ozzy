@@ -148,7 +148,7 @@ async fn operate(handle: &mut Handle, request: Request) -> Result<Value, Error> 
                 .next()
                 .await
                 .map(Value::Record)
-                .map_err(Error::sdk)
+                .map_err(Error::from)
         }
         (Handle::Group(group), Request::Next) => {
             group.delivered.clear();

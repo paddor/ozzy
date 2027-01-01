@@ -1,57 +1,26 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
-};
-use ozzy_proto::{LinkSessionId, NodeId, OperationId};
+use ozzy_proto::{LinkSessionId, NodeId};
 use ozzy_replication::driver::{Action, DriverError, ReplicaDriver, Suspicion, Timing};
 use ozzy_replication::wire::{
     Control, PeerBinding, ReplicaMessage, WireLimits, decode, encode_control,
 };
 use ozzy_replication::{
-    Admission, Digest, FrozenLog, HistoryEvidence, JournalGeneration, NormalReplica,
+    Admission, Digest, FrozenLog, HistoryEvidence, JournalGeneration, NormalReplica, OpNumber,
     PipelineLimits, Prefix, PreparedOperation, ReceivedStart, RecoveredState, ReplicationError,
     Scope, StartViewChange, ViewChange, ViewChangeError,
 };
 
-#[path = "support/driver_fixture.rs"]
-mod fixture;
-use fixture::{LIMITS, configuration, driver, node, normal, timing};
+use crate::fixture::{self, LIMITS, configuration, driver, node, normal, timing};
 
-#[path = "support/driver_installation.rs"]
-mod installation;
-
-#[path = "support/driver_validation.rs"]
-mod validation;
-
-#[path = "support/driver_liveness.rs"]
-mod liveness;
-
-#[path = "support/driver_deadline.rs"]
-mod deadline;
-
-#[path = "support/driver_resume.rs"]
-mod resume;
-
-#[path = "support/driver_checkpoint.rs"]
 mod checkpoint;
-
-#[path = "support/driver_suspension.rs"]
+mod deadline;
+mod installation;
+mod liveness;
+mod resume;
 mod suspension;
-
-#[path = "support/driver_yield.rs"]
+mod validation;
 mod yielding;
 
 fn wire_control(from: u8, control: Control) -> Control {
@@ -167,22 +136,15 @@ fn barrier(number: u64, id: u8, previous: Digest) -> PreparedOperation {
 
 /// The same, admitted in `view`.
 fn barrier_of(view: u64, number: u64, id: u8, previous: Digest) -> PreparedOperation {
-    let body = OperationBody::Barrier(Barrier {
-        operation_id: OperationId::from_bytes([id; 16]),
-    });
-    let bytes = encode_operation_body(&body, OperationLimits::default()).unwrap();
-    PreparedOperation::from_verified(
-        &CanonicalOperation {
-            group_id: configuration().scope().group_id,
-            configuration_epoch: 1,
-            original_view: view,
-            op_number: number,
-            previous_digest: previous,
-            kind: body.kind(),
-            body: &bytes,
-        },
-        canonical_body_digest(&bytes),
-    )
+    let previous = Prefix {
+        op: OpNumber(number - 1),
+        digest: previous,
+    };
+    let scope = Scope {
+        view,
+        ..configuration().scope()
+    };
+    fixture::barrier(scope, previous, id)
 }
 
 /// The disk of a copy that last installed view 4, which node 1 leads, with

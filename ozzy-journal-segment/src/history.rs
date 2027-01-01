@@ -145,20 +145,9 @@ impl HistoryChunk<'_> {
     pub fn verified_operations(
         &self,
     ) -> impl ExactSizeIterator<Item = (CanonicalOperation<'_>, crate::Digest)> {
-        self.operations.iter().map(|operation| {
-            (
-                CanonicalOperation {
-                    group_id: operation.group_id,
-                    configuration_epoch: operation.configuration_epoch,
-                    original_view: operation.original_view,
-                    op_number: operation.op_number,
-                    previous_digest: operation.previous_digest,
-                    kind: operation.kind,
-                    body: operation.body.as_ref(),
-                },
-                operation.body_digest,
-            )
-        })
+        self.operations
+            .iter()
+            .map(|operation| (operation.canonical(), operation.body_digest))
     }
 }
 

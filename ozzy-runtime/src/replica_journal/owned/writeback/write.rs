@@ -181,7 +181,8 @@ impl OwnedJournal {
         let share = u64::from(journal.manifest().identity.group_id.as_bytes()[15]);
         let staggered = written.segment_id() == 1
             && written.end_offset() >= capacity - capacity / 2 * share / 256;
-        let early = staggered || self.held_crowded(next)?;
+        self.observe_held()?;
+        let early = staggered || self.delayed.crowded(next);
         Ok(early && self.can_roll()? && self.space.spare.claim())
     }
 
@@ -315,7 +316,7 @@ impl OwnedJournal {
             &written.records,
             self.recovery.index,
         );
-        if let Some(held) = self.held.as_mut() {
+        if let Some(held) = self.delayed.held_mut() {
             held.written(pipeline.journal().written_operations(&written.locations));
         }
         self.writeback.release_written(parts)?;

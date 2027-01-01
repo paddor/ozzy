@@ -5,7 +5,7 @@ use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{Endpoint, IdentitySocket, Message, Options, Socket, SocketType, TrySendError};
 use ozzy_proto::{GroupId, NodeId, Opcode};
-use ozzy_runtime::transport::Frames;
+use ozzy_runtime::transport::{Frames, peer_identity};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 /// A publication with its publisher and the socket that has the ones behind
@@ -117,52 +117,51 @@ impl Followers {
             subscribers: BTreeMap::new(),
             routes,
         };
+        if let Err(reason) = transport.connect(context, peers).await {
+            let _ = transport.close().await;
+            return Err(error(reason.to_string()));
+        }
+        Ok(transport)
+    }
+
+    /// Connect to every broker that the routes name. Sockets made before a
+    /// failure stay, to be closed.
+    async fn connect(
+        &mut self,
+        context: &DispatcherContext,
+        peers: &BTreeMap<NodeId, Endpoint>,
+    ) -> Result<(), omq_tokio::Error> {
         let options = context.limits.peer();
         let secured = |options: Options, broker: NodeId| match &context.security {
             Some(security) => security.client(options, broker),
             None => Ok(options),
         };
-        let result =
-            async {
-                for (broker, lane) in transport.routes.repair_lanes() {
-                    let identity = ozzy_runtime::transport::peer_identity(
-                        FollowerRoutes::identity(context.local, broker, lane),
-                    );
-                    let socket = context
-                        .omq
-                        .socket(
-                            SocketType::Peer,
-                            secured(options.clone().identity(identity), broker)?,
-                        )
-                        .identity_routing()?;
-                    transport.repair.insert((broker, lane), socket.clone());
-                    let endpoint = peers
-                        .get(&broker)
-                        .ok_or_else(|| omq_tokio::Error::Config("unknown repair broker".into()))?;
-                    socket.connect(endpoint.clone()).await?;
-                }
-                // Publishers admit this broker by its identity.
-                let publications = context.limits.publications(
-                    &options
-                        .clone()
-                        .identity(ozzy_runtime::transport::peer_identity(context.local)),
-                );
-                for (&broker, endpoint) in &transport.routes.publications {
-                    let socket = context
-                        .omq
-                        .socket(SocketType::Sub, secured(publications.clone(), broker)?);
-                    transport.subscribers.insert(broker, socket.clone());
-                    socket.subscribe(Bytes::new()).await?;
-                    socket.connect(endpoint.clone()).await?;
-                }
-                Ok::<(), omq_tokio::Error>(())
-            }
-            .await;
-        if let Err(reason) = result {
-            let _ = transport.close().await;
-            return Err(error(reason.to_string()));
+        for (broker, lane) in self.routes.repair_lanes() {
+            let identity = FollowerRoutes::identity(context.local, broker, lane);
+            let options = options.clone().identity(peer_identity(identity));
+            let socket = context
+                .omq
+                .socket(SocketType::Peer, secured(options, broker)?)
+                .identity_routing()?;
+            self.repair.insert((broker, lane), socket.clone());
+            let endpoint = peers
+                .get(&broker)
+                .ok_or_else(|| omq_tokio::Error::Config("unknown repair broker".into()))?;
+            socket.connect(endpoint.clone()).await?;
         }
-        Ok(transport)
+        // Publishers admit this broker by its identity.
+        let publications = context
+            .limits
+            .publications(&options.identity(peer_identity(context.local)));
+        for (&broker, endpoint) in &self.routes.publications {
+            let socket = context
+                .omq
+                .socket(SocketType::Sub, secured(publications.clone(), broker)?);
+            self.subscribers.insert(broker, socket.clone());
+            socket.subscribe(Bytes::new()).await?;
+            socket.connect(endpoint.clone()).await?;
+        }
+        Ok(())
     }
 
     fn destination(&self, message: &Message) -> Option<(NodeId, u32)> {

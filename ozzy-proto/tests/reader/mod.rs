@@ -1,14 +1,5 @@
 //! Reader protocol codec: subscriptions, deliveries, shared payloads and
 //! publications, checked against fixed bytes and the generic encoder.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
 
 use bytes::Bytes;
 use ozzy_proto::data::{CodecError, DataLimits, Record};

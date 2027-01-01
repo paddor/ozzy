@@ -74,6 +74,20 @@ impl Arenas {
         buffer.owner_generation() == self.generation
     }
 
+    /// Whether `buffer` came from here, is empty, and has room for all that
+    /// `wanted` allows, which must be something.
+    pub(in crate::replica_journal) fn fits(
+        &self,
+        buffer: &AppendBuffer,
+        wanted: PipelineLimits,
+    ) -> bool {
+        let limits = buffer.limits();
+        self.owns(buffer)
+            && buffer.is_empty()
+            && (1..=limits.max_operations).contains(&wanted.max_operations)
+            && (1..=limits.max_body_bytes).contains(&wanted.max_body_bytes)
+    }
+
     /// Whether every arena is back in the pool.
     pub(in crate::replica_journal) fn idle(&self) -> bool {
         self.permits.available_permits() == self.count

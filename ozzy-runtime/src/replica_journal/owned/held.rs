@@ -24,12 +24,14 @@ use super::JournalError;
 mod bodies;
 mod carry;
 mod check;
+mod delayed;
 mod locations;
 mod merge;
 mod owner;
 #[cfg(test)]
 mod tests;
 pub(super) use carry::{Between, boundary};
+pub(super) use delayed::{Delayed, Due, ReleaseBounds};
 use merge::{merge, rows};
 
 /// Sealed rows a copy loads past the last release by default. Rows are

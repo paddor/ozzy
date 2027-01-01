@@ -255,10 +255,10 @@ fn a_copy_begins_only_after_a_running_cleanup() {
     let offer = Offer::of(Policy::Plain);
     let mut lagging = Lagging::settled(&offer);
     lagging.clean();
-    assert!(!lagging.copy.journal.cleaning());
+    assert!(!lagging.copy.journal.retention.cleaning());
     lagging.roll();
     lagging.turn();
-    assert!(lagging.copy.journal.cleaning());
+    assert!(lagging.copy.journal.retention.cleaning());
     let serving = Serving::of(&lagging.copy);
 
     let ticket = lagging.accept(&offer, offer.end());
@@ -266,7 +266,7 @@ fn a_copy_begins_only_after_a_running_cleanup() {
     let begun = drive(&mut lagging.controller, begun);
     assert!(matches!(begun, Err(JournalError::WouldBlock)), "{begun:?}");
     assert_eq!(Serving::of(&lagging.copy), serving);
-    let work = lagging.copy.journal.take_cleanup_work().unwrap();
+    let work = lagging.copy.journal.retention.take_cleanup_work().unwrap();
     let done = drive(&mut lagging.controller, Box::pin(work.run()));
     lagging.copy.journal.complete_cleanup(done);
     lagging.assert_unchanged();
@@ -281,9 +281,14 @@ fn a_refused_copy_still_selects_a_checkpoint_of_its_own() {
     let mut lagging = Lagging::settled(&offer);
     lagging.roll();
     lagging.begin_retirement();
-    let work = lagging.copy.journal.take_retirement_work().unwrap();
+    let work = lagging
+        .copy
+        .journal
+        .retention
+        .take_retirement_work()
+        .unwrap();
     let done = drive(&mut lagging.controller, Box::pin(work.run()));
-    lagging.copy.journal.complete_retirement(done);
+    lagging.copy.journal.retention.complete_retirement(done);
     let ticket = lagging.accept(&offer, offer.end());
     assert_eq!(
         lagging.install(&offer, &ticket, full).unwrap(),
@@ -333,7 +338,7 @@ fn the_old_log_goes_from_a_full_device() {
     lagging.clean();
     lagging.catch_up(&offer);
     lagging.turn();
-    let work = lagging.copy.journal.take_cleanup_work().unwrap();
+    let work = lagging.copy.journal.retention.take_cleanup_work().unwrap();
     let mut refused = 0;
     let cleanup = Box::pin(work.run());
     let done = drive_except(&mut lagging.controller, cleanup, None, |operation| {

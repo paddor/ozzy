@@ -226,7 +226,7 @@ impl OwnedJournal {
             self.journal.give_up().await?;
             self.faulted = false;
             // A cleanup could remove what the installation writes.
-            if self.cleaning() {
+            if self.retention.cleaning() {
                 return Err(JournalError::WouldBlock);
             }
             let root = self.journal.ready()?.root();

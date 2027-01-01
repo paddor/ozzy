@@ -445,7 +445,7 @@ unsafe extern "C" fn try_next(pointer: i64, output: *mut [u64; 16]) -> i32 {
         receive(
             pointer,
             output,
-            |reader| reader.try_next().map_err(Error::sdk),
+            |reader| reader.try_next().map_err(Error::from),
             ozzy_bindings::Group::try_next,
         )
     }
@@ -465,7 +465,7 @@ unsafe extern "C" fn wait_next(pointer: i64, timeout: i64, output: *mut [u64; 16
                 // SDK timers in the read register with the executor's driver.
                 let _runtime = crate::execution::enter()?;
                 let record = park_until(reader.next(), timeout);
-                record.transpose().map_err(Error::sdk)
+                record.transpose().map_err(Error::from)
             },
             |member| {
                 let _runtime = crate::execution::enter()?;

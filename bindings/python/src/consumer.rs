@@ -5,7 +5,7 @@ use crate::{
     sdk_error,
     values::{Checkpoint, Record},
 };
-use ozzy::{ReaderStart, TopicReader};
+use ozzy::{ReaderStart, TopicReader, TopicReaderError};
 use ozzy_bindings::Open;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use sync_wrapper::SyncWrapper;
@@ -20,6 +20,11 @@ impl Owner for Consumer {
     fn slot(&mut self) -> &mut Slot<TopicReader> {
         self.0.get_mut()
     }
+}
+
+/// A reader's failure. One that closed or failed before is a closed handle.
+fn reader_error(error: TopicReaderError) -> PyErr {
+    binding_error(error.into())
 }
 
 impl Consumer {
@@ -64,13 +69,13 @@ impl Consumer {
         // A record at hand costs one borrow and no lease.
         let buffered = {
             let mut this = borrow(slf.bind(py))?;
-            this.slot().get_mut()?.try_next().map_err(sdk_error)?
+            this.slot().get_mut()?.try_next().map_err(reader_error)?
         };
         let record = if let Some(record) = buffered {
             record
         } else {
             let mut lease = Lease::take(slf)?;
-            ready(py, lease.get_mut()?.next(), timeout)?.map_err(sdk_error)?
+            ready(py, lease.get_mut()?.next(), timeout)?.map_err(reader_error)?
         };
         Record::new(py, record)
     }
@@ -78,7 +83,7 @@ impl Consumer {
         Awaitable::hot(async move {
             let record = {
                 let mut lease = Lease::take(slf)?;
-                lease.get_mut()?.next().await.map_err(sdk_error)?
+                lease.get_mut()?.next().await.map_err(reader_error)?
             };
             Python::attach(|py| Py::new(py, Record::new(py, record)?).map(Py::into_any))
         })
@@ -86,7 +91,7 @@ impl Consumer {
     fn try_next(slf: &Bound<'_, Self>) -> PyResult<Option<Record>> {
         let record = {
             let mut this = borrow(slf)?;
-            this.slot().get_mut()?.try_next().map_err(sdk_error)?
+            this.slot().get_mut()?.try_next().map_err(reader_error)?
         };
         record
             .map(|record| Record::new(slf.py(), record))

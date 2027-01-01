@@ -2,7 +2,8 @@
 //! edits a retry makes to them.
 
 use super::{
-    AppendBuffer, CanonicalOperation, Descriptor, Digest, JournalError, ProducerSession, Request,
+    AppendBuffer, Descriptor, JournalError, OperationKind, ProducerSession, Request,
+    encoding_limits,
 };
 
 impl AppendBuffer {
@@ -101,19 +102,9 @@ impl AppendBuffer {
         &mut self,
         request: ozzy_proto::append::ValidatedAppend<'_>,
     ) -> Result<(), JournalError> {
-        use ozzy_journal::operation::{
-            AppendHeader, OperationKind, OperationLimits, append_wire_record_batch,
-        };
+        use ozzy_journal::operation::{AppendHeader, append_wire_record_batch};
         self.check_producer_entry()?;
-        let room = self.room();
-        // A record's descriptor takes at least 20 bytes, and each part 4.
-        let limits = OperationLimits {
-            max_body_bytes: room,
-            max_payload_bytes: room,
-            max_records: room / 20,
-            max_parts: room / 4,
-            ..OperationLimits::default()
-        };
+        let limits = encoding_limits(self.room());
         let bytes = 80_usize
             .checked_add(request.records.encoded().len())
             .and_then(|bytes| bytes.checked_add(request.encoded_payload.len()))
@@ -142,18 +133,8 @@ impl AppendBuffer {
         };
         let (range, proof) = append_wire_record_batch(self.bodies.mutable()?, batch, limits)?;
         self.entries.push(Descriptor {
-            envelope: CanonicalOperation {
-                group_id: ozzy_proto::GroupId::from_bytes([0; 16]),
-                configuration_epoch: 0,
-                original_view: 0,
-                op_number: 0,
-                previous_digest: Digest::ZERO,
-                kind: OperationKind::Append,
-                body: &[],
-            },
-            body: range,
-            digest: None,
             proof: Some(proof),
+            ..Descriptor::unplaced(OperationKind::Append, range)
         });
         self.request = Request::Append;
         self.note_producer(request.key.producer_id);

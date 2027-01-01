@@ -9,18 +9,17 @@ mod captured;
 mod listing;
 mod withdraw;
 
-use super::{DirectoryError, Journal, Limits};
+use super::{DirectoryError, Journal, Limits, checkpoint::check_source};
 use crate::async_files::Access;
 use crate::directory::{
-    SPARE_SEGMENT, index_name_segment_id, manifest_name, parse_checkpoint_name,
-    parse_current_temporary_name, parse_manifest_name, parse_segment_name,
-    validate_checkpoint_source,
+    SPARE_SEGMENT, index_name_segment_id, parse_checkpoint_name, parse_current_temporary_name,
+    parse_manifest_name, parse_segment_name,
 };
 use crate::retention::PinRegistry;
 use crate::room::{NoRoom, room};
 use crate::{
     CurrentReference, Manifest, OrphanCleanupStep, RetentionError, UnreferencedCheckpointCleanup,
-    UnreferencedMetadataCleanup, UnreferencedSegmentCleanup, decode_manifest, manifest_digest,
+    UnreferencedMetadataCleanup, UnreferencedSegmentCleanup,
 };
 use ozzy_io::{FileKind, OpenMode, Operation};
 use std::{
@@ -441,23 +440,14 @@ impl Reclaim<'_> {
         let Some(checkpoint) = checkpoint else {
             return Ok(None);
         };
-        let generation = checkpoint.manifest.source_manifest_generation;
-        let bytes = self
-            .access
-            .read_file(
-                self.root.join(manifest_name(generation)),
-                self.limits.metadata.max_manifest_bytes,
-                self.limits.io.chunk_bytes,
-            )
-            .await?;
-        let source = decode_manifest(&bytes, self.limits.metadata)?;
-        validate_checkpoint_source(
-            self.manifest.identity,
-            &checkpoint.manifest,
-            &source,
-            manifest_digest(&bytes, self.limits.metadata)?,
-        )?;
-        Ok(Some(generation))
+        check_source(
+            self.access,
+            self.root,
+            self.limits,
+            (self.manifest.identity, &checkpoint.manifest),
+        )
+        .await?;
+        Ok(Some(checkpoint.manifest.source_manifest_generation))
     }
 }
 

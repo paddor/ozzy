@@ -1,50 +1,13 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
-};
-use ozzy_proto::OperationId;
-use ozzy_proto::{GroupId, LinkSessionId, NodeId};
-use ozzy_replication::flow::ReceiveEpoch;
+use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
+use ozzy_proto::{LinkSessionId, NodeId};
+use ozzy_replication::Admission;
 use ozzy_replication::wire::{
     Control, EncodeContext, FlowMessage, PeerBinding, ReplicaMessage, WireLimits, decode,
     encode_control,
 };
-use ozzy_replication::{
-    Admission, JournalGeneration, NormalReplica, PipelineLimits, PreparedOperation,
-};
-use ozzy_replication::{Commit, Configuration, Digest, Prefix};
+use ozzy_replication::{Commit, Digest, Prefix};
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
-
-fn epoch() -> ReceiveEpoch {
-    ReceiveEpoch::new(20).unwrap()
-}
-
-fn session() -> LinkSessionId {
-    LinkSessionId::from_bytes([9; 16])
-}
+use crate::fixture::{barrier, barrier_body, configuration, epoch, node, replica, session};
 
 #[test]
 fn replica_routing_uses_fixed_scope_without_accepting_its_history() {
@@ -160,28 +123,9 @@ fn commit_uses_exact_scope_voter_and_prefix_bytes() {
 #[test]
 fn decoded_durable_ack_still_waits_for_the_primary_disk_boundary() {
     let scope = configuration().scope();
-    let limits = PipelineLimits {
-        max_operations: 2,
-        max_body_bytes: 1024,
-    };
-    let mut primary =
-        NormalReplica::bootstrap(configuration(), node(0), JournalGeneration(1), limits).unwrap();
-    let mut backup =
-        NormalReplica::bootstrap(configuration(), node(1), JournalGeneration(2), limits).unwrap();
-    let body = OperationBody::Barrier(Barrier {
-        operation_id: OperationId::from_bytes([10; 16]),
-    });
-    let bytes = encode_operation_body(&body, OperationLimits::default()).unwrap();
-    let operation = CanonicalOperation {
-        group_id: scope.group_id,
-        configuration_epoch: scope.configuration_epoch,
-        original_view: 0,
-        op_number: 1,
-        previous_digest: Digest::ZERO,
-        kind: body.kind(),
-        body: &bytes,
-    };
-    let prepared = PreparedOperation::from_verified(&operation, canonical_body_digest(&bytes));
+    let mut primary = replica(0, 2, 1024);
+    let mut backup = replica(1, 2, 1024);
+    let prepared = barrier(scope, Prefix::GENESIS, 10);
     for replica in [&mut primary, &mut backup] {
         let Admission::Write { ticket, .. } = replica.prepare(node(0), scope, &[prepared]).unwrap()
         else {
@@ -217,17 +161,7 @@ fn prepare_roundtrip_preserves_canonical_bodies_views_and_hash_chain() {
     use ozzy_replication::wire::{Operation, Prepare, encode_flow_prepare};
     let mut scope = configuration().scope();
     scope.view = 2;
-    let bodies: Vec<_> = [10, 11]
-        .map(|value| {
-            encode_operation_body(
-                &OperationBody::Barrier(Barrier {
-                    operation_id: OperationId::from_bytes([value; 16]),
-                }),
-                OperationLimits::default(),
-            )
-            .unwrap()
-        })
-        .into();
+    let bodies: Vec<_> = [10, 11].map(barrier_body).into();
     let mut operations = Vec::new();
     let mut previous = Prefix::GENESIS;
     for (index, body) in bodies.iter().enumerate() {

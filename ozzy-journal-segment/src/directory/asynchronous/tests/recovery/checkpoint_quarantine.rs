@@ -66,38 +66,30 @@ fn async_quarantine_resets_checkpoint_selection_and_preserves_old_files() {
 #[test]
 fn async_checkpoint_reset_crash_cuts_preserve_a_valid_nonvoting_selection() {
     let image = super::super::retention::retained_baseline();
-    for immediate in [false, true] {
-        let mut completed = false;
-        for cut in 0..512 {
-            let (mut controller, io) = setup(image.clone());
-            let directory = drive(&mut controller, repair_directory(io)).unwrap();
-            let old = directory.manifest().clone();
-            let directory =
-                drive(&mut controller, directory.quarantine_for_recovery(CONFIG)).unwrap();
-            let done = run_cut(
-                &mut controller,
-                directory.recover_nonvoting(CONFIG, JournalGeneration(3), 4),
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            assert!(drive(&mut controller, open(io.clone(), 9)).is_err());
-            let directory = drive(&mut controller, recovering_directory(io)).unwrap();
-            let selected = directory.manifest();
-            if selected.generation == old.generation {
-                assert!(!done);
-                assert_eq!(selected, &old);
-            } else {
-                assert!(selected.checkpoint.is_none());
-                assert_eq!(selected.accepted, LogPosition::GENESIS);
-                assert_eq!(selected.committed, LogPosition::GENESIS);
-                assert!(selected.segments[0].segment_id > old.segments.last().unwrap().segment_id);
-            }
-            if done {
-                completed = true;
-                break;
-            }
+    every_cut(512, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let directory = drive(&mut controller, repair_directory(io)).unwrap();
+        let old = directory.manifest().clone();
+        let directory = drive(&mut controller, directory.quarantine_for_recovery(CONFIG)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            directory.recover_nonvoting(CONFIG, JournalGeneration(3), 4),
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        assert!(drive(&mut controller, open(io.clone(), 9)).is_err());
+        let directory = drive(&mut controller, recovering_directory(io)).unwrap();
+        let selected = directory.manifest();
+        if selected.generation == old.generation {
+            assert!(!done);
+            assert_eq!(selected, &old);
+        } else {
+            assert!(selected.checkpoint.is_none());
+            assert_eq!(selected.accepted, LogPosition::GENESIS);
+            assert_eq!(selected.committed, LogPosition::GENESIS);
+            assert!(selected.segments[0].segment_id > old.segments.last().unwrap().segment_id);
         }
-        assert!(completed);
-    }
+        done
+    });
 }

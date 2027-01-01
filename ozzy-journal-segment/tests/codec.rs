@@ -1,13 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use ozzy_journal_segment::{
     CanonicalOperation, ChainPosition, CodecError, DecodeLimits, Digest, GroupStart, OperationKind,
     SEGMENT_HEADER_BYTES, SegmentHeader, TailState, decode_group, decode_segment_header,

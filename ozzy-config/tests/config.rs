@@ -1,13 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use ozzy_config::{
@@ -16,7 +6,7 @@ use ozzy_config::{
 };
 use uuid::Uuid;
 
-const SINGLE: &str = include_str!("fixtures/single.toml");
+use crate::SINGLE;
 
 mod access;
 mod broker_identity;

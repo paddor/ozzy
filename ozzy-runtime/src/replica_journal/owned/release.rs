@@ -7,6 +7,7 @@
 //! instead. The same delay step carries held records forward when retention
 //! would free their segment.
 
+use super::held::{Due, ReleaseBounds};
 use super::{JournalError, OwnedJournal};
 use crate::replica_journal::{ClockReading, ProposalBuffer};
 use bytes::Bytes;
@@ -16,9 +17,7 @@ use ozzy_journal::operation::{
     Release, ReleaseKey, decode_operation_body, encode_operation_body, encoded_record_bytes,
 };
 use ozzy_journal_segment::{GroupJournal, JournalIndexError, JournalIndexSnapshot, OperationRead};
-use ozzy_proto::{
-    Offset, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence,
-};
+use ozzy_proto::{Offset, ProducerEpoch, ProducerId, ProducerSequence};
 use ozzy_replication::driver::ValidationTicket;
 use std::rc::Rc;
 
@@ -71,18 +70,23 @@ enum Work {
 /// Due held records and where their `Schedule` or `Carry` operations are.
 #[derive(Debug)]
 struct Records {
-    partition: PartitionIncarnation,
-    owner_epoch: OwnerEpoch,
-    entries: Vec<(ReleaseKey, PendingSchedule)>,
-    /// Kinds and bodies still in writeback, by operation number.
-    hot: Vec<(u64, OperationKind, Bytes)>,
-    /// Operations to read where they were written, by number.
-    located: Vec<(u64, OperationRead)>,
-    /// Operations to read through `stored`, by number.
-    cold: Vec<u64>,
+    due: Due,
+    sources: Sources,
+    /// Where `cold` sources are read, if there are any.
     stored: Option<JournalIndexSnapshot>,
     buffer: ProposalBuffer,
     limits: OperationLimits,
+}
+
+/// Where the operations are that hold due records, by operation number.
+#[derive(Debug, Default)]
+struct Sources {
+    /// Kinds and bodies in memory: still in writeback, or kept.
+    hot: Vec<(u64, OperationKind, Bytes)>,
+    /// Operations to read where they were written.
+    located: Vec<(u64, OperationRead)>,
+    /// Operations whose place is not kept.
+    cold: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -104,8 +108,7 @@ impl OwnedJournal {
     /// committed, or zero while a carry is pending. Later records wait for
     /// it, since a release is a prefix.
     pub(in crate::replica_journal) fn next_release(&self) -> Option<u64> {
-        let held = self.held.as_ref()?;
-        if held.carrying().is_some() {
+        if self.delayed.held()?.carrying().is_some() {
             return Some(0);
         }
         self.next_due()
@@ -127,7 +130,7 @@ impl OwnedJournal {
 
     fn next_due(&self) -> Option<u64> {
         let committed = self.images().ok()?.committed().revision();
-        self.held.as_ref()?.next(committed)
+        self.delayed.next_due(committed)
     }
 
     /// Run one release step on the owner, with its reads inline.
@@ -164,7 +167,7 @@ impl OwnedJournal {
         }
         let now_due = now_millis.filter(|&now| self.next_due().is_some_and(|due| due <= now));
         let due = now_due.is_some();
-        if let Some(target) = self.held.as_mut().and_then(|held| held.carry_turn(due)) {
+        if let Some(target) = (self.delayed.held_mut()).and_then(|held| held.carry_turn(due)) {
             self.observe_held()?;
             return self.prepare_carry(target).await;
         }
@@ -190,25 +193,24 @@ impl OwnedJournal {
             .min(limits.max_body_bytes)
             .saturating_sub(RELEASE_FRAME_BYTES)
             .min(limits.max_payload_bytes);
-        let Some((partition, owner_epoch, entries)) =
-            self.due_prefix(now_millis, limits.max_records, budget)?
-        else {
+        let bounds = ReleaseBounds {
+            records: limits.max_records,
+            bytes: budget,
+            sources: MAX_SOURCES,
+        };
+        let Some(due) = self.delayed.due(self.images()?, now_millis, bounds)? else {
             return Ok(ReleaseStep::Idle);
         };
-        let (hot, located, cold) = self.sources(&entries)?;
-        let stored = match cold.last() {
+        let sources = self.sources(&due.entries)?;
+        let stored = match sources.cold.last() {
             Some(&last) => Some(self.release_index(last).await?),
             None => None,
         };
         Ok(ReleaseStep::detached(
             &self.read_key,
             Work::Records(Box::new(Records {
-                partition,
-                owner_epoch,
-                entries,
-                hot,
-                located,
-                cold,
+                due,
+                sources,
                 stored,
                 buffer,
                 limits,
@@ -223,14 +225,13 @@ impl OwnedJournal {
     /// releases of about that long. It pins its segments until a later build
     /// or storage cleanup drops it.
     async fn release_index(&mut self, last: u64) -> Result<JournalIndexSnapshot, JournalError> {
-        let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
-        if let Some(index) = &held.indexes.release
+        if let Some(index) = &self.delayed.required()?.indexes.release
             && index.through().op_number >= last
         {
             return Ok(index.clone());
         }
         let index = self.journal.retry_snapshot(self.recovery.index).await?;
-        if let Some(held) = self.held.as_mut() {
+        if let Some(held) = self.delayed.held_mut() {
             held.indexes.release = Some(index.clone());
         }
         Ok(index)
@@ -239,55 +240,38 @@ impl OwnedJournal {
     /// Kinds and bodies of the entries' `Schedule` or `Carry` operations
     /// still in writeback or kept with the held rows, reads of those whose
     /// place is kept, and the numbers of the rest.
-    #[expect(
-        clippy::type_complexity,
-        reason = "one private result tuple read by the caller only"
-    )]
-    fn sources(
-        &self,
-        entries: &[(ReleaseKey, PendingSchedule)],
-    ) -> Result<
-        (
-            Vec<(u64, OperationKind, Bytes)>,
-            Vec<(u64, OperationRead)>,
-            Vec<u64>,
-        ),
-        JournalError,
-    > {
-        let mut hot = Vec::new();
-        let mut located = Vec::new();
-        let mut cold = Vec::new();
-        let mut sources = entries
+    fn sources(&self, entries: &[(ReleaseKey, PendingSchedule)]) -> Result<Sources, JournalError> {
+        let held = self.delayed.held();
+        let mut sources = Sources::default();
+        let mut numbers = entries
             .iter()
             .map(|(_, pending)| pending.operation)
             .collect::<Vec<_>>();
-        sources.sort_unstable();
-        sources.dedup();
-        for number in sources {
-            let kept = || self.held.as_ref()?.body(number);
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            let kept = || held?.body(number);
             if let Some((kind, body)) = self.writeback.operation_bytes(number).or_else(kept) {
-                hot.push((number, kind, body));
+                sources.hot.push((number, kind, body));
                 continue;
             }
-            let written = self.held.as_ref().and_then(|held| held.location(number));
-            match written {
-                Some(written) => match self.journal.readable()?.prepare_operation_read(written)? {
-                    Some(read) => located.push((number, read)),
-                    None => cold.push(number),
-                },
-                None => cold.push(number),
+            let read = match held.and_then(|held| held.location(number)) {
+                Some(written) => self.journal.readable()?.prepare_operation_read(written)?,
+                None => None,
+            };
+            match read {
+                Some(read) => sources.located.push((number, read)),
+                None => sources.cold.push(number),
             }
         }
-        Ok((hot, located, cold))
+        Ok(sources)
     }
 
     /// Whether this copy wants a held-row load beside writes: at most half
     /// its window is loaded, more is sealed, and every sealed index is
     /// validated here.
     pub(in crate::replica_journal) fn wants_held_load(&self) -> bool {
-        self.held
-            .as_ref()
-            .is_some_and(super::held::Held::wants_load)
+        (self.delayed.held()).is_some_and(super::held::Held::wants_load)
             && self
                 .journal
                 .readable()
@@ -310,11 +294,8 @@ impl OwnedJournal {
         let Some(sealed) = self.validated_sealed_rows()? else {
             return Ok(ReleaseStep::Idle);
         };
-        let refill = self
-            .held
-            .as_ref()
-            .ok_or(JournalError::AppendMismatch)?
-            .top_up(super::held::SealedRows::Validated(sealed));
+        let sealed = super::held::SealedRows::Validated(sealed);
+        let refill = self.delayed.required()?.top_up(sealed);
         Ok(ReleaseStep::detached(
             &self.read_key,
             Work::Load(Box::new(refill)),
@@ -324,80 +305,15 @@ impl OwnedJournal {
     /// Load the next sealed held records when none is loaded. Indexes this
     /// owner validated are read beside writes; a snapshot validates others.
     async fn prepare_load(&mut self) -> Result<Option<ReleaseStep>, JournalError> {
-        if !self
-            .held
-            .as_ref()
-            .is_some_and(super::held::Held::needs_refill)
-        {
+        if !(self.delayed.held()).is_some_and(super::held::Held::needs_refill) {
             return Ok(None);
         }
         let sealed = self.sealed_rows().await?;
-        let refill = self
-            .held
-            .as_ref()
-            .ok_or(JournalError::AppendMismatch)?
-            .refill(sealed);
+        let refill = self.delayed.required()?.refill(sealed);
         Ok(Some(ReleaseStep::detached(
             &self.read_key,
             Work::Load(Box::new(refill)),
         )))
-    }
-
-    /// The due prefix of committed held records, bounded by count, record
-    /// bytes, and source operations.
-    #[expect(
-        clippy::type_complexity,
-        reason = "one private result tuple read by the caller only"
-    )]
-    fn due_prefix(
-        &self,
-        now_millis: u64,
-        max_records: usize,
-        budget: usize,
-    ) -> Result<
-        Option<(
-            PartitionIncarnation,
-            OwnerEpoch,
-            Vec<(ReleaseKey, PendingSchedule)>,
-        )>,
-        JournalError,
-    > {
-        let images = self.images()?;
-        let committed = images.committed().revision();
-        let Some(held) = &self.held else {
-            return Ok(None);
-        };
-        let partition = held.partition();
-        let state = images
-            .speculative()
-            .partition(partition)
-            .ok_or(JournalError::AppendMismatch)?;
-        let mut entries = Vec::new();
-        let mut sources = Vec::<u64>::new();
-        let mut bytes = 0_usize;
-        let due = held
-            .prefix()
-            .take_while(|(key, _)| key.millis <= now_millis);
-        for (key, pending) in due {
-            let total = bytes.saturating_add(pending.bytes as usize);
-            let fresh = !sources.contains(&pending.operation);
-            if pending.operation > committed
-                || entries.len() == max_records
-                || (total > budget && !entries.is_empty())
-                || (fresh && sources.len() == MAX_SOURCES)
-            {
-                break;
-            }
-            if fresh {
-                sources.push(pending.operation);
-            }
-            bytes = total;
-            entries.push((key, *pending));
-        }
-        if entries.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some((partition, state.owner_epoch, entries)))
     }
 
     pub(in crate::replica_journal) fn complete_release(
@@ -418,17 +334,17 @@ impl OwnedJournal {
                 loaded: false,
             }),
             Built::Load(load) => {
-                if let Some(held) = self.held.as_mut() {
+                if let Some(held) = self.delayed.held_mut() {
                     held.load(load);
                 }
-                self.check_held()?;
+                self.delayed.check(self.standing.images())?;
                 Ok(ReleaseTurn {
                     proposal: None,
                     loaded: true,
                 })
             }
             Built::Stop(end) => {
-                if let Some(held) = self.held.as_mut() {
+                if let Some(held) = self.delayed.held_mut() {
                     held.drop_target(end);
                 }
                 Ok(ReleaseTurn {
@@ -462,17 +378,14 @@ impl Records {
     /// position yet. Validation places it at the partition's next offset.
     async fn build(self, memory: &MemoryWait) -> Result<Option<ProposalBuffer>, JournalError> {
         let Self {
-            partition,
-            owner_epoch,
-            entries,
-            hot,
-            located,
-            cold,
+            due,
+            sources,
             stored,
             mut buffer,
             limits,
         } = self;
-        let bodies = read_sources(hot, located, &cold, stored.as_ref()).await?;
+        let entries = due.entries;
+        let bodies = read_sources(sources, stored.as_ref()).await?;
         let sources = batches(&bodies, limits)?;
         let room = buffer.limits().max_body_bytes.min(limits.max_body_bytes);
         let (records, _) =
@@ -482,8 +395,8 @@ impl Records {
         };
         let body = OperationBody::Release(Release {
             batch: AppendBatch {
-                partition,
-                owner_epoch,
+                partition: due.partition,
+                owner_epoch: due.owner_epoch,
                 producer_id: ProducerId::from_bytes([0; 16]),
                 producer_epoch: ProducerEpoch::new(0),
                 first_sequence: ProducerSequence::ZERO,
@@ -502,11 +415,14 @@ impl Records {
 /// Kinds and bodies of the source operations: `hot` ones, `located` ones,
 /// then `cold` ones read from `stored`, by number.
 async fn read_sources(
-    mut hot: Vec<(u64, OperationKind, Bytes)>,
-    located: Vec<(u64, OperationRead)>,
-    cold: &[u64],
+    sources: Sources,
     stored: Option<&JournalIndexSnapshot>,
 ) -> Result<Vec<(u64, OperationKind, Bytes)>, JournalError> {
+    let Sources {
+        mut hot,
+        located,
+        cold,
+    } = sources;
     for (number, read) in located {
         let operation = read.read().await?;
         hot.push((
@@ -516,7 +432,7 @@ async fn read_sources(
         ));
     }
     if let Some(stored) = stored {
-        for &number in cold {
+        for number in cold {
             let operation = stored
                 .read_operation_number(number)
                 .await?

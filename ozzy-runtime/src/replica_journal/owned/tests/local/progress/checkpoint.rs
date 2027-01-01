@@ -61,7 +61,7 @@ fn checkpoint_with_pending_plan_recovers_the_same_coordinator_and_source_as_unin
         journal.begin_retirement(captured, id, RETIREMENT),
     )
     .unwrap();
-    let work = journal.take_retirement_work().unwrap();
+    let work = journal.retention.take_retirement_work().unwrap();
     let buffer = plan(&journal, 92);
     let pending = admit(&mut controller, &mut journal, &mut driver, buffer);
     assert_eq!(
@@ -87,7 +87,7 @@ fn checkpoint_with_pending_plan_recovers_the_same_coordinator_and_source_as_unin
     // The selected checkpoint must exclude the admitted plan. Its durable
     // suffix, rather than the checkpoint, carries that later transition.
     let done = drive(&mut controller, Box::pin(work.run()));
-    journal.complete_retirement(done);
+    journal.retention.complete_retirement(done);
     drive(&mut controller, journal.finish_retirement())
         .unwrap()
         .unwrap();

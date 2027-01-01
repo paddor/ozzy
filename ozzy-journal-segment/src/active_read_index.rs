@@ -402,15 +402,8 @@ impl ActiveReadIndex {
     ) -> Result<(usize, usize), ActiveReadIndexError> {
         let additional_operations = bodies
             .iter()
-            .filter(|body| {
-                !matches!(
-                    body.kind(),
-                    OperationKind::CreatePartition
-                        | OperationKind::Append
-                        | OperationKind::ResolvedAppend
-                        | OperationKind::Release
-                )
-            })
+            .map(ReadIndexBody::kind)
+            .filter(|kind| *kind != OperationKind::CreatePartition && !kind.stores_records())
             .count();
         let operations = previous
             .map_or(0, |index| index.operations)

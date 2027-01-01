@@ -33,25 +33,5 @@ uuid.workspace = true
 workspace = true
 
 [[test]]
-name = "ozzy_append"
-path = "tests/append/mod.rs"
-
-[[test]]
-name = "ozzy_envelope"
-path = "tests/envelope.rs"
-
-[[test]]
-name = "ozzy_handshake"
-path = "tests/handshake.rs"
-
-[[test]]
-name = "ozzy_nack"
-path = "tests/nack.rs"
-
-[[test]]
-name = "ozzy_reader"
-path = "tests/reader/mod.rs"
-
-[[test]]
-name = "ozzy_stream"
-path = "tests/stream.rs"
+name = "ozzy_proto_tests"
+path = "tests/main.rs"

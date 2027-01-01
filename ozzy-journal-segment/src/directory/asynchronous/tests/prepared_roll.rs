@@ -184,34 +184,28 @@ fn async_detached_roll_failure_preserves_old_readable_image_and_requires_reopen(
 #[test]
 fn async_roll_crash_cuts_preserve_confirmed_predecessor() {
     let image = baseline();
-    for immediate in [false, true] {
-        let mut finished = false;
-        for cut in 0..600 {
-            let (mut controller, io) = setup(image.clone());
-            let journal = drive(&mut controller, open(io, 2)).unwrap();
-            let done = super::recovery::run_cut(
-                &mut controller,
-                async {
-                    let (pending, work) =
-                        journal.begin_owned_roll(32768, 4, LogPosition::GENESIS)?;
-                    pending.complete(work.publish().await)
-                },
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            let journal = drive(&mut controller, open(io, 3)).unwrap();
-            assert_eq!(journal.accepted_position().unwrap().op_number, 1);
-            assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
-            assert!(matches!(journal.writer.header().segment_id(), 1 | 2));
-            if done {
-                assert_eq!(journal.writer.header().segment_id(), 2);
-                finished = true;
-                break;
-            }
+    every_cut(600, |cut, immediate| {
+        let (mut controller, io) = setup(image.clone());
+        let journal = drive(&mut controller, open(io, 2)).unwrap();
+        let done = run_cut(
+            &mut controller,
+            async {
+                let (pending, work) = journal.begin_owned_roll(32768, 4, LogPosition::GENESIS)?;
+                pending.complete(work.publish().await)
+            },
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        let journal = drive(&mut controller, open(io, 3)).unwrap();
+        assert_eq!(journal.accepted_position().unwrap().op_number, 1);
+        assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
+        assert!(matches!(journal.writer.header().segment_id(), 1 | 2));
+        if done {
+            assert_eq!(journal.writer.header().segment_id(), 2);
         }
-        assert!(finished);
-    }
+        done
+    });
 }
 
 /// A roll commits the applied prefix, inside the sealed segment or at its

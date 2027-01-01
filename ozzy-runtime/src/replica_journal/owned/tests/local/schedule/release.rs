@@ -577,7 +577,7 @@ fn release_all(
             journal.release_turn(driver.begin_validation().unwrap(), NOW + 1_000),
         )
         .unwrap();
-        assert!(journal.held_rows() <= window);
+        assert!(journal.delayed.loaded_rows() <= window);
         let Some(proposal) = turn.proposal else {
             assert!(turn.loaded);
             loads += 1;
@@ -682,7 +682,7 @@ fn held_records_release_in_order_through_a_small_window_across_segments() {
         |batch| (batch < 4, batch < 4),
         |_, _| {},
     );
-    journal.held.as_mut().unwrap().keep_no_bodies();
+    journal.delayed.held_mut().unwrap().keep_no_bodies();
 
     // The copy never loads sealed records; its releases pass them unread.
     let (mut ids, mut loads) = release_all(
@@ -693,11 +693,11 @@ fn held_records_release_in_order_through_a_small_window_across_segments() {
     );
     // Releases read their sources where they were written, and loads the
     // sealed indexes they validated once.
-    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
-    assert!(journal.held.as_ref().unwrap().indexes.sealed.is_some());
+    assert!(journal.delayed.held().unwrap().indexes.release.is_none());
+    assert!(journal.delayed.held().unwrap().indexes.sealed.is_some());
     let (mut controller, mut journal, mut driver) = restart(controller, journal, limits);
     // Restart loads the window from the sealed indexes.
-    assert!(journal.held_rows() > 0);
+    assert!(journal.delayed.loaded_rows() > 0);
     let (rest, more) = release_all(
         (&mut controller, &mut journal, &mut driver),
         (&mut other, &mut copy, &mut copy_driver),
@@ -811,14 +811,14 @@ fn held_records_release_in_order_from_packed_segments() {
         |batch| (batch < 4, batch < 4),
         |_, _| {},
     );
-    journal.held.as_mut().unwrap().keep_no_bodies();
+    journal.delayed.held_mut().unwrap().keep_no_bodies();
     let (mut ids, _) = release_all(
         (&mut controller, &mut journal, &mut driver),
         (&mut other, &mut copy, &mut copy_driver),
         2,
         |released| released >= 4,
     );
-    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
+    assert!(journal.delayed.held().unwrap().indexes.release.is_none());
     // One packed segment replaces the sealed ones; loading continues from
     // its index, before and after a restart. Sources written before the
     // pack are read through an index snapshot.
@@ -832,7 +832,7 @@ fn held_records_release_in_order_from_packed_segments() {
         |released| released >= 4,
     );
     assert!(loads > 0);
-    assert!(journal.held.as_ref().unwrap().indexes.release.is_some());
+    assert!(journal.delayed.held().unwrap().indexes.release.is_some());
     ids.extend(more);
     let (mut controller, mut journal, mut driver) = restart(controller, journal, limits);
     let (rest, _) = release_all(
@@ -874,7 +874,7 @@ fn a_copy_loads_past_its_window_to_check_a_release_of_rows_it_sealed() {
     assert_eq!((ids, loads), (expected, 0));
     assert_eq!(held(&copy), (0, 15, Offset::new(15)));
     // The applied release leaves the copy's window bounded again.
-    assert!(copy.held_rows() <= limits.window);
+    assert!(copy.delayed.loaded_rows() <= limits.window);
 }
 
 #[test]
@@ -896,7 +896,7 @@ fn held_records_in_memory_stay_within_the_window_and_the_active_cap() {
         |_| (false, false),
         |journal, copy| {
             for journal in [journal, copy] {
-                let rows = journal.held_memory();
+                let rows = journal.delayed.rows();
                 assert!(rows <= limits.window + limits.active, "{rows} rows");
             }
         },
@@ -967,7 +967,7 @@ fn release_reads_kept_bodies_instead_of_storage() {
         accept(&mut controller, &mut journal, &mut driver, result);
     }
     // No release built an index snapshot to read its source.
-    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
+    assert!(journal.delayed.held().unwrap().indexes.release.is_none());
     assert_eq!(held(&journal), (0, 2, Offset::new(2)));
     assert_eq!(readable(&mut controller, &mut journal, &driver), [1, 2]);
 }
@@ -982,7 +982,7 @@ fn release_reads_sources_where_they_were_written() {
         0,
         &[NOW, NOW + 1_000],
     );
-    let rows = journal.held.as_mut().unwrap();
+    let rows = journal.delayed.held_mut().unwrap();
     rows.keep_no_bodies();
     let source = rows.prefix().next().unwrap().1.operation;
     assert!(rows.location(source).is_some());
@@ -993,8 +993,8 @@ fn release_reads_sources_where_they_were_written() {
         accept(&mut controller, &mut journal, &mut driver, result);
     }
     // No release built an index snapshot to read its source.
-    assert!(journal.held.as_ref().unwrap().indexes.release.is_none());
-    assert!(journal.held.as_ref().unwrap().location(source).is_none());
+    assert!(journal.delayed.held().unwrap().indexes.release.is_none());
+    assert!(journal.delayed.held().unwrap().location(source).is_none());
     assert_eq!(held(&journal), (0, 2, Offset::new(2)));
     assert_eq!(readable(&mut controller, &mut journal, &driver), [1, 2]);
 }

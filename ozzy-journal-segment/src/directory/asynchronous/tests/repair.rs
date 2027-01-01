@@ -343,78 +343,71 @@ fn async_sealed_repair_distinguishes_active_damage_and_device_failures() {
 #[test]
 fn async_sealed_repair_publication_crash_cuts_keep_complete_nonvoting_or_repaired_history() {
     let fixture = fixture();
-    for immediate in [false, true] {
-        let mut completed = false;
-        for cut in 0..1600 {
-            let (mut controller, io) = setup(fixture.image.clone());
-            let done = super::recovery::run_cut(
-                &mut controller,
-                async {
-                    let mut repair = start(io, fixture.accepted, repair_limits()).await?;
-                    fill(&mut repair, &fixture.operations).await;
-                    Box::pin(repair.finish(CONFIG, super::recovery::recovery_limits()))
-                        .await?
-                        .map_err(|full| RecoveryPublicationError::Io(full.error))
-                },
-                cut,
-                immediate,
-            );
-            let (mut controller, io) = setup(controller.crash(true).unwrap().0);
-            unchanged(&fixture, &controller);
-            let configuration = controller
-                .image()
-                .bytes(Path::new("/group/CONFIGURATION"), false)
-                .unwrap();
-            if configuration == CONFIG {
-                // Real configuration can be old (before quarantine) or fully
-                // repaired. Old damaged history must still fail strict open.
-                let directory = drive(&mut controller, directory(io.clone())).unwrap();
-                let generations = directory
-                    .manifest()
-                    .segments
-                    .iter()
-                    .map(|r| r.file_generation)
-                    .collect::<Vec<_>>();
-                drop(directory);
-                if generations == [0, 0, 0, 0] {
-                    assert!(!done);
-                    assert!(drive(&mut controller, open(io, 12)).is_err());
-                } else {
-                    assert_eq!(generations, [1, 0, 1, 0]);
-                    let journal = drive(&mut controller, open(io, 12)).unwrap();
-                    assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
-                    assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
-                }
-            } else {
+    every_cut(1600, |cut, immediate| {
+        let (mut controller, io) = setup(fixture.image.clone());
+        let done = run_cut(
+            &mut controller,
+            async {
+                let mut repair = start(io, fixture.accepted, repair_limits()).await?;
+                fill(&mut repair, &fixture.operations).await;
+                Box::pin(repair.finish(CONFIG, super::recovery::recovery_limits()))
+                    .await?
+                    .map_err(|full| RecoveryPublicationError::Io(full.error))
+            },
+            cut,
+            immediate,
+        );
+        let (mut controller, io) = setup(controller.crash(true).unwrap().0);
+        unchanged(&fixture, &controller);
+        let configuration = controller
+            .image()
+            .bytes(Path::new("/group/CONFIGURATION"), false)
+            .unwrap();
+        if configuration == CONFIG {
+            // Real configuration can be old (before quarantine) or fully
+            // repaired. Old damaged history must still fail strict open.
+            let directory = drive(&mut controller, directory(io.clone())).unwrap();
+            let generations = directory
+                .manifest()
+                .segments
+                .iter()
+                .map(|r| r.file_generation)
+                .collect::<Vec<_>>();
+            drop(directory);
+            if generations == [0, 0, 0, 0] {
                 assert!(!done);
-                nonvoting(&controller);
-                assert!(drive(&mut controller, open(io.clone(), 12)).is_err());
-                let directory = drive(
-                    &mut controller,
-                    RecoveryDirectory::open_recovering(
-                        "/group".into(),
-                        io,
-                        identity(),
-                        CONFIG,
-                        limits(),
-                    ),
-                )
-                .unwrap();
-                let generations = directory
-                    .manifest()
-                    .segments
-                    .iter()
-                    .map(|r| r.file_generation)
-                    .collect::<Vec<_>>();
-                assert!(generations == [0, 0, 0, 0] || generations == [1, 0, 1, 0]);
+                assert!(drive(&mut controller, open(io, 12)).is_err());
+            } else {
+                assert_eq!(generations, [1, 0, 1, 0]);
+                let journal = drive(&mut controller, open(io, 12)).unwrap();
+                assert_eq!(journal.accepted_position().unwrap(), fixture.accepted);
+                assert_eq!(journal.committed_position().unwrap(), LogPosition::GENESIS);
             }
-            if done {
-                completed = true;
-                break;
-            }
+        } else {
+            assert!(!done);
+            nonvoting(&controller);
+            assert!(drive(&mut controller, open(io.clone(), 12)).is_err());
+            let directory = drive(
+                &mut controller,
+                RecoveryDirectory::open_recovering(
+                    "/group".into(),
+                    io,
+                    identity(),
+                    CONFIG,
+                    limits(),
+                ),
+            )
+            .unwrap();
+            let generations = directory
+                .manifest()
+                .segments
+                .iter()
+                .map(|r| r.file_generation)
+                .collect::<Vec<_>>();
+            assert!(generations == [0, 0, 0, 0] || generations == [1, 0, 1, 0]);
         }
-        assert!(completed);
-    }
+        done
+    });
 }
 
 #[test]

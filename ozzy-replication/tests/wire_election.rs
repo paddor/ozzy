@@ -1,75 +1,19 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
-};
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, OperationId};
 use ozzy_replication::wire::{
     Control, PeerBinding, ReplicaMessage, WireError, WireLimits, decode, encode_control,
 };
 use ozzy_replication::{
-    Admission, Configuration, Digest, DoViewChange, FrozenLog, InstallOutcome, JournalGeneration,
-    NormalReplica, PipelineLimits, Prefix, PreparedOperation, ReceivedStart, StartView,
-    StartViewChange, ViewChange, ViewChangeError,
+    Admission, DoViewChange, FrozenLog, InstallOutcome, JournalGeneration, NormalReplica, Prefix,
+    PreparedOperation, ReceivedStart, StartView, StartViewChange, ViewChange, ViewChangeError,
 };
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
-
-fn session() -> LinkSessionId {
-    LinkSessionId::from_bytes([9; 16])
-}
+use crate::fixture::{barrier, configuration, node, replica, session};
 
 fn normal(index: u8) -> NormalReplica {
-    NormalReplica::bootstrap(
-        configuration(),
-        node(index),
-        JournalGeneration(u128::from(index) + 1),
-        PipelineLimits {
-            max_operations: 8,
-            max_body_bytes: 8192,
-        },
-    )
-    .unwrap()
+    replica(index, 8, 8192)
 }
 
 fn operation() -> PreparedOperation {
-    let body = OperationBody::Barrier(Barrier {
-        operation_id: OperationId::from_bytes([10; 16]),
-    });
-    let bytes = encode_operation_body(&body, OperationLimits::default()).unwrap();
-    PreparedOperation::from_verified(
-        &CanonicalOperation {
-            group_id: configuration().scope().group_id,
-            configuration_epoch: 1,
-            original_view: 0,
-            op_number: 1,
-            previous_digest: Digest::ZERO,
-            kind: body.kind(),
-            body: &bytes,
-        },
-        canonical_body_digest(&bytes),
-    )
+    barrier(configuration().scope(), Prefix::GENESIS, 10)
 }
 
 fn durable(index: u8) -> NormalReplica {

@@ -272,7 +272,7 @@ impl ExtentReader<'_> {
     }
 
     pub(crate) async fn load(
-        self,
+        &self,
         entry: OffsetIndexEntry,
     ) -> Result<super::CachedOperation, IndexedReadError> {
         let location = validate_location(self.source, entry, self.decode)?;
@@ -285,7 +285,7 @@ impl ExtentReader<'_> {
     /// parts own only their payload bytes, even when a byte-limited caller trims
     /// this result to a small prefix.
     pub(crate) async fn records(
-        self,
+        &self,
         entries: &[OffsetIndexEntry],
     ) -> Result<Vec<IndexedRecord>, IndexedReadError> {
         let entry = *entries.first().ok_or(IndexedReadError::InvalidSelector)?;

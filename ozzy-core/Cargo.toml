@@ -26,17 +26,5 @@ thiserror.workspace = true
 workspace = true
 
 [[test]]
-name = "ozzy_snapshot"
-path = "tests/snapshot.rs"
-
-[[test]]
-name = "ozzy_state"
-path = "tests/state.rs"
-
-[[test]]
-name = "ozzy_retention"
-path = "tests/retention.rs"
-
-[[test]]
-name = "ozzy_seek"
-path = "tests/seek.rs"
+name = "ozzy_core_tests"
+path = "tests/main.rs"

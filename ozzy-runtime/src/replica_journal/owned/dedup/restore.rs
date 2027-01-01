@@ -1,8 +1,6 @@
 use super::{Image, Index, Installed, JournalError, Offset, OwnedJournal, StoredOperation};
-use ozzy_journal::operation::CanonicalOperation;
 use ozzy_journal_segment::{
-    CanonicalRecoveryLimits, DecodedOperation, GroupJournal, JournalIndexBoundary,
-    JournalIndexError,
+    CanonicalRecoveryLimits, GroupJournal, JournalIndexBoundary, JournalIndexError,
 };
 
 /// Operations and bytes one replay read covers. Each read costs a few disk
@@ -38,7 +36,7 @@ impl OwnedJournal {
                     .next()
                     .filter(|decoded| decoded.op_number == number)
                     .ok_or(JournalIndexError::MissingOperationNumber(number))?;
-                let operation = canonical(&decoded);
+                let operation = decoded.canonical();
                 let (partition, row) = image.row(operation, self.limits.operations, limits)?;
                 let prepared = image.index.prepare_stored(
                     &[StoredOperation {
@@ -147,18 +145,5 @@ impl Image {
             .checked_add(1)
             .ok_or(JournalError::CompletionMismatch)?;
         Ok((image, first))
-    }
-}
-
-/// The canonical fields of one indexed operation.
-fn canonical<'a>(decoded: &'a DecodedOperation<'_>) -> CanonicalOperation<'a> {
-    CanonicalOperation {
-        group_id: decoded.group_id,
-        configuration_epoch: decoded.configuration_epoch,
-        original_view: decoded.original_view,
-        op_number: decoded.op_number,
-        previous_digest: decoded.previous_digest,
-        kind: decoded.kind,
-        body: &decoded.body,
     }
 }

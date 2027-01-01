@@ -1,13 +1,4 @@
 //! APPEND wire layout: fixed bytes, compressed payloads and due times.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
 
 use ozzy_proto::append::{
     Append, AppendKey, Authority, CodecError, DataLimits, PayloadEncoding, Policy, PreparedPayload,

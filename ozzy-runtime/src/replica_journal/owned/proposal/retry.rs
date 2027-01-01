@@ -61,42 +61,45 @@ impl OwnedJournal {
             Plan::Fresh(offset) => Ok(Assignment::fresh(offset, now)),
             // Verification reads stored records, a large future that every
             // fresh proposal would otherwise carry.
-            Plan::Retry(retry) => {
-                Box::pin(async move {
-                    let operation = buffer
-                        .operations()
-                        .nth(index)
-                        .ok_or(JournalError::AppendMismatch)?;
-                    let OperationBody::Append(body) = decode_operation_body(
-                        operation.kind,
-                        operation.body,
-                        self.limits.operations,
-                    )?
-                    else {
-                        return Err(JournalError::AppendMismatch);
-                    };
-                    let [expected] = body.batches.as_slice() else {
-                        return Err(JournalError::AppendMismatch);
-                    };
-                    let mut verification = Verification {
-                        expected: expected.records.iter(),
-                        snapshot: None,
-                        decoded: DecodedBatches::default(),
-                        timestamp: None,
-                        through: Prefix::GENESIS,
-                        duplicate: None,
-                    };
-                    let due = buffer
-                        .scheduled()
-                        .map(|scheduled| scheduled.due_millis.as_slice());
-                    self.verify_retained(&retry, (&expected.records, due), &mut verification)
-                        .await?;
-                    let timestamp = verification.timestamp.ok_or(JournalError::AppendMismatch)?;
-                    Ok(retry.finish(timestamp, verification.through, now))
-                })
-                .await
-            }
+            Plan::Retry(retry) => Box::pin(self.verify_retry(retry, buffer, index, now)).await,
         }
+    }
+
+    /// Assign the batch at `index` what its retained results name, once its
+    /// records prove to be the same ones.
+    async fn verify_retry(
+        &mut self,
+        retry: producer::Retry,
+        buffer: &AppendBuffer,
+        index: usize,
+        now: u64,
+    ) -> Result<Assignment, JournalError> {
+        let operation = buffer
+            .operations()
+            .nth(index)
+            .ok_or(JournalError::AppendMismatch)?;
+        let body = decode_operation_body(operation.kind, operation.body, self.limits.operations)?;
+        let OperationBody::Append(body) = body else {
+            return Err(JournalError::AppendMismatch);
+        };
+        let [expected] = body.batches.as_slice() else {
+            return Err(JournalError::AppendMismatch);
+        };
+        let mut verification = Verification {
+            expected: expected.records.iter(),
+            snapshot: None,
+            decoded: DecodedBatches::default(),
+            timestamp: None,
+            through: Prefix::GENESIS,
+            duplicate: None,
+        };
+        let due = buffer
+            .scheduled()
+            .map(|scheduled| scheduled.due_millis.as_slice());
+        self.verify_retained(&retry, (&expected.records, due), &mut verification)
+            .await?;
+        let timestamp = verification.timestamp.ok_or(JournalError::AppendMismatch)?;
+        Ok(retry.finish(timestamp, verification.through, now))
     }
 
     /// Check every retained resent record against what its result names.

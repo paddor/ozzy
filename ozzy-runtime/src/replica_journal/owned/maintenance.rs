@@ -59,7 +59,7 @@ impl OwnedJournal {
             return Err(HistoryError::Capacity.into());
         }
         self.journal.ready()?;
-        drop_held_indexes(&mut self.held);
+        self.delayed.drop_indexes();
         // A store that wants no spare yet keeps no retired segment as one.
         let discard = !self.spare_due(self.journal.ready()?);
         self.faulted = true;
@@ -111,14 +111,5 @@ impl OwnedJournal {
             pinned_segment_ids,
             pinned_checkpoint_ids,
         })
-    }
-}
-
-/// Drop the cached release and load indexes of held records: they pin the
-/// segments they were built from, which a cleanup may free. The next release
-/// that needs one builds it again.
-pub(super) fn drop_held_indexes(held: &mut Option<super::held::Held>) {
-    if let Some(held) = held {
-        held.indexes = super::held::Indexes::default();
     }
 }
