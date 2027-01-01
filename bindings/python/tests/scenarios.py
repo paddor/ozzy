@@ -452,6 +452,12 @@ async def reader_statistics(client):
         before = stats
     await call(consumer.close)
     assert consumer.stats() == before
+    try:
+        await call(consumer.next)
+    except ClosedError:
+        pass
+    else:
+        raise AssertionError("closed consumer remained usable")
 
 
 async def main():

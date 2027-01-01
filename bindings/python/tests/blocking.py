@@ -164,7 +164,8 @@ with Client(config) as client:
         raw = json.loads(json.dumps(dataclasses.asdict(saved)))
         saved = Checkpoint(raw["topic_id"], tuple(map(tuple, raw["positions"])))
     consumer.close()
-    raises(OzzyError, consumer.next)
+    raises(ClosedError, consumer.next)
+    raises(ClosedError, consumer.try_next)
     with client.consumer("orders", checkpoint=saved) as consumer:
         assert consumer.try_next() is None
     with client.consumer("orders", checkpoint=saved) as idle:

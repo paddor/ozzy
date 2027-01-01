@@ -30,6 +30,8 @@
 
 ### Fixed
 
+- Python: a consumer that is closed, or that failed before, raises `ClosedError`
+  when it is read, as producers and clients do. It raised `OzzyError`, its base.
 - A Kafka gateway no longer stores a batch of an idempotent producer behind one
   that it refused, until the refused one comes again. librdkafka takes a later
   batch that was stored as proof that those before it were, and reported records

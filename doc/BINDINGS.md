@@ -55,8 +55,9 @@ The contract every language binding keeps. `bindings/java` and
 - SDK owner threads and the binding's executor never wait for the language
   runtime (an interpreter lock, a JVM safepoint) and never run user code.
 - User callbacks run on a binding-owned pool or the caller's thread.
-- Blocking waits accept a timeout and the language's interruption, and
-  cancel the SDK future when they end early.
+- Blocking waits accept the language's interruption and a timeout, and cancel
+  the SDK future when they end early. Where the language's futures have
+  timeouts of their own, as in Java, the blocking calls need none.
 
 ## Cancellation and close
 
