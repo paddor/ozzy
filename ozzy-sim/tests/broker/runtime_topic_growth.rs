@@ -530,6 +530,47 @@ async fn a_reader_finds_partitions_that_one_broker_lacks() {
     .expect("a reader made no bounded progress with a broker behind");
 }
 
+/// The same when the others are not even connected yet, as right after a start of
+/// the client. They get until its request timeout.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reader_finds_partitions_that_only_later_brokers_have() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut cluster = cluster(DeploymentMode::Three).await;
+        let created = create(&cluster).await;
+        cluster.controls[0].limit_free_space(Some(0));
+        grow(&cluster.brokers[1], &created).await;
+        settled(&cluster.brokers[1..], &[ready(&created, GROWN)]).await;
+        let last = cluster.stop(2).await;
+        let images = [(1, cluster.stop(1).await), (2, last)];
+        let mut config = links_config(&cluster, 4 * PARTITIONS as usize);
+        config.request_timeout = Duration::from_secs(40);
+        let links = BrokerLinks::connect(&cluster.runtime, config);
+        let links = links.await.unwrap();
+        // The only broker there is answers, and has fewer partitions.
+        let known = links.topic("created").await.unwrap();
+        assert_eq!(known.partition_count(), PARTITIONS as usize);
+        let config = TopicReaderConfig {
+            start: ReaderStart::Earliest,
+            partitions: Some(vec![GROWN - 1]),
+            ..TopicReaderConfig::default()
+        };
+        let opening = TopicReader::open(links.clone(), "created", config);
+        let starting = async {
+            for (index, image) in images {
+                cluster.restore(index, image).await;
+            }
+        };
+        let (opened, ()) = tokio::join!(opening, starting);
+        opened.unwrap().close().await.unwrap();
+        links.shutdown().await.unwrap();
+        cluster.controls[0].limit_free_space(None);
+        settled(&cluster.brokers, &[ready(&created, GROWN)]).await;
+        cluster.shutdown().await;
+    })
+    .await
+    .expect("a reader made no bounded progress with brokers that start late");
+}
+
 /// The plan of a group names every partition, so it gets much larger than the
 /// topic needed at first.
 #[tokio::test(flavor = "current_thread")]
