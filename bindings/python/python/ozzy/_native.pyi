@@ -27,7 +27,7 @@ class ClosedError(OzzyError):
     """Operation on a closed handle."""
 
 class BusyError(OzzyError):
-    """Another asynchronous operation exclusively leases this handle."""
+    """Another operation on this handle is still running."""
 
 @final
 class Config:

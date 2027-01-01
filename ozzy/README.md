@@ -171,7 +171,7 @@ ms), and `ReaderStart::record_id`, for generated message IDs and your own.
 
 To learn where a start resolved, await `subscribed`, then read
 `position(partition)`: the offset the reader starts at and the confirmed end it
-knows of. A start past the end fails with `nack::BEYOND_END`.
+knows of. A start past the end fails with `nack::code::BEYOND_END`.
 
 ## Consumer groups
 
@@ -208,8 +208,8 @@ async fn work(links: BrokerLinks, member: ConsumerMemberId) -> Result<(), Box<dy
 ## Admin endpoint
 
 `Admin::connect(&context, endpoint)` opens a PEER socket to a broker's
-`admin` endpoint, `ipc://` or `inproc://`. The endpoint has no
-authentication: whoever connects is an admin.
+`admin` endpoint. Without keys in the deployment, whoever connects is an admin.
+With keys, pass an `admin::Address` that holds the client's key and the broker's.
 
 - `ask(&request, deadline)` sends one `admin::Request` and waits for its
   `Reply`, and for the broker's handshake if it has not finished yet.

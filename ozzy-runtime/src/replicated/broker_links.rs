@@ -525,23 +525,21 @@ impl BrokerLinks {
     }
 
     /// Close all links and observe socket teardown on the owned SDK runtime.
-    /// Canceling it leaves the first owner thread's links closing; those of
-    /// further ones may stay open until the last clone drops.
+    /// Canceling it stops only the waiting: the links still close.
     ///
     /// Ends every writer and reader on these links, of all clones, without
     /// draining them: close those first.
     pub async fn shutdown(&self) -> Result<(), BrokerLinkError> {
-        let owner = self.shutdown_owner().await;
-        let lanes = self.0.lanes.shutdown().await;
+        self.0.stop();
+        self.0.lanes.stop();
+        let owner = self.torn_down().await;
+        let lanes = self.0.lanes.torn_down().await;
         owner.and(lanes)
     }
 
-    /// [`Self::shutdown`] of this owner's links alone, without its lanes.
-    async fn shutdown_owner(&self) -> Result<(), BrokerLinkError> {
-        self.0.shared.stop.close();
-        for peer in self.0.peers.values() {
-            peer.slots.close();
-        }
+    /// Once stopped, wait until this owner's links are closed, without those of
+    /// its lanes.
+    async fn torn_down(&self) -> Result<(), BrokerLinkError> {
         for peer in self.0.peers.values() {
             peer.closed.closed().await;
         }
@@ -555,12 +553,19 @@ impl BrokerLinks {
     }
 }
 
-impl Drop for Inner {
-    fn drop(&mut self) {
+impl Inner {
+    /// Have this owner's links close. Nothing waits for that here.
+    fn stop(&self) {
         self.shared.stop.close();
         for peer in self.peers.values() {
             peer.slots.close();
         }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

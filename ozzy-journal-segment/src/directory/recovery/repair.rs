@@ -240,13 +240,18 @@ impl State {
             Digest::ZERO,
             reference.capacity,
         )?;
-        let entries = crate::codec::salvage_entries(
+        let salvaged = crate::codec::salvage_entries(
             &header,
             image,
             range.after.op_number + 1,
             range.through.op_number,
             self.decode,
-        )?;
+        );
+        // More than a segment may hold: copies that no order can be told from.
+        let Ok(entries) = salvaged else {
+            self.discard_local();
+            return Ok(());
+        };
         for entry in entries {
             if entry.configuration_epoch != manifest.configuration_epoch
                 || entry.original_view > manifest.promised_view

@@ -543,6 +543,38 @@ fn truncated_tail_is_repaired_only_after_canonical_protection_checks() {
     }
 }
 
+/// A pack keeps the segment's ID and gives it a new file.
+#[test]
+fn a_replaced_file_loses_its_cached_read_handle() {
+    let (mut controller, io) = setup(Image::default());
+    let access = crate::async_files::Access::new(io.clone(), None);
+    let mut reference = crate::SegmentReference {
+        segment_id: 1,
+        file_generation: 0,
+        first_group_number: 1,
+        first_chain: ChainPosition::GENESIS,
+        capacity: 32768,
+        sealed: None,
+    };
+    let path = format!("/{}", reference.file_name());
+    drop(create(&mut controller, io, &path));
+    let source = crate::IndexSource {
+        group_id: header().group_id(),
+        segment_id: 1,
+        valid_bytes: 4096,
+        segment_digest: Digest::ZERO,
+        first_op_number: 1,
+        last_op_number: 1,
+        last_operation_digest: Digest::ZERO,
+    };
+    drop(drive(&mut controller, access.read_handle(path.into(), source)).unwrap());
+    access.retain_read_handles(&[reference]);
+    assert_eq!(access.readers.borrow().len(), 1);
+    reference.file_generation = 1;
+    access.retain_read_handles(&[reference]);
+    assert!(access.readers.borrow().is_empty());
+}
+
 #[test]
 fn read_handles_reuse_exact_sources_and_eviction_keeps_running_leases() {
     let (mut controller, io) = setup(Image::default());

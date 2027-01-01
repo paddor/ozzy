@@ -27,7 +27,7 @@ pyo3::create_exception!(
     ozzy,
     BusyError,
     OzzyError,
-    "Another asynchronous operation exclusively leases this handle."
+    "Another operation on this handle is still running."
 );
 
 fn sdk_error(error: impl std::fmt::Display) -> PyErr {

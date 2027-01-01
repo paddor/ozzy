@@ -206,10 +206,11 @@ impl Admin {
     ///
     /// [`Unanswered`] says why no reply came.
     pub async fn ask(&self, request: &Request, deadline: Instant) -> Result<Reply, Unanswered> {
+        let broker = self.broker(deadline).await?;
+        // Counted only now, as others may have come while this one waited.
         if self.waiting.borrow().len() >= WAITING {
             return Err(Unanswered::Busy);
         }
-        let broker = self.broker(deadline).await?;
         let id = self.next.get() + 1;
         self.next.set(id);
         let bytes = encode_request(id, request).map_err(|_| Unanswered::Invalid)?;

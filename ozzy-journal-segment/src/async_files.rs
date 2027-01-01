@@ -110,14 +110,15 @@ impl Access {
         Ok(handle)
     }
 
-    /// Drop cached leases of segments the manifest no longer selects. A
-    /// cached lease would keep a removed segment's space allocated; reads
-    /// in flight hold their own.
+    /// Drop cached leases of files the manifest no longer selects, also of one
+    /// that a pack or repair replaced under the same segment ID. A cached lease
+    /// would keep a removed file's space allocated; reads in flight hold their
+    /// own.
     pub(crate) fn retain_read_handles(&self, selected: &[crate::SegmentReference]) {
-        self.readers.borrow_mut().retain(|(_, source, _)| {
-            selected
-                .iter()
-                .any(|reference| reference.segment_id == source.segment_id)
+        self.readers.borrow_mut().retain(|(path, source, _)| {
+            selected.iter().any(|reference| {
+                reference.segment_id == source.segment_id && path.ends_with(reference.file_name())
+            })
         });
     }
 

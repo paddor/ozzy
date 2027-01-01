@@ -443,6 +443,17 @@ impl BrokerLinks {
         broker: NodeId,
         body: driver::Body,
     ) -> Result<Message, BrokerLinkError> {
+        self.request_patiently(broker, body)
+            .await
+            .and_then(driver::Reply::message)
+    }
+
+    /// Ask until the request timeout while the broker says to come back later.
+    async fn request_patiently(
+        &self,
+        broker: NodeId,
+        body: driver::Body,
+    ) -> Result<driver::Reply, BrokerLinkError> {
         let deadline = self.request_deadline();
         loop {
             match self.request_until(broker, body.clone(), deadline).await {
@@ -450,73 +461,37 @@ impl BrokerLinks {
                     retry: ozzy_proto::nack::RetryClass::AfterBackoff,
                     ..
                 }) if self.clock().now() < deadline => {
-                    self.clock()
-                        .until(
-                            self.clock()
-                                .now()
-                                .saturating_add(self.0.config.retry_interval)
-                                .min(deadline),
-                        )
-                        .await;
+                    let again = self.clock().now().saturating_add(self.retry_interval());
+                    self.clock().until(again.min(deadline)).await;
                 }
-                result => return result.and_then(driver::Reply::message),
+                result => return result,
             }
         }
     }
+
     pub(in crate::replicated) async fn unsubscribe(
         &self,
         broker: NodeId,
         session: LinkSessionId,
         unsubscribe: reader::Unsubscribe,
     ) -> Result<(), BrokerLinkError> {
-        let deadline = self.request_deadline();
-        let reply = loop {
-            match self
-                .request_until(
-                    broker,
-                    driver::Body::Unsubscribe {
-                        session,
-                        unsubscribe,
-                    },
-                    deadline,
-                )
-                .await
-            {
-                Ok(reply) => break reply,
-                Err(BrokerLinkError::Rejected {
-                    retry: ozzy_proto::nack::RetryClass::AfterBackoff,
-                    ..
-                }) if self.0.config.clock.now() < deadline => {
-                    self.0
-                        .shared
-                        .clock
-                        .until(
-                            self.0
-                                .config
-                                .clock
-                                .now()
-                                .saturating_add(self.0.config.retry_interval)
-                                .min(deadline),
-                        )
-                        .await;
-                }
-                // Old link/scope subscriptions are fenced by the broker owner,
-                // and those of a partition it no longer has are gone.
-                Err(
-                    BrokerLinkError::Session
-                    | BrokerLinkError::Rejected {
-                        code: code::STALE_AUTHORITY | code::NOT_ADMITTED | code::UNKNOWN_TOPIC,
-                        ..
-                    },
-                ) => {
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            }
+        let body = driver::Body::Unsubscribe {
+            session,
+            unsubscribe,
         };
-        match reply {
-            driver::Reply::Unsubscribed => Ok(()),
-            _ => Err(BrokerLinkError::Response),
+        match self.request_patiently(broker, body).await {
+            // Old link/scope subscriptions are fenced by the broker owner, and
+            // those of a partition it no longer has are gone.
+            Ok(driver::Reply::Unsubscribed)
+            | Err(
+                BrokerLinkError::Session
+                | BrokerLinkError::Rejected {
+                    code: code::STALE_AUTHORITY | code::NOT_ADMITTED | code::UNKNOWN_TOPIC,
+                    ..
+                },
+            ) => Ok(()),
+            Ok(_) => Err(BrokerLinkError::Response),
+            Err(error) => Err(error),
         }
     }
 }
