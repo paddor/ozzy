@@ -6,6 +6,7 @@ use super::{
 };
 use crate::signal::CloseSignal;
 use omq_tokio::{Socket, SocketType};
+use ozzy_proto::EnvelopeLimits;
 use std::{rc::Rc, time::Duration};
 
 #[derive(Debug, Default)]
@@ -25,7 +26,7 @@ pub(super) struct Driver {
     connected: bool,
     /// Subscribed live topics, each with the acceptance it was sent for.
     prefixes: BTreeMap<Bytes, u64>,
-    limits: ozzy_proto::EnvelopeLimits,
+    limits: EnvelopeLimits,
     /// The generation of reader interests that `desired` was read under.
     observed: Option<u64>,
     /// What `prefixes` should be.
@@ -43,7 +44,10 @@ impl Driver {
         config: &BrokerLinksConfig,
     ) -> Result<(Arc<Link>, Self), BrokerLinkError> {
         let limits = config.reader.ok_or(BrokerLinkError::Configuration)?;
-        let maximum = crate::transport::message_size_limit(config.parameters.receive.envelope)
+        // Not the client's own limits: OMQ closes the connection for a larger
+        // message, and every partition of this broker would lose what it
+        // publishes until the SUB is back. The registry drops what is too large.
+        let maximum = crate::transport::message_size_limit(EnvelopeLimits::PUBLICATION)
             .and_then(|n| n.checked_add(16))
             .ok_or(BrokerLinkError::Configuration)?;
         // The broker admits a live topic by the subscription this node holds.

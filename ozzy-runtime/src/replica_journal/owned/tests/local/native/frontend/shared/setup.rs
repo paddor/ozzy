@@ -349,12 +349,9 @@ pub(super) async fn setup_shared_directory_profile(
     // Four logical owners must fit even when each allows two caller handles.
     // Test the owner bound, independently of the queue representation's size.
     let writer = crate::replicated::SharedTopicWriterConfig {
-        limits: limits(),
-        compress_payloads: true,
         batch_target_bytes: 1024,
         max_producers: 2,
-        inflight_appends: 1,
-        pending_bytes: None,
+        ..crate::replicated::SharedTopicWriterConfig::new(limits())
     };
     let reservation = writer
         .link_reservation(options.parameters.receive.envelope.max_metadata_bytes)

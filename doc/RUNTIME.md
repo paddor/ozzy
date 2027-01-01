@@ -100,7 +100,7 @@ keyless partition.
 | --- | --- |
 | Collection delay | None. The SDK never waits to fill a batch. |
 | Nothing in flight | Ready records go at once, even a single record |
-| APPEND in flight | A partial batch keeps collecting until it is full or that APPEND is confirmed. Its records wake the SDK thread once they fill it |
+| APPEND in flight | A partial batch keeps collecting until it is full or that APPEND is confirmed. A record wakes the SDK thread when the batch is probably full, judged by the shape of the records before it, or cannot take it because one of the two is scheduled |
 | Full batch or `flush` | Goes at once into a free APPEND slot |
 | Records per APPEND | Negotiated limit, capped at 2,048 (`MAX_APPEND_RECORDS`) |
 | Large record | A permitted record above the byte target goes alone |
@@ -111,7 +111,7 @@ keyless partition.
 - A partial reply keeps its request slot until all its records confirm.
 - Batching never changes retry identity.
 
-`SharedTopicWriterConfig::new` sets one outstanding APPEND per partition and a
+`SharedTopicWriterConfig::new` sets four outstanding APPENDs per partition and a
 64 KiB target.
 
 - Per-partition intake bounds add up over a producer's partitions.
@@ -287,7 +287,9 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   both paths. To cancel the replay for each record, and to open another after
   the silence, took more messages.
 - A publication that finds the reader's own inbox full returns it to replay
-  at once. Any other lost publication shows as a gap when the next one comes,
+  at once, and so does one with more records or bytes than the client's receive
+  limits. The SUB itself accepts the largest APPEND a topic may have: OMQ closes
+  the connection for a message above its limit. Any other lost publication shows as a gap when the next one comes,
   or as the silence after it.
 - Going live cancels only the replay stream, so the grant and the SUBSCRIBE
   stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,

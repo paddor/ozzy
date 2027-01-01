@@ -308,13 +308,13 @@ fn a_record_that_did_not_wake_a_collecting_driver_is_found_by_its_next_scan() {
         let inbox = Arc::new(inbox::Inbox::new(4, 8, changed));
         let work = Arc::new(signal::DataSignal::default());
         let lane = Arc::new(AtomicBool::new(false));
-        inbox.collect(4, 8);
+        inbox.collect(fill(4, 8));
         let sender = {
             let (inbox, work, lane) = (inbox.clone(), work.clone(), lane.clone());
             thread::spawn(move || {
                 inbox.reserve(1).unwrap().publish();
                 lane.store(true, Ordering::Release);
-                work.mark_if(|| inbox.useful());
+                work.mark_if(|| inbox.useful(false));
             })
         };
         // Its APPEND got confirmed: nothing else wakes the driver after this.
@@ -334,13 +334,13 @@ fn records_that_fill_a_batch_together_wake_its_driver() {
         let inbox = Arc::new(inbox::Inbox::new(4, 8, changed));
         let work = Arc::new(signal::DataSignal::default());
         let lane = Arc::new(AtomicUsize::new(0));
-        inbox.collect(2, 8);
+        inbox.collect(fill(2, 8));
         let senders = [1, 1].map(|bytes| {
             let (inbox, work, lane) = (inbox.clone(), work.clone(), lane.clone());
             thread::spawn(move || {
                 inbox.reserve(bytes).unwrap().publish();
                 lane.fetch_add(1, Ordering::Release);
-                work.mark_if(|| inbox.useful());
+                work.mark_if(|| inbox.useful(false));
             })
         });
         // A turn in between that finds no more than one record collects again.
@@ -349,13 +349,22 @@ fn records_that_fill_a_batch_together_wake_its_driver() {
             lane.load(Ordering::Acquire)
         });
         if found < 2 {
-            inbox.collect(2, 8);
+            inbox.collect(fill(2, 8));
         }
         for sender in senders {
             sender.join().unwrap();
         }
         assert!(found == 2 || ready(&work));
     });
+}
+
+/// What a batch of immediate records is full with.
+fn fill(records: usize, bytes: usize) -> inbox::Fill {
+    inbox::Fill {
+        records,
+        bytes,
+        scheduled: false,
+    }
 }
 
 /// Whether the owner of `work` would wake.

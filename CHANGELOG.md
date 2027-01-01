@@ -35,6 +35,12 @@
 
 ### Changed
 
+- Producers keep up to four APPENDs in flight per partition by default, where it was
+  one. That capped a partition at one 64 KiB batch per confirmation, which was about
+  180 MB/s on one machine and is less over a network. One Python thread now writes
+  twice as many records of 1,000 bytes. Memory use stays the same, but a writer
+  reserves more of its links' budget: an `AppendLinkLimits` sized by hand, without
+  `link_reservation`, can be too small now.
 - Producers take less CPU under load. A record that joins a partial batch no longer
   wakes the SDK thread, which can send that batch only once it is full or an earlier
   one is confirmed.
@@ -62,6 +68,12 @@
 - A record no longer reaches a reader up to two seconds late because another
   reader of the same partition opened or closed in the same client or Kafka
   gateway when it was written.
+- Records no longer reach a reader up to two seconds late because the brokers
+  published them in a frame with more records or bytes than the reader's client
+  takes at a time. The reader dropped such a frame without a word and noticed only
+  once nothing more came. It fetches the records at once now. A frame far above the
+  client's limits even closed its connection for published records, which delayed
+  those of all partitions of that broker.
 - Records that came at the end of a segment no longer take 50 ms longer when the
   broker has just deleted an old segment. It refused them until the next segment
   was ready, and the client sent them again after a pause. They wait for the

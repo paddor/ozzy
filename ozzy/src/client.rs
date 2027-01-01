@@ -28,7 +28,7 @@ pub struct Batching {
     /// Uncompressed APPEND target bytes; `None` keeps the SDK default of 64
     /// KiB, or the largest payload if that is less.
     pub target_bytes: Option<usize>,
-    /// APPENDs awaiting confirmation per partition, 1 to 64; `None` keeps one.
+    /// APPENDs awaiting confirmation per partition, 1 to 64; `None` keeps four.
     pub inflight_appends: Option<usize>,
     /// Admitted, unconfirmed bytes per producer across its partitions;
     /// `None` bounds each partition only.
@@ -295,8 +295,8 @@ mod tests {
         };
         let defaults = config([4, 2, 1, 32], unset)?;
         assert_eq!(defaults.writer.batch_target_bytes, 65536);
-        assert_eq!(defaults.writer.inflight_appends, 1);
-        assert_eq!(defaults.links.append.map(|a| a.requests), Some(9));
+        assert_eq!(defaults.writer.inflight_appends, 4);
+        assert_eq!(defaults.links.append.map(|a| a.requests), Some(33));
 
         let pipelined = Batching {
             compression: Compression::Raw,

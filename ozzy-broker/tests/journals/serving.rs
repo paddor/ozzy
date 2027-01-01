@@ -103,8 +103,8 @@ async fn role_links_with_config(
         append: (roles & handshake::PRODUCER != 0).then_some(AppendLinkLimits {
             writers: 32,
             requests: 32,
-            records: 128,
-            bytes: (256 * 1024 * 1024).max(32 * wire.max_record_bytes),
+            records: 1024,
+            bytes: (1024 * 1024 * 1024).max(32 * wire.max_record_bytes),
         }),
         maximum_partitions: checked.plan.partitions.len(),
         reader: (roles & handshake::CONSUMER != 0).then_some(ReaderLinkLimits {

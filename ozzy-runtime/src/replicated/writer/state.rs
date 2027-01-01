@@ -346,6 +346,7 @@ impl Shared {
             record.detach_shared();
         }
         let (body, lengths) = Body::take(record);
+        let due_millis = record.due_millis();
         let admitted_at = crate::profiling::enabled().then(tokio::time::Instant::now);
         let Ok(sequence) = self
             .next
@@ -361,7 +362,7 @@ impl Shared {
         };
         let completion = sender.direct.completion(record.message_id);
         let queued = Queued {
-            due_millis: record.due_millis(),
+            due_millis,
             admitted_at,
             sequence,
             completion: completion.clone(),
@@ -375,7 +376,8 @@ impl Shared {
             self.stop.close();
             return Some(Err(error));
         }
-        self.work.mark_if(|| self.inbox.useful());
+        self.work
+            .mark_if(|| self.inbox.useful(due_millis.is_some()));
         Some(Ok(PendingRecord {
             progress: self.progress.clone(),
             completion,

@@ -444,8 +444,8 @@ impl Cursor {
                 self.seen.input = None;
                 self.publication(links, &message, now)?;
                 self.more = true;
-            } else if self.received.input.lost_publication() && self.live.lost() {
-                self.due = now;
+            } else if self.received.input.lost_publication() {
+                self.lost_publication(now);
             }
         }
         if self.staged.pending.is_none()
@@ -458,6 +458,15 @@ impl Cursor {
             self.more = true;
         }
         Ok(())
+    }
+
+    /// A publication is lost to this reader. Replay brings its records at once,
+    /// not after the silence that would follow the last one.
+    fn lost_publication(&mut self, now: Duration) {
+        if self.live.lost() {
+            self.staged.live_gaps += 1;
+            self.due = now;
+        }
     }
 
     /// The subscription this cursor selected or is opening.
