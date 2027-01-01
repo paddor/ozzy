@@ -272,6 +272,10 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   and then wakes each of their readers once. With many small publications the
   wakes cost more than the publications, and a late SDK thread falls behind
   further with a wake for each.
+- An inbox wakes only its own reader: for input, and for a released frame once
+  the reader waits for one to subscribe with. Room in an inbox and a canceled
+  replay wake only the SDK thread, which may try a paused source again. A signal
+  shared by all readers would wake hundreds of threads each time one goes live.
 - One poll of a reader visits all its partitions, and those that took
   something again. It waits only once none has anything left to take. A wake
   names no partition, so a round spread over several polls would miss the

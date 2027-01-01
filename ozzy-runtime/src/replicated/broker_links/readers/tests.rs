@@ -97,7 +97,7 @@ fn readers() -> Readers {
 }
 
 #[test]
-fn input_rings_only_its_reader_and_freed_capacity_only_a_waiter() {
+fn an_inbox_rings_only_its_reader_and_freed_capacity_only_who_waits() {
     let readers = readers();
     let (ours, theirs) = (
         Arc::new(StateSignal::default()),
@@ -119,11 +119,40 @@ fn input_rings_only_its_reader_and_freed_capacity_only_a_waiter() {
     let current = Some(subscription(&input, 1));
     drop(input.pop(current).unwrap());
     assert_eq!(shared.generation(), idle, "unwanted capacity rings nobody");
-    // A waiter hears the next release.
+    // The driver hears the next release once it waits, and no reader does.
     assert!(readers.push(&input, &records(&input, 1, 1), false));
     readers.admission.freed.want();
+    let before = ours.generation();
     drop(input.pop(current).unwrap());
-    assert!(shared.generation() > idle, "a waiter hears freed capacity");
+    assert!(
+        shared.generation() > idle,
+        "the driver hears freed capacity"
+    );
+    assert_eq!(ours.generation(), before, "its reader did not wait");
+    // A reader hears the next release of its own frames once it waits.
+    assert!(readers.push(&input, &records(&input, 1, 2), false));
+    let kept = input.pop(current).unwrap();
+    input.want_capacity();
+    let (before, visit) = (ours.generation(), input.inbox.generation());
+    drop(kept);
+    assert!(
+        ours.generation() > before,
+        "a waiting reader hears its frames"
+    );
+    assert!(
+        input.inbox.generation() > visit,
+        "and visits this partition"
+    );
+    // Going live cancels a replay. With hundreds of readers, a wake for each
+    // of the others would keep the driver busy.
+    let before = ours.generation();
+    (readers.registry).unselect(&reader::Unsubscribe {
+        selected: input.inbox.selected().unwrap().2,
+        cancel: reader::Cancel::Replay,
+    });
+    assert!(input.inbox.selected().is_none());
+    assert_eq!(ours.generation(), before, "its reader asked for it");
+    assert_eq!(theirs.generation(), quiet, "another reader stays asleep");
 }
 
 #[test]

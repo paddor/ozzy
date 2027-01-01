@@ -14,7 +14,7 @@ pub(in crate::replicated::broker_links) struct Admission {
     total: usize,
     pub(super) queue: usize,
     pub(super) limits: EnvelopeLimits,
-    /// Capacity a waiter wanted came free, or a selection ended.
+    /// Capacity the driver wanted came free, or a selection ended.
     pub(in crate::replicated::broker_links) freed: Arc<inbox::Freed>,
     /// Reader prefixes or endpoints changed, or an inbox was dropped.
     pub(in crate::replicated::broker_links) interests: Arc<StateSignal>,

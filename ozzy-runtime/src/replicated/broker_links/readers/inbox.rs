@@ -18,30 +18,63 @@ use std::sync::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use yring::{Consumer, Producer};
 
+/// What an inbox and its frames keep: the reader slot, and who hears of a
+/// released frame.
 #[derive(Debug)]
 struct Lease {
     _permit: OwnedSemaphorePermit,
+    freed: Arc<Freed>,
+    reader: Bell,
 }
 
 #[derive(Debug)]
 struct MessageLease {
     permit: Option<OwnedSemaphorePermit>,
-    _subscription: Arc<Lease>,
-    freed: Arc<Freed>,
+    subscription: Arc<Lease>,
 }
 
 impl Drop for MessageLease {
     fn drop(&mut self) {
         drop(self.permit.take());
-        self.freed.notify();
+        self.subscription.freed.notify();
+        self.subscription.reader.freed();
     }
 }
 
-/// Inbox capacity coming free: a dequeued slot or a released frame. Only a
-/// waiter needs to hear of it: the driver with a source paused on a full
-/// inbox, or a cursor without frame permits to subscribe. A waiter raises
-/// `wanted`, then checks the capacity again; the next release ends every
-/// wait and rings `changed`.
+/// How an inbox reaches its cursor.
+#[derive(Debug)]
+struct Bell {
+    /// Grows with every input, rejection, loss, and the installation, so the
+    /// reader skips the cursors of its other partitions.
+    generation: AtomicU64,
+    /// The reader's own signal: any of its inboxes changed. Other readers do
+    /// not wake for it.
+    input: Arc<StateSignal>,
+    /// The cursor has no frame permit to subscribe with. The next released
+    /// frame rings.
+    wanted: Wanted,
+}
+
+impl Bell {
+    /// The cursor has something new to look at. The reader reads the
+    /// generation before it looks, so it cannot miss what came with it.
+    fn ring(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        self.input.notify_changed();
+    }
+
+    fn freed(&self) {
+        if self.wanted.take() {
+            self.ring();
+        }
+    }
+}
+
+/// Inbox capacity coming free for the driver: a dequeued slot or a released
+/// frame. It needs to hear of it only with a source paused on a full inbox.
+/// It raises `wanted`, then checks the capacity again; the next release ends
+/// the wait and rings `changed`. No reader waits here: a client can have
+/// hundreds, and each would wake for every other's.
 #[derive(Debug, Default)]
 pub(in crate::replicated::broker_links) struct Freed {
     wanted: Wanted,
@@ -100,13 +133,6 @@ pub(in crate::replicated) struct Inbox {
     lease: Arc<Lease>,
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
-    /// Grows with every input, rejection, loss, and the installation, so the
-    /// reader skips the cursors of its other partitions.
-    generation: AtomicU64,
-    /// The reader's own signal: any of its inboxes changed. Other readers do
-    /// not wake for it.
-    input: Arc<StateSignal>,
-    freed: Arc<Freed>,
     interests: Arc<StateSignal>,
 }
 
@@ -205,12 +231,17 @@ impl Input {
             installed: OnceLock::new(),
             lost: AtomicBool::new(false),
             published: AtomicBool::new(false),
-            lease: Arc::new(Lease { _permit: permit }),
+            lease: Arc::new(Lease {
+                _permit: permit,
+                freed: admission.freed.clone(),
+                reader: Bell {
+                    generation: AtomicU64::new(0),
+                    input,
+                    wanted: Wanted::default(),
+                },
+            }),
             frames: Arc::new(Semaphore::new(frame_slots(admission.queue))),
             limits: admission.limits,
-            generation: AtomicU64::new(0),
-            input,
-            freed: admission.freed.clone(),
             interests: admission.interests.clone(),
         });
         let lane = || {
@@ -237,6 +268,11 @@ impl Input {
         // a replacement. Late old frames must not keep it from opening.
         self.inbox.installed.get().is_some()
             && (self.inbox.frames.available_permits() > 0 || !self.replay.is_empty())
+    }
+
+    /// Wait for a frame permit to subscribe with; check again after this.
+    pub(in crate::replicated) fn want_capacity(&self) {
+        self.inbox.lease.reader.wanted.want();
     }
 
     /// Whether a publication found no room since the last call. The cursor
@@ -282,7 +318,7 @@ impl Input {
             }
         }
         if popped {
-            self.inbox.freed.notify();
+            self.inbox.lease.freed.notify();
         }
         found
     }
@@ -290,7 +326,7 @@ impl Input {
     /// Drop all queued replay input and any rejection.
     pub(in crate::replicated) fn clear(&mut self) {
         let _ = self.pop(None);
-        self.inbox.freed.notify();
+        self.inbox.lease.freed.notify();
     }
 }
 
@@ -304,11 +340,9 @@ impl Drop for Input {
 }
 
 impl Inbox {
-    /// Driver: the cursor has something new to look at. The reader reads the
-    /// generation before it looks, so it cannot miss what came with it.
+    /// Driver: the cursor has something new to look at.
     fn changed(&self) {
-        self.generation.fetch_add(1, Ordering::Release);
-        self.input.notify_changed();
+        self.lease.reader.ring();
     }
 
     /// Driver: tell the cursors of `inboxes` about their publications. A
@@ -316,15 +350,16 @@ impl Inbox {
     pub(super) fn announce(inboxes: &mut Vec<Arc<Self>>) {
         for inbox in &*inboxes {
             inbox.published.store(false, Ordering::Relaxed);
-            inbox.generation.fetch_add(1, Ordering::Release);
+            let generation = &inbox.lease.reader.generation;
+            generation.fetch_add(1, Ordering::Release);
         }
         for inbox in inboxes.drain(..) {
-            inbox.input.notify_changed();
+            inbox.lease.reader.input.notify_changed();
         }
     }
 
     pub(in crate::replicated) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.lease.reader.generation.load(Ordering::Acquire)
     }
 
     /// Driver: its registry has the inbox's lanes.
@@ -415,8 +450,7 @@ impl Inbox {
     fn compact(&self, message: &Message) -> Option<Message> {
         let lease = Arc::new(MessageLease {
             permit: Some(self.frames.clone().try_acquire_owned().ok()?),
-            _subscription: self.lease.clone(),
-            freed: self.freed.clone(),
+            subscription: self.lease.clone(),
         });
         Some(Message::multipart_payloads(message.slices().map(|frame| {
             omq_tokio::message::Payload::from_bytes(hold(

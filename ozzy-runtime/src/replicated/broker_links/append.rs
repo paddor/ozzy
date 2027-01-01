@@ -38,13 +38,15 @@ pub struct AppendLinkLimits {
 }
 
 impl AppendLinkLimits {
+    /// Largest accepted `writers`.
+    pub const MAX_WRITERS: usize = 65536;
     /// Largest accepted `requests`. Requests beyond the window wait for room.
     pub const MAX_REQUESTS: usize = 65536;
     /// Largest accepted `records`. Requests beyond the window wait for room.
     pub const MAX_RECORDS: usize = 1_048_576;
 
     pub(super) fn validate(self) -> Result<(), BrokerLinkError> {
-        if !(1..=65536).contains(&self.writers)
+        if !(1..=Self::MAX_WRITERS).contains(&self.writers)
             || !(1..=Self::MAX_REQUESTS).contains(&self.requests)
             || !(1..=Self::MAX_RECORDS).contains(&self.records)
             || self.bytes < 16384
