@@ -137,7 +137,9 @@ impl Session {
             let work = shared.work.clone();
             // Admitted records only matter while a transmission can be
             // prepared. Leaving the intake flag set otherwise means a full
-            // window costs each push one atomic swap instead of a task wake.
+            // window costs each push one atomic swap instead of a task wake. A
+            // partial batch behind an unconfirmed APPEND leaves the flag clear
+            // but tells the intake what would fill it.
             let (filled, receive_full) = if self.can_prepare() {
                 work.drain(|| self.turn(shared, &mut binding))?
             } else {

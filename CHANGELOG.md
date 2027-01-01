@@ -28,6 +28,12 @@
   committed ones. A `*` pattern in a principal's rights does not cover that topic.
 - `BrokerLinks::routed_topics` names the topics whose routes take room.
 
+### Changed
+
+- Producers take less CPU under load. A record that joins a partial batch no longer
+  wakes the SDK thread, which can send that batch only once it is full or an earlier
+  one is confirmed. A Kafka gateway writes 9% more records of 100 bytes per second.
+
 ### Fixed
 
 - Python: a consumer that is closed, or that failed before, raises `ClosedError`

@@ -100,7 +100,7 @@ keyless partition.
 | --- | --- |
 | Collection delay | None. The SDK never waits to fill a batch. |
 | Nothing in flight | Ready records go at once, even a single record |
-| APPEND in flight | A partial batch keeps collecting until a slot frees |
+| APPEND in flight | A partial batch keeps collecting until it is full or that APPEND is confirmed. Its records wake the SDK thread once they fill it |
 | Full batch or `flush` | Goes at once into a free APPEND slot |
 | Records per APPEND | Negotiated limit, capped at 2,048 (`MAX_APPEND_RECORDS`) |
 | Large record | A permitted record above the byte target goes alone |

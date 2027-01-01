@@ -75,7 +75,7 @@ pub(super) struct Driver {
     reorder: VecDeque<Option<Queued>>,
     ready_next: u64,
     /// Records before this sequence moved into request ownership.
-    staged: u64,
+    pub(super) staged: u64,
     /// Outcome of the newest confirmed record. A confirmation that repeats it
     /// has to agree.
     last_outcome: Option<AppendOutcome>,
@@ -395,6 +395,7 @@ impl Shared {
             self.stop.close();
             return Some(Err(error));
         }
+        self.work.mark_if(|| self.inbox.useful());
         Some(Ok(PendingRecord {
             progress: self.progress.clone(),
             completion,
@@ -411,6 +412,7 @@ impl Driver {
     /// Restore sequence order after fair inproc fan-in. Preparation never
     /// changes tickets or releases aggregate admission capacity.
     pub(super) fn drain(&mut self) {
+        self.inbox.collected();
         let limit = self.config.lane_records();
         let mut bytes = 0;
         for drained in 1..=limit {

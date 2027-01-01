@@ -68,7 +68,8 @@ impl Sender {
     }
 
     /// The lane is not marked ready: the driver scans every lane on each
-    /// turn, and the work signal's fences order this push against its drain.
+    /// turn. The caller marks the work signal next, whose fences order this push
+    /// against the drain.
     /// A refused record leaves its budget charge to the caller, who drops
     /// it with the failed admission.
     pub(super) fn try_send(&mut self, record: Queued) -> Result<(), WriterError> {
@@ -76,9 +77,7 @@ impl Sender {
         queue.try_send_unsignaled(record).map_err(|refused| {
             refused.into_inner().charged = false;
             WriterError::Pipeline
-        })?;
-        self.work.mark();
-        Ok(())
+        })
     }
 
     /// Lanes of the channel, counting those of dropped handles that the

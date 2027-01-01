@@ -161,6 +161,11 @@ impl Batch {
         }
         self.bytes = selection.bytes;
         if !force && !selection.full && in_flight {
+            // A replayed record no longer counts as queued.
+            if next >= shared.staged {
+                let (records, bytes) = selection.full_at(limits, target_bytes, cap);
+                shared.inbox.collect(records, bytes);
+            }
             self.partial = Some(Partial { sizing, selection });
             return Ok(false);
         }

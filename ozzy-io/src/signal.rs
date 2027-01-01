@@ -59,8 +59,16 @@ impl DataSignal {
     /// write. The fence pairs with the one in `drain`: either this read sees
     /// the cleared flag, or the drain sees the published work.
     pub fn mark(&self) {
+        self.mark_if(|| true);
+    }
+
+    /// As [`Self::mark`], unless the owner said that it cannot use the work
+    /// yet. `useful` reads what the owner said. The same fence orders that
+    /// read: an owner that takes its word back, fences, and then inspects the
+    /// work either sees this work or is seen by `useful`.
+    pub fn mark_if(&self, useful: impl FnOnce() -> bool) {
         fence(Ordering::SeqCst);
-        if self.pending.load(Ordering::Relaxed) {
+        if self.pending.load(Ordering::Relaxed) || !useful() {
             return;
         }
         if !self.pending.swap(true, Ordering::AcqRel) {
