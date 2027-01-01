@@ -102,6 +102,18 @@ impl TryFrom<u16> for OperationKind {
 }
 
 impl OperationKind {
+    /// Whether an operation of this kind puts records at partition offsets,
+    /// where readers find them.
+    pub const fn stores_records(self) -> bool {
+        matches!(self, Self::Append | Self::ResolvedAppend | Self::Release)
+    }
+
+    /// Whether an operation of this kind contains records, stored or still held
+    /// until they are due.
+    pub const fn has_records(self) -> bool {
+        self.stores_records() || matches!(self, Self::Schedule | Self::Carry)
+    }
+
     /// Whether every valid body of this kind returns an explicit control
     /// identity from `OperationBody::operation_id`. Admission uses it to skip
     /// decoding APPEND-like bodies that canonical validation decodes anyway,

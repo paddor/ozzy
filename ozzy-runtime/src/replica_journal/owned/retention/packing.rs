@@ -73,8 +73,8 @@ impl OwnedJournal {
     /// found nothing waits for the next manifest.
     pub(in crate::replica_journal) fn take_pack_work(&mut self) -> Option<PackWork> {
         if self.faulted
-            || self.packing()
-            || self.retention_busy()
+            || self.retention.packing()
+            || self.retention.busy()
             || self.standing.serving().is_none()
             || !self.pack_due().ok()?
         {
@@ -147,15 +147,10 @@ impl OwnedJournal {
         }
     }
 
-    /// Whether a pack is running or awaits installation.
-    pub(in crate::replica_journal) fn packing(&self) -> bool {
-        self.retention.packing.busy()
-    }
-
     /// Whether a packed segment can install in an owner step between writes.
     /// A cleanup job captured before it could delete the packed file.
     pub(in crate::replica_journal) fn pack_ready(&self) -> bool {
-        self.retention.packing.done() && !self.cleaning() && self.journal.ready().is_ok()
+        self.retention.packing.done() && !self.retention.cleaning() && self.journal.ready().is_ok()
     }
 
     /// Owner step between writes: select the packed segment, then forget

@@ -2,10 +2,11 @@
 
 use super::{
     ActorError, Buffers, Cursor, SharedReaderConfig, Visit, outgoing::Outgoing, output::flush,
+    read_buffer,
 };
 use crate::{
     replica_actor::response,
-    replica_journal::{PartitionReadBuffer, PartitionReadLimits, ReplicaJournal},
+    replica_journal::{PartitionReadBuffer, ReplicaJournal},
 };
 use futures::task::AtomicWaker;
 use omq_tokio::{Message, TrySendError};
@@ -14,7 +15,7 @@ use ozzy_proto::{
     Envelope, Opcode, PartitionIncarnation,
     reader::{self, PublicationHeader, RecordsEncoder, Source},
 };
-use ozzy_replication::{PipelineLimits, driver::ValidationTicket};
+use ozzy_replication::driver::ValidationTicket;
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -44,19 +45,7 @@ impl Publication {
         buffers: Buffers,
         wake: Arc<AtomicWaker>,
     ) -> Result<Self, ActorError> {
-        let buffer = journal.lease_append_buffer_with_limits(PipelineLimits {
-            max_operations: 1,
-            max_body_bytes: config.limits.envelope.max_payload_bytes,
-        })?;
-        let pool = PartitionReadBuffer::new(
-            buffer,
-            PartitionReadLimits {
-                max_records: config.limits.max_records,
-                max_parts: config.limits.max_parts,
-                max_payload_bytes: config.limits.envelope.max_payload_bytes,
-            },
-            wake.clone(),
-        );
+        let pool = read_buffer(journal, config, &wake)?;
         Ok(Self {
             cursor: Cursor::new(pool.clone(), None),
             pool,

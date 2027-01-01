@@ -209,7 +209,7 @@ impl ShardJournal {
         timestamp: impl Fn() -> T + 'static,
     ) -> Self {
         Self {
-            reclaimed: owner.reclaimed(),
+            reclaimed: owner.retention.reclaimed.clone(),
             state: Some(Box::new(State {
                 owner,
                 sequence: 0,
@@ -309,7 +309,7 @@ impl ShardJournal {
     pub(super) fn retention_busy(&self) -> bool {
         self.state
             .as_ref()
-            .is_none_or(|state| state.owner.retention_busy())
+            .is_none_or(|state| state.owner.retention.busy())
     }
     /// Journal-clock milliseconds until the earliest committed held record is
     /// due, or zero while a carry is pending. A command holding the owner
@@ -347,7 +347,7 @@ impl ShardJournal {
     pub(super) fn cleaning(&self) -> bool {
         self.state
             .as_ref()
-            .is_none_or(|state| state.owner.cleaning())
+            .is_none_or(|state| state.owner.retention.cleaning())
     }
     pub(super) fn validation_ready(&self, buffer: &super::AppendBuffer) -> bool {
         use crate::profiling::{Event, event};

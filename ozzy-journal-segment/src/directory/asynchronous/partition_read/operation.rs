@@ -96,18 +96,11 @@ impl Journal {
 impl OperationRead {
     /// Read and verify the operation's framing, number, and digest.
     pub async fn read(self) -> Result<DecodedOperation<'static>, Error> {
-        let path = self
-            .scope
-            .root
-            .join("segments")
-            .join(self.source.reference.file_name());
-        Ok(extent_reader(
-            &self.scope.access,
-            path,
-            self.source.index,
-            self.scope.limits,
+        let scope = &self.scope;
+        Ok(
+            extent_reader(&scope.access, &scope.root, self.source, scope.limits)
+                .operation(self.location)
+                .await?,
         )
-        .operation(self.location)
-        .await?)
     }
 }

@@ -1,13 +1,14 @@
 use super::opening::remove_staged_directory;
-use super::{DirectoryError, Journal, LogPosition};
+use super::{DirectoryError, Journal, Limits, LogPosition};
 mod cursor;
 mod inbox;
+use crate::async_files::Access;
 use crate::checkpoint::asynchronous::{Checkpoint, Staging};
 use crate::directory::{manifest_name, validate_checkpoint_source, validate_checkpoint_successor};
 use crate::room::StepError;
 use crate::{
-    CheckpointError, CheckpointReference, CheckpointSpec, Digest, checkpoint_name, decode_manifest,
-    manifest_digest,
+    CheckpointError, CheckpointManifest, CheckpointReference, CheckpointSpec, Digest,
+    GroupIdentity, checkpoint_name, decode_manifest, manifest_digest,
 };
 pub use cursor::CheckpointCursor;
 pub use inbox::Inbox as CheckpointInbox;
@@ -369,23 +370,13 @@ impl Journal {
         self.require_no_cleanup()?;
         let id = checkpoint.manifest.checkpoint_id;
         validate_checkpoint_successor(&self.manifest, &checkpoint.manifest)?;
-        let bytes = self
-            .access
-            .read_file(
-                self.root().join(manifest_name(
-                    checkpoint.manifest.source_manifest_generation,
-                )),
-                self.limits.metadata.max_manifest_bytes,
-                self.limits.io.chunk_bytes,
-            )
-            .await?;
-        let source = decode_manifest(&bytes, self.limits.metadata)?;
-        validate_checkpoint_source(
-            self.manifest.identity,
-            &checkpoint.manifest,
-            &source,
-            manifest_digest(&bytes, self.limits.metadata)?,
-        )?;
+        check_source(
+            &self.access,
+            self.root(),
+            self.limits,
+            (self.manifest.identity, &checkpoint.manifest),
+        )
+        .await?;
         self.validate_positions([checkpoint.manifest.position; 2], None)
             .await?;
         Ok(CheckpointReference {
@@ -394,4 +385,24 @@ impl Journal {
             manifest_digest: checkpoint.digest,
         })
     }
+}
+
+/// Check that `checkpoint`, of the group `identity`, was made from the manifest
+/// it names. That manifest must still be in the store at `root`.
+pub(super) async fn check_source(
+    access: &Access,
+    root: &Path,
+    limits: Limits,
+    (identity, checkpoint): (GroupIdentity, &CheckpointManifest),
+) -> Result<(), DirectoryError> {
+    let bytes = access
+        .read_file(
+            root.join(manifest_name(checkpoint.source_manifest_generation)),
+            limits.metadata.max_manifest_bytes,
+            limits.io.chunk_bytes,
+        )
+        .await?;
+    let source = decode_manifest(&bytes, limits.metadata)?;
+    let digest = manifest_digest(&bytes, limits.metadata)?;
+    validate_checkpoint_source(identity, checkpoint, &source, digest)
 }

@@ -140,54 +140,37 @@ impl ReplicaActor {
         let TransferPurpose::Lookup { op, .. } = transfer.purpose else {
             return self.retired_other(&transfer, notice);
         };
-        if notice.before.op <= transfer.request.predecessor.op {
-            // The source does not hold the expected prefix a lookup started
-            // from. Rescan from its boundary; the digest found there is
-            // evidence once the scan reaches the tail.
-            if notice.before != transfer.request.predecessor {
-                self.lookup.scan.restart();
-                self.start_transfer(
-                    notice.scope,
-                    transfer.request.source,
-                    notice.before,
-                    TransferPurpose::Lookup {
-                        op,
-                        found: (op == notice.before.op).then_some(notice.before),
-                    },
-                )?;
-            }
+        let (source, boundary) = (transfer.request.source, notice.before);
+        if boundary == transfer.request.predecessor {
             return Ok(false);
         }
-        if op >= notice.before.op {
-            if notice.before.op == transfer.request.source.accepted.op {
-                if notice.before == transfer.request.source.accepted {
-                    self.lookup
-                        .verified(transfer.request.source, notice.before)?;
+        if boundary.op > transfer.request.predecessor.op {
+            if op < boundary.op {
+                if self.lookup.bridge.is_some() || self.pin.reaches(boundary.op) {
+                    self.bridge_or_retire(source, op, boundary);
+                } else {
+                    // This copy cannot install that log, whatever others prove
+                    // about it. Its source can, as the primary of another view.
+                    self.lookup.retire(source, op);
+                }
+                self.transfer = None;
+                return Ok(false);
+            }
+            if boundary.op == source.accepted.op {
+                if boundary == source.accepted {
+                    self.lookup.verified(source, boundary)?;
                     self.transfer = None;
                 }
                 return Ok(false);
             }
-            // The boundary is only a scan starting point. No digest
-            // enters election evidence until the exact tail verifies.
-            self.lookup.scan.restart();
-            self.start_transfer(
-                notice.scope,
-                transfer.request.source,
-                notice.before,
-                TransferPurpose::Lookup {
-                    op,
-                    found: (op == notice.before.op).then_some(notice.before),
-                },
-            )?;
-        } else if self.lookup.bridge.is_some() || self.pin.reaches(notice.before.op) {
-            self.bridge_or_retire(transfer.request.source, op, notice.before);
-            self.transfer = None;
-        } else {
-            // This copy cannot install that log, whatever others prove about
-            // it. Its source can, as the primary of another view.
-            self.lookup.retire(transfer.request.source, op);
-            self.transfer = None;
         }
+        // Scan again from the boundary, also when the source does not hold the
+        // prefix that the lookup started from. The boundary is only a starting
+        // point: its digest becomes evidence once the scan reaches the tail.
+        self.lookup.scan.restart();
+        let found = (op == boundary.op).then_some(boundary);
+        let purpose = TransferPurpose::Lookup { op, found };
+        self.start_transfer(notice.scope, source, boundary, purpose)?;
         Ok(false)
     }
 

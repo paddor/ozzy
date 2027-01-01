@@ -6,7 +6,7 @@ use super::{
 };
 use crate::JournalIndexError as Error;
 use crate::async_files::Access;
-use crate::directory::asynchronous::active_segment;
+use crate::directory::{asynchronous::active_segment, segment_reference_name};
 use crate::reader::asynchronous::ExtentReader;
 use crate::{
     ActiveSegmentIndex, DecodedOperation, DirectoryError, IndexBuildError, IndexBuildLimits,
@@ -16,7 +16,7 @@ use crate::{
 use ozzy_io::{OpenMode, Operation};
 use ozzy_journal::ReadLimits;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::Rc;
 
 impl Journal {
@@ -41,13 +41,11 @@ impl Journal {
             .pins
             .protect_prepared_segment(source.index.segment_id)
             .map_err(DirectoryError::from)?;
-        let path = self
-            .root()
-            .join("segments")
-            .join(source.reference.file_name());
-        Ok(extent_reader(&self.access, path, source.index, self.limits)
-            .operation(location)
-            .await?)
+        Ok(
+            extent_reader(&self.access, self.root(), source, self.limits)
+                .operation(location)
+                .await?,
+        )
     }
 
     pub(super) fn record_source(&self) -> Result<Option<Source>, Error> {
@@ -132,10 +130,7 @@ impl Journal {
             .pins
             .protect_prepared_segment(source.index.segment_id)
             .map_err(DirectoryError::from)?;
-        let path = self
-            .root()
-            .join("segments")
-            .join(source.reference.file_name());
+        let reader = extent_reader(&self.access, self.root(), source, self.limits);
         let mut output = Vec::with_capacity(entries.len());
         let mut bytes = 0usize;
         let mut first = 0;
@@ -145,9 +140,7 @@ impl Journal {
             while end < entries.len() && entries[end].location.operation == location {
                 end += 1;
             }
-            let records = extent_reader(&self.access, path.clone(), source.index, self.limits)
-                .records(&entries[first..end])
-                .await?;
+            let records = reader.records(&entries[first..end]).await?;
             for record in records {
                 let size = record.payload_bytes();
                 if output.is_empty() && size > limits.max_bytes {
@@ -263,10 +256,7 @@ pub(super) async fn scan_index(
     let file = scope
         .access
         .open(
-            scope
-                .root
-                .join("segments")
-                .join(source.reference.file_name()),
+            scope.root.join(segment_reference_name(source.reference)),
             OpenMode::Read,
             false,
             false,
@@ -325,17 +315,17 @@ fn scan_matches(scan: &SegmentScan<'_>, source: Source) -> bool {
         && scan.tail == TailState::Clean
 }
 
-/// Extent reader for one segment file under the journal's decode limits.
-pub(super) fn extent_reader(
-    access: &Access,
-    path: PathBuf,
-    source: IndexSource,
+/// Reads parts of the segment file of `source` in the store at `root`.
+pub(super) fn extent_reader<'a>(
+    access: &'a Access,
+    root: &Path,
+    source: Source,
     limits: JournalLimits,
-) -> ExtentReader<'_> {
+) -> ExtentReader<'a> {
     ExtentReader {
         access,
-        path,
-        source,
+        path: root.join(segment_reference_name(source.reference)),
+        source: source.index,
         decode: limits.decode,
         operations: limits.operations,
         chunk: limits.io.chunk_bytes,

@@ -52,12 +52,13 @@ impl ShardJournal {
         // A closing journal needs space only for what it accepted before.
         let holds_writes = !self.closing || state.holds_writes();
         let owner = &mut state.owner;
-        if let Some(work) = owner.take_retirement_work() {
-            self.detached
-                .push(job(work.run(), OwnedJournal::complete_retirement));
+        if let Some(work) = owner.retention.take_retirement_work() {
+            self.detached.push(job(work.run(), |owner, done| {
+                owner.retention.complete_retirement(done);
+            }));
             return true;
         }
-        if let Some(work) = owner.take_cleanup_work() {
+        if let Some(work) = owner.retention.take_cleanup_work() {
             self.detached
                 .push(job(work.run(), OwnedJournal::complete_cleanup));
             return true;

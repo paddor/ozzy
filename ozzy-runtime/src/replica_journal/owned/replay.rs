@@ -148,14 +148,7 @@ impl OwnedJournal {
         if self.replay.busy.get() {
             return Err(JournalError::AppendCapacity);
         }
-        if !self.arenas.pool().owns(&buffer)
-            || !buffer.is_empty()
-            || limits.max_operations == 0
-            || limits.max_operations > buffer.limits().max_operations
-            || limits.max_body_bytes == 0
-            || limits.max_body_bytes > buffer.limits().max_body_bytes
-            || request_id.as_bytes() == &[0; 16]
-        {
+        if !self.arenas.pool().fits(&buffer, limits) || request_id.as_bytes() == &[0; 16] {
             return Err(JournalError::AppendMismatch);
         }
         let max_body_bytes =

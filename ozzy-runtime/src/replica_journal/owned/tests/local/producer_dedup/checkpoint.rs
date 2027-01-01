@@ -285,12 +285,12 @@ async fn a_confirmation_lost_beside_a_checkpoint_resolves_to_its_original_offset
         ),
     )
     .unwrap();
-    let work = journal.take_retirement_work().unwrap();
+    let work = journal.retention.take_retirement_work().unwrap();
     // This append commits after the checkpoint's position while the job
     // runs; its producer never receives the confirmation.
     append(&mut controller, &mut journal, &mut driver, 4, 1);
     let done = drive(&mut controller, Box::pin(work.run()));
-    journal.complete_retirement(done);
+    journal.retention.complete_retirement(done);
     let retired = drive(&mut controller, journal.finish_retirement())
         .unwrap()
         .unwrap();

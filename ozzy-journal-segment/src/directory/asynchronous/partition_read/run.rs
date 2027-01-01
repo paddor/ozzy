@@ -120,19 +120,10 @@ impl OperationRun {
                 },
             )?
         };
-        let path = self
-            .scope
-            .root
-            .join("segments")
-            .join(self.source.reference.file_name());
-        let operations = extent_reader(
-            &self.scope.access,
-            path,
-            self.source.index,
-            self.scope.limits,
-        )
-        .operations(&located)
-        .await?;
+        let scope = &self.scope;
+        let operations = extent_reader(&scope.access, &scope.root, self.source, scope.limits)
+            .operations(&located)
+            .await?;
         for (at, operation) in operations.iter().enumerate() {
             validate_operation(
                 OperationEnvelope::of(operation),

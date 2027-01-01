@@ -39,6 +39,26 @@ pub(super) struct Live {
     pub(super) packets: [Option<Message>; 3],
 }
 
+impl Live {
+    /// This batch and its packets, for a backup that asks again. `buffer` is
+    /// its arena.
+    fn sent(&mut self, buffer: &AppendBuffer) -> recent::Entry {
+        recent::Entry {
+            scope: self.scope,
+            generation: self.generation,
+            predecessor: self.predecessor,
+            end: self.end,
+            operations: buffer.len(),
+            retained_bytes: buffer.retained_bytes(),
+            control: buffer
+                .operations()
+                .any(|operation| !operation.kind.has_records()),
+            packets: std::mem::take(&mut self.packets),
+            kept: None,
+        }
+    }
+}
+
 /// Written work not yet captured by a submitted barrier. An older captured
 /// barrier may still be executing independently of this next batch.
 #[derive(Debug, Default)]
@@ -196,28 +216,8 @@ impl Work {
             };
             let outcome = if same {
                 if !live.retry {
-                    let memory = buffer.allocator();
-                    let entry = recent::Entry {
-                        scope: live.scope,
-                        generation: live.generation,
-                        predecessor: live.predecessor,
-                        end: live.end,
-                        operations: buffer.len(),
-                        retained_bytes: buffer.retained_bytes(),
-                        control: buffer.operations().any(|operation| {
-                            !matches!(
-                                operation.kind,
-                                ozzy_journal::operation::OperationKind::Append
-                                    | ozzy_journal::operation::OperationKind::ResolvedAppend
-                                    | ozzy_journal::operation::OperationKind::Schedule
-                                    | ozzy_journal::operation::OperationKind::Release
-                                    | ozzy_journal::operation::OperationKind::Carry
-                            )
-                        }),
-                        packets: live.packets,
-                        kept: None,
-                    };
-                    self.recent.retain(entry, memory.as_ref());
+                    let sent = live.sent(&buffer);
+                    self.recent.retain(sent, buffer.allocator().as_ref());
                 }
                 ProposalOutcome::Committed {
                     scope: live.scope,

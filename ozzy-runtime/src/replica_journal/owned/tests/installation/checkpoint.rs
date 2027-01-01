@@ -529,7 +529,7 @@ impl Lagging {
     fn clean(&mut self) {
         for _ in 0..4 {
             self.turn();
-            if let Some(work) = self.copy.journal.take_cleanup_work() {
+            if let Some(work) = self.copy.journal.retention.take_cleanup_work() {
                 let done = drive(&mut self.controller, Box::pin(work.run()));
                 self.copy.journal.complete_cleanup(done);
             }

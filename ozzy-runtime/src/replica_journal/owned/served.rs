@@ -4,7 +4,7 @@
 
 use super::replay::indexed;
 use super::tail::Tail;
-use super::{JournalError, OwnedJournal, PipelineLimits, dedup, held, prefix};
+use super::{JournalError, OwnedJournal, dedup, held, prefix};
 use crate::replica_journal::authority::position;
 use ozzy_core::state::{CanonicalImages, CanonicalState};
 use ozzy_journal_segment::{
@@ -283,16 +283,12 @@ pub(super) async fn run(
     if journal.manifest().identity.replica_node_id != source.voter {
         return None;
     }
-    let limits = PipelineLimits {
-        max_operations: request.max_operations as usize,
-        max_body_bytes: request.max_body_bytes as usize,
-    };
     indexed::run(
         journal,
         Some(reader),
         predecessor,
         source.accepted.op,
-        limits,
+        request.limits(),
     )
     .map(Ok)
 }

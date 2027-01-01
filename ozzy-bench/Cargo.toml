@@ -80,7 +80,6 @@ ozzy-io = { workspace = true, features = ["simulation"] }
 ozzy-journal.workspace = true
 ozzy-journal-segment.workspace = true
 ozzy-proto.workspace = true
-ozzy-replication.workspace = true
 ozzy-runtime.workspace = true
 ozzy-telemetry.workspace = true
 ozzy-sim = { workspace = true, features = ["broker"] }

@@ -145,7 +145,7 @@ fn a_promise_abandons_an_unfinished_retirement_without_fencing() {
         driver,
         ..
     } = primary;
-    let work = journal.take_retirement_work().unwrap();
+    let work = journal.retention.take_retirement_work().unwrap();
     let done = drive(&mut controller, Box::pin(work.run()));
     // A view change replaces the owner's images before the work completes.
     let ozzy_replication::driver::Role::Normal(normal) = driver.into_role() else {
@@ -153,9 +153,9 @@ fn a_promise_abandons_an_unfinished_retirement_without_fencing() {
     };
     let promise = normal.into_view_change(1).unwrap().begin_promise().unwrap();
     drive(&mut controller, journal.persist_promise(promise)).unwrap();
-    assert!(!journal.retiring());
-    journal.complete_retirement(done);
-    assert!(!journal.retiring());
+    assert!(!journal.retention.retiring());
+    journal.retention.complete_retirement(done);
+    assert!(!journal.retention.retiring());
     assert!(
         drive(&mut controller, journal.finish_retirement())
             .unwrap()

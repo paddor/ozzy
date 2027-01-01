@@ -52,10 +52,11 @@ impl OwnedJournal {
     ) -> Result<RetiredPrefix, JournalError> {
         self.begin_retirement(ticket, id, budget).await?;
         let work = self
+            .retention
             .take_retirement_work()
             .ok_or(JournalError::CompletionMismatch)?;
         let done = Box::pin(work.run()).await;
-        self.complete_retirement(done);
+        self.retention.complete_retirement(done);
         self.finish_retirement()
             .await?
             .ok_or(JournalError::CompletionMismatch)

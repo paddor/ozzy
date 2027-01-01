@@ -21,7 +21,8 @@ use retirement::{RetirementDone, RetirementWork};
 use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Debug, Default)]
-pub(super) struct Retention {
+/// The maintenance jobs of a journal and what its last turns found.
+pub(in crate::replica_journal) struct Retention {
     /// Summaries of selected sealed segments, from a roll or a scan.
     pub(super) sealed: BTreeMap<u64, Segment>,
     /// Record ends of segments this owner rolled, so retirement need not
@@ -40,7 +41,7 @@ pub(super) struct Retention {
     /// Unselected-storage cleanup that runs beside writes.
     cleaning: Job<CleanupWork, std::convert::Infallible>,
     /// File bytes that cleanup removed since this owner opened.
-    pub(super) reclaimed: Reclaimed,
+    pub(in crate::replica_journal) reclaimed: Reclaimed,
     /// A pack of sparse sealed segments that runs beside writes.
     packing: Job<std::convert::Infallible, ozzy_journal_segment::PackedSegments>,
     /// Manifest generation at which no run was worth packing.
@@ -74,6 +75,47 @@ impl Retention {
         Self {
             idle: IdleProducers::new(idle),
             ..Self::default()
+        }
+    }
+
+    /// Whether a retirement or cleanup job is captured, running, or awaits
+    /// installation.
+    pub(in crate::replica_journal) fn busy(&self) -> bool {
+        self.retiring() || self.cleaning()
+    }
+
+    /// Whether a cleanup pass is captured or running.
+    pub(in crate::replica_journal) fn cleaning(&self) -> bool {
+        self.cleaning.busy()
+    }
+
+    /// Whether a retirement is captured, running, or awaiting installation.
+    pub(in crate::replica_journal) fn retiring(&self) -> bool {
+        self.retiring.busy()
+    }
+
+    /// Whether a pack is running or awaits installation.
+    fn packing(&self) -> bool {
+        self.packing.busy()
+    }
+
+    /// Captured cleanup work for the shard to run as a job.
+    pub(in crate::replica_journal) fn take_cleanup_work(&mut self) -> Option<CleanupWork> {
+        self.cleaning.start(|work| work.attempt)
+    }
+
+    /// Captured retirement work for the shard to run as a job.
+    pub(in crate::replica_journal) fn take_retirement_work(&mut self) -> Option<RetirementWork> {
+        self.retiring.start(|work| work.attempt)
+    }
+
+    /// Keep finished work only for the attempt still running; an abandoned
+    /// attempt's files become unselected leftovers.
+    pub(in crate::replica_journal) fn complete_retirement(&mut self, done: RetirementDone) {
+        if self.retiring.running(done.attempt) {
+            self.retiring = Job::Done(Box::new(done));
+        } else {
+            self.left_checkpoint = true;
         }
     }
 
@@ -251,12 +293,6 @@ impl OwnedJournal {
         Ok(turn)
     }
 
-    /// Whether a retirement or cleanup job is captured, running, or awaits
-    /// installation.
-    pub(in crate::replica_journal) fn retention_busy(&self) -> bool {
-        self.retiring() || self.cleaning()
-    }
-
     async fn record_retention_turn(
         &mut self,
         ticket: ValidationTicket,
@@ -266,7 +302,7 @@ impl OwnedJournal {
     ) -> Result<RetentionTurn, JournalError> {
         // One retention job at a time; it runs beside writes, and planning
         // resumes once it is installed.
-        if self.retention_busy() {
+        if self.retention.busy() {
             crate::profiling::event(crate::profiling::Event::RetentionRetiring);
             return Ok(RetentionTurn::idle(true));
         }
@@ -307,7 +343,7 @@ impl OwnedJournal {
             return self.propose_floors(partition, &plan, seed, leader);
         }
         if !plan.retire.is_empty() {
-            if self.cleaning() || self.packing() {
+            if self.retention.cleaning() || self.retention.packing() {
                 // The prefix retires once the cleanup just captured or a
                 // running pack finishes.
                 return Ok(RetentionTurn {

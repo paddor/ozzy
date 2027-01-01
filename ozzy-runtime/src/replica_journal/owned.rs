@@ -85,7 +85,7 @@ use ozzy_replication::{
 /// poll these operations locally through its bounded command contract.
 #[derive(Debug)]
 pub struct OwnedJournal {
-    retention: retention::Retention,
+    pub(in crate::replica_journal) retention: retention::Retention,
     journal: JournalOwner,
     configuration: Mode,
     scope: Scope,

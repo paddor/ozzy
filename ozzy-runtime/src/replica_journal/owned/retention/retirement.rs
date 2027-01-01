@@ -33,7 +33,7 @@ impl OwnedJournal {
         self.healthy()?;
         self.validate_image(ticket)?;
         self.require_settled(ticket)?;
-        if self.retention_busy() || self.packing() {
+        if self.retention.busy() || self.retention.packing() {
             return Err(JournalError::CompletionMismatch);
         }
         let scratch = self.charge_retention()?;
@@ -90,26 +90,6 @@ impl OwnedJournal {
         }));
         self.faulted = false;
         Ok(())
-    }
-
-    /// Captured retirement work for the shard to run as a job.
-    pub(in crate::replica_journal) fn take_retirement_work(&mut self) -> Option<RetirementWork> {
-        self.retention.retiring.start(|work| work.attempt)
-    }
-
-    /// Keep finished work only for the attempt still running; an abandoned
-    /// attempt's files become unselected leftovers.
-    pub(in crate::replica_journal) fn complete_retirement(&mut self, done: RetirementDone) {
-        if self.retention.retiring.running(done.attempt) {
-            self.retention.retiring = Job::Done(Box::new(done));
-        } else {
-            self.retention.left_checkpoint = true;
-        }
-    }
-
-    /// Whether a retirement is captured, running, or awaiting installation.
-    pub(in crate::replica_journal) fn retiring(&self) -> bool {
-        self.retention.retiring.busy()
     }
 
     /// Whether finished retirement work waits for an owner step between writes.
@@ -261,7 +241,7 @@ const STATE_ENCODE_STEPS: usize = 1024;
 /// Retirement file work that borrows no journal owner.
 #[derive(Debug)]
 pub(in crate::replica_journal) struct RetirementWork {
-    attempt: u64,
+    pub(super) attempt: u64,
     checkpoint: Option<CheckpointImage>,
     scan: RetirementScan,
     limits: (StateLimits, StateSnapshotLimits),
@@ -297,6 +277,6 @@ impl RetirementWork {
 /// Finished retirement work awaiting its owner step.
 #[derive(Debug)]
 pub(in crate::replica_journal) struct RetirementDone {
-    attempt: u64,
+    pub(super) attempt: u64,
     result: Result<(Option<CheckpointFiles>, ScannedPrefix), JournalError>,
 }

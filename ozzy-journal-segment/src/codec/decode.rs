@@ -11,7 +11,8 @@ use super::{
     span, validate_decode_limits,
 };
 use ozzy_journal::operation::{
-    ChainPosition, Digest, OperationHeader, OperationKind, canonical_body_digest,
+    CanonicalOperation, ChainPosition, Digest, OperationHeader, OperationKind,
+    canonical_body_digest,
 };
 use ozzy_proto::GroupId;
 use std::borrow::Cow;
@@ -42,6 +43,21 @@ pub struct DecodedOperation<'a> {
     pub kind: OperationKind,
     /// Canonical body backing, borrowed from the group or owned.
     pub body: Cow<'a, [u8]>,
+}
+
+impl DecodedOperation<'_> {
+    /// The operation without its place in the segment and its digests.
+    pub fn canonical(&self) -> CanonicalOperation<'_> {
+        CanonicalOperation {
+            group_id: self.group_id,
+            configuration_epoch: self.configuration_epoch,
+            original_view: self.original_view,
+            op_number: self.op_number,
+            previous_digest: self.previous_digest,
+            kind: self.kind,
+            body: &self.body,
+        }
+    }
 }
 
 /// One complete, physically and logically validated group.

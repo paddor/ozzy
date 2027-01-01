@@ -298,12 +298,7 @@ impl OwnedJournal {
         if request.scope != self.scope
             || request.scope != pin.response.scope
             || request.source != pin.source()
-            || !self.arenas.pool().owns(&buffer)
-            || !buffer.is_empty()
-            || request.max_operations == 0
-            || request.max_body_bytes == 0
-            || request.max_operations as usize > buffer.limits().max_operations
-            || request.max_body_bytes as usize > buffer.limits().max_body_bytes
+            || !self.arenas.pool().fits(&buffer, request.limits())
         {
             return Err(JournalError::HistorySourceMismatch);
         }

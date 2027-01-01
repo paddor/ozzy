@@ -150,20 +150,18 @@ impl Reaches {
                     return Ok(None);
                 };
                 let result = result.map_err(failure)?;
-                match request {
-                    Request::Install(arrival, reply) => {
-                        if reply.is_none() {
-                            self.starting = self.starting.saturating_sub(1);
-                        }
-                        return Ok(Some(Answered {
-                            arrival,
-                            reply,
-                            result,
-                        }));
-                    }
-                    // A partition the dispatcher never served is gone too.
-                    Request::Withdraw(..) => continue,
+                // A partition the dispatcher never served is gone too.
+                let Request::Install(arrival, reply) = request else {
+                    continue;
+                };
+                if reply.is_none() {
+                    self.starting = self.starting.saturating_sub(1);
                 }
+                return Ok(Some(Answered {
+                    arrival,
+                    reply,
+                    result,
+                }));
             }
             if let Some(wait) = &mut self.capacity {
                 if wait.as_mut().poll(cx).is_pending() {

@@ -21,7 +21,10 @@ pub use validated::{AdmittedAppend, ValidatedAppend};
 
 use std::ops::Range;
 
-use ozzy_journal::operation::{CanonicalOperation, Digest, ValidatedWireAppend};
+use ozzy_journal::operation::{
+    CanonicalOperation, Digest, OperationKind, OperationLimits, ValidatedWireAppend,
+};
+use ozzy_proto::GroupId;
 use ozzy_replication::{JournalGeneration, PipelineLimits, PreparedOperation};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -46,6 +49,39 @@ struct Descriptor {
     digest: Option<Digest>,
     /// Application-thread proof for one producer wire APPEND body.
     proof: Option<ValidatedWireAppend>,
+}
+
+impl Descriptor {
+    /// An operation without a place in the log yet, its body at `body`.
+    const fn unplaced(kind: OperationKind, body: Range<usize>) -> Self {
+        Self {
+            envelope: CanonicalOperation {
+                group_id: GroupId::from_bytes([0; 16]),
+                configuration_epoch: 0,
+                original_view: 0,
+                op_number: 0,
+                previous_digest: Digest::ZERO,
+                kind,
+                body: &[],
+            },
+            body,
+            digest: None,
+            proof: None,
+        }
+    }
+}
+
+/// Bounds for encoding one operation into `room` bytes of an arena. The journal
+/// owner separately enforces its configured record limits.
+fn encoding_limits(room: usize) -> OperationLimits {
+    OperationLimits {
+        max_body_bytes: room,
+        max_payload_bytes: room,
+        // A record's descriptor takes at least 20 bytes, and each part 4.
+        max_records: room / 20,
+        max_parts: room / 4,
+        ..OperationLimits::default()
+    }
 }
 
 /// Reusable canonical-body arena leased from one journal owner.
@@ -421,40 +457,18 @@ impl AppendBuffer {
         &mut self,
         body: &ozzy_journal::operation::OperationBody<'_>,
     ) -> Result<(), JournalError> {
-        use ozzy_journal::operation::{OperationLimits, append_operation_body};
+        use ozzy_journal::operation::append_operation_body;
         if self.entries.len() == self.limits.max_operations {
             return Err(JournalError::AppendCapacity);
         }
-        let room = self.room();
-        let limits = OperationLimits {
-            max_body_bytes: room,
-            max_payload_bytes: room,
-            // Encoding is bounded by the leased arena. The journal owner
-            // separately enforces its configured canonical record limits.
-            max_records: room / 20,
-            max_parts: room / 4,
-            ..OperationLimits::default()
-        };
+        let limits = encoding_limits(self.room());
         if self.bodies.is_charged() {
             let mut size = body::EncodedSize::default();
             ozzy_journal::operation::append_operation_body_to(&mut size, body, limits)?;
             self.bodies.reserve(size.0)?;
         }
         let range = append_operation_body(self.bodies.mutable()?, body, limits)?;
-        self.entries.push(Descriptor {
-            envelope: CanonicalOperation {
-                group_id: ozzy_proto::GroupId::from_bytes([0; 16]),
-                configuration_epoch: 0,
-                original_view: 0,
-                op_number: 0,
-                previous_digest: Digest::ZERO,
-                kind: body.kind(),
-                body: &[],
-            },
-            body: range,
-            digest: None,
-            proof: None,
-        });
+        self.entries.push(Descriptor::unplaced(body.kind(), range));
         Ok(())
     }
 }

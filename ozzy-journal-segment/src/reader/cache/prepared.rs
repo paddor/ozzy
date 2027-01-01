@@ -119,21 +119,13 @@ impl PreparedOperationRecords {
                 if batch.summary.partition != partition {
                     return None;
                 }
-                let first = batch.summary.first_offset.get();
-                let from = start
-                    .get()
-                    .saturating_sub(first)
-                    .min(batch.records.len() as u64) as usize;
-                let to = end
-                    .get()
-                    .saturating_sub(first)
-                    .min(batch.records.len() as u64) as usize;
-                (from < to).then(|| super::RecordSpan {
+                let range = batch.between(start, end);
+                (!range.is_empty()).then(|| super::RecordSpan {
                     body: &self.body,
                     shared_backing_bytes: self.shared_backing_bytes,
                     batch,
                     decoded: decoded.cell(&self.batches, index),
-                    range: from..to,
+                    range,
                 })
             })
     }
@@ -259,11 +251,7 @@ impl PreparedOperationRecords {
     }
 
     pub(crate) fn bind(&self, location: OperationLocation) -> Option<Arc<CachedOperation>> {
-        matches!(
-            self.header.kind,
-            OperationKind::Append | OperationKind::ResolvedAppend | OperationKind::Release
-        )
-        .then(|| {
+        self.header.kind.stores_records().then(|| {
             Arc::new(CachedOperation {
                 location,
                 body: self.body.clone(),
@@ -346,16 +334,8 @@ impl PreparedOperationRecords {
             .filter(move |(_, batch)| batch.summary.partition == partition)
             .flat_map(move |(batch_index, batch)| {
                 let cell = decoded.cell(&self.batches, batch_index);
-                let first = batch.summary.first_offset.get();
-                let from = start
-                    .get()
-                    .saturating_sub(first)
-                    .min(batch.records.len() as u64) as usize;
-                let to = end
-                    .get()
-                    .saturating_sub(first)
-                    .min(batch.records.len() as u64) as usize;
-                (from..to.max(from)).map(move |index| RecordView {
+                let range = batch.between(start, end);
+                range.map(move |index| RecordView {
                     body: &self.body,
                     shared_backing_bytes: self.shared_backing_bytes,
                     batch,

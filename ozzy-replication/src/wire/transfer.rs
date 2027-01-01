@@ -50,6 +50,15 @@ impl FetchOps {
         }
     }
 
+    /// How much the response may hold.
+    #[must_use]
+    pub const fn limits(&self) -> crate::PipelineLimits {
+        crate::PipelineLimits {
+            max_operations: self.max_operations as usize,
+            max_body_bytes: self.max_body_bytes as usize,
+        }
+    }
+
     fn validate(self) -> Result<(), WireError> {
         validate_scope(self.scope)?;
         validate_source(self.source)?;

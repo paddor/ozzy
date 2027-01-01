@@ -7,11 +7,13 @@
 use std::num::NonZeroU64;
 
 use ozzy_journal::operation::{AppendBatch, Carry, HeldPosition, Release, ReleaseKey, Schedule};
-use ozzy_proto::{MessageId, Offset, PartitionIncarnation, ProducerId, ProducerSequence};
+use ozzy_proto::{
+    MessageId, Offset, OwnerEpoch, PartitionIncarnation, ProducerId, ProducerSequence,
+};
 
 use super::{
-    CanonicalState, IdentityClaim, Mutation, ProducerResultSource, ProducerResultSpan, StateError,
-    require_id, require_record_parts,
+    CanonicalPartition, CanonicalState, IdentityClaim, Mutation, ProducerResultSource,
+    ProducerResultSpan, StateError, append::next_producer, require_id, require_record_parts,
 };
 
 /// One scheduled record. Its payload stays in its `Schedule` operation, or
@@ -148,6 +150,17 @@ pub(super) struct PreparedCarry {
     time: u64,
 }
 
+impl CanonicalPartition {
+    /// The delay state for a change that the owner of `epoch` makes.
+    fn delay_under(&self, epoch: OwnerEpoch) -> Result<&DelayState, StateError> {
+        let delay = self.delay.as_ref().ok_or(StateError::DelayDisabled)?;
+        if epoch != self.owner_epoch {
+            return Err(StateError::OwnerEpochMismatch);
+        }
+        Ok(delay)
+    }
+}
+
 impl CanonicalState {
     /// A schedule consumes producer sequences and schedule sequences, but no
     /// offsets. Each due time lies within the partition's maximum delay.
@@ -214,19 +227,13 @@ impl CanonicalState {
             ));
         }
         let partition = self.require_partition(batch.partition)?;
-        let delay = partition.delay.as_ref().ok_or(StateError::DelayDisabled)?;
-        if batch.owner_epoch != partition.owner_epoch {
-            return Err(StateError::OwnerEpochMismatch);
-        }
-        let producer = partition
-            .producer(batch.producer_id)
-            .ok_or(StateError::ProducerMismatch)?;
-        if batch.producer_epoch != producer.producer_epoch {
-            return Err(StateError::ProducerEpochMismatch);
-        }
-        if batch.first_sequence != producer.next_producer_sequence {
-            return Err(StateError::ProducerSequenceMismatch);
-        }
+        let delay = partition.delay_under(batch.owner_epoch)?;
+        next_producer(
+            partition,
+            batch.producer_id,
+            batch.producer_epoch,
+            batch.first_sequence,
+        )?;
         if batch.first_offset != Offset::ZERO {
             return Err(StateError::OffsetMismatch);
         }
@@ -252,10 +259,7 @@ impl CanonicalState {
     ) -> Result<(Mutation, Vec<IdentityClaim>), StateError> {
         let batch = &value.batch;
         let partition = self.require_partition(batch.partition)?;
-        let delay = partition.delay.as_ref().ok_or(StateError::DelayDisabled)?;
-        if batch.owner_epoch != partition.owner_epoch {
-            return Err(StateError::OwnerEpochMismatch);
-        }
+        let delay = partition.delay_under(batch.owner_epoch)?;
         if !is_broker_batch(batch) {
             return Err(StateError::MalformedBody(
                 "release batch must not name a producer",
@@ -318,10 +322,7 @@ impl CanonicalState {
     ) -> Result<(Mutation, Vec<IdentityClaim>), StateError> {
         let batch = &value.batch;
         let partition = self.require_partition(batch.partition)?;
-        let delay = partition.delay.as_ref().ok_or(StateError::DelayDisabled)?;
-        if batch.owner_epoch != partition.owner_epoch {
-            return Err(StateError::OwnerEpochMismatch);
-        }
+        let delay = partition.delay_under(batch.owner_epoch)?;
         if !is_broker_batch(batch) {
             return Err(StateError::MalformedBody(
                 "carry batch must not name a producer",
