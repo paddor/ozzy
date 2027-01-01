@@ -3,7 +3,7 @@
 Kafka protocol gateway for [Ozzy](https://github.com/paddor/ozzy). Kafka
 clients point `bootstrap.servers` at it; it translates their requests into
 `ozzy` SDK calls. It owns no journal: Ozzy keeps record identity, retries,
-persistence, and confirmation.
+persistence, and confirmation. Install with `cargo install ozzy-kafka`.
 
 Status: in progress. Clients can find the cluster, produce, fetch, use
 transactions, join consumer groups, commit offsets, delete groups, and create
@@ -74,7 +74,7 @@ links, then exits 0.
 
 ## Users
 
-A user is a [principal](../../doc/RUNTIME.md#principals) with a password. An
+A user is a [principal](https://github.com/paddor/ozzy/blob/main/doc/RUNTIME.md#principals) with a password. An
 admin makes the gateways' principal, then one for each user:
 
 ```sh
@@ -220,7 +220,7 @@ sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule require
 
 ## Produce
 
-One Kafka record becomes one Ozzy record. [doc/KAFKA.md](../../doc/KAFKA.md)
+One Kafka record becomes one Ozzy record. [doc/KAFKA.md](https://github.com/paddor/ozzy/blob/main/doc/KAFKA.md)
 owns how it is stored.
 
 - Only the gateway beside a partition's leader takes its records. Any
@@ -432,7 +432,7 @@ max_bytes = 67_108_864           # 64 MiB: 8 segments
 - Retention by `max_bytes` only, over at least 8 segments. The gateway
   refuses to start with `max_age_secs` or a delay on this topic.
 - Kafka clients do not see this topic: Metadata does not list it.
-- [doc/KAFKA.md](../../doc/KAFKA.md#groups-topic) owns its records.
+- [doc/KAFKA.md](https://github.com/paddor/ozzy/blob/main/doc/KAFKA.md#groups-topic) owns its records.
 
 A group is the "classic" Kafka group protocol, as Kafka 4 still runs it by
 default:
@@ -540,7 +540,7 @@ max_bytes = 536_870_912          # 512 MiB: 8 segments
   again under the same name gets the records.
 - Transactions of KIP-890, where a client leaves out `AddPartitionsToTxn`, are not
   offered. Kafka 4 clients use the older ones then.
-- [doc/KAFKA.md](../../doc/KAFKA.md#transactions-topic) owns the records.
+- [doc/KAFKA.md](https://github.com/paddor/ozzy/blob/main/doc/KAFKA.md#transactions-topic) owns the records.
 
 | Transaction bound | Default |
 | --- | --- |
