@@ -13,18 +13,24 @@ pub(super) struct Link {
     pub(super) closed: CloseSignal,
 }
 
+/// Receives one broker's publications, and keeps the socket's subscriptions in
+/// step with the topics that the broker has accepted.
 pub(super) struct Driver {
     socket: Socket,
     shared: Arc<Shared>,
     readers: Rc<readers::Registry>,
     link: Arc<Link>,
     broker: NodeId,
+    /// A topic named the broker's reader endpoint, and the socket connected.
     connected: bool,
     /// Subscribed live topics, each with the acceptance it was sent for.
     prefixes: BTreeMap<Bytes, u64>,
     limits: ozzy_proto::EnvelopeLimits,
+    /// The generation of reader interests that `desired` was read under.
     observed: Option<u64>,
+    /// What `prefixes` should be.
     desired: BTreeMap<Bytes, u64>,
+    /// The two may still differ.
     updating: bool,
 }
 

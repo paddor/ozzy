@@ -47,13 +47,16 @@ const SILENCE: Duration = Duration::from_secs(5);
 /// Why an admin request got no reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unanswered {
-    /// The broker is not connected, or takes no more requests now.
+    /// The broker did not connect until the deadline, or takes no more requests
+    /// now. The request was not sent, unless the client's own socket failed
+    /// while it waited for the reply.
     Unreachable,
-    /// As many requests wait as may.
+    /// As many requests wait as may, which is 64. This one was not sent.
     Busy,
     /// No reply came in time. The request may still take effect.
     TimedOut,
-    /// The request does not encode.
+    /// The request does not encode: it is too large, for example. It was not
+    /// sent.
     Invalid,
 }
 
@@ -71,6 +74,10 @@ impl fmt::Display for Unanswered {
 impl std::error::Error for Unanswered {}
 
 /// The admin endpoint's client.
+///
+/// The requests on topics and principals have methods that return just what
+/// they ask for, such as [`Self::topics`]. [`Self::request`] sends any
+/// [`Request`], and [`Self::ask`] also returns a refusal as a [`Reply`].
 #[derive(Debug)]
 pub struct Admin {
     socket: IdentitySocket,
@@ -113,6 +120,9 @@ impl Admin {
     /// reconnects in the background, so a broker that starts later is
     /// found by a later request. A broker of a deployment with keys answers
     /// as far as the rights of the client's key go.
+    ///
+    /// Returns without waiting for the broker, so success proves nothing about
+    /// it: see [`Self::connected`].
     ///
     /// # Errors
     ///
@@ -189,7 +199,8 @@ impl Admin {
 
     /// Send `request` and wait for its reply until `deadline`, and for the
     /// broker to connect if it has not yet. Cancel safe: a dropped call
-    /// leaves nothing behind.
+    /// leaves nothing behind in this client. A request that was sent may still
+    /// take effect.
     ///
     /// # Errors
     ///

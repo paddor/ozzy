@@ -43,6 +43,7 @@ impl Sender {
 /// sequence that a flush captured before the seal could miss.
 pub(super) const SEALED: u64 = 1 << 63;
 
+/// What the handles of one writer and its driver share.
 #[derive(Debug)]
 pub(super) struct Shared {
     pub(super) config: WriterConfig,
@@ -68,13 +69,17 @@ pub(super) struct Shared {
 pub(super) struct Driver {
     pub(super) shared: Arc<Shared>,
     incoming: pipe::Receiver,
+    /// Records received together, still to be put in order.
     incoming_batch: VecDeque<Queued>,
     /// Records that came before the one of `ready_next`: its place is the first.
     reorder: VecDeque<Option<Queued>>,
     ready_next: u64,
     /// Records before this sequence moved into request ownership.
     staged: u64,
+    /// Outcome of the newest confirmed record. A confirmation that repeats it
+    /// has to agree.
     last_outcome: Option<AppendOutcome>,
+    /// Newly stored records must get higher offsets than this.
     last_stored_offset: Option<u64>,
     pub(super) admission: Admission,
     pub(super) batches: super::batch::PayloadPool,

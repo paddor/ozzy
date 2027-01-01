@@ -25,9 +25,10 @@ pub enum Compression {
 pub struct Batching {
     /// Whole-APPEND payload codec.
     pub compression: Compression,
-    /// Uncompressed APPEND target bytes; `None` keeps the SDK default.
+    /// Uncompressed APPEND target bytes; `None` keeps the SDK default of 64
+    /// KiB, or the largest payload if that is less.
     pub target_bytes: Option<usize>,
-    /// APPENDs awaiting confirmation per partition; `None` keeps one.
+    /// APPENDs awaiting confirmation per partition, 1 to 64; `None` keeps one.
     pub inflight_appends: Option<usize>,
     /// Admitted, unconfirmed bytes per producer across its partitions;
     /// `None` bounds each partition only.
@@ -66,24 +67,53 @@ impl From<Vec<BrokerAddress>> for Target {
 
 /// Checked reservations of one client: its links to every broker and its
 /// producers' batching.
+///
+/// Using it takes three steps, of which the first two are easy to miss: start
+/// the runtime with `WriterRuntime::with_owners(config.owner_threads)`, give
+/// it the codec with [`Self::codec`], then pass it with `links` to
+/// [`BrokerLinks::connect`](crate::BrokerLinks::connect). Topic writers take
+/// a clone of `writer`.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Shared session and transport reservations.
     pub links: BrokerLinksConfig,
-    /// Per-producer batching and admission configuration.
+    /// Per-producer batching and admission configuration. `links` has room for
+    /// it as it is here: changing a limit afterwards may leave too little.
     pub writer: SharedTopicWriterConfig,
-    /// Payload codec; see [`Self::codec`].
+    /// Payload codec. Of these, [`Compression::Zstd`] takes effect only through
+    /// [`Self::codec`].
     pub compression: Compression,
     /// SDK owner threads. Partition writers take them in turn, each with its
-    /// own writer links; reads and control stay on the first.
+    /// own writer links; reads and control stay on the first. Takes effect only
+    /// when the runtime is started with as many.
     pub owner_threads: NonZeroUsize,
 }
 impl Config {
     /// Validate finite bounds and reserve all configured client roles.
     ///
-    /// `bounds`: packet bytes, record bytes, outbound records/parts, inbound
-    /// records/parts. `capacity`: partitions, producers, consumers, reader queue.
-    /// One SDK owner thread; see [`Self::with_owner_threads`].
+    /// `bounds`, each for one request or delivery except the second:
+    ///
+    /// 1. most payload bytes
+    /// 2. most payload bytes of one record
+    /// 3. most records a producer puts into one
+    /// 4. most payload parts a producer puts into one
+    /// 5. most records a consumer takes in one
+    /// 6. most payload parts a consumer takes in one
+    ///
+    /// `capacity`, each at least 1:
+    ///
+    /// 1. partitions in use at a time, over all topics
+    /// 2. producers open at a time on each of them, every one a
+    ///    [`SharedTopicWriter`](crate::SharedTopicWriter) of its own, as
+    ///    `writer` does not let them be cloned
+    /// 3. consumers open at a time on each of them
+    /// 4. received frames that wait per partition and consumer, at most 64
+    ///
+    /// `timeout` bounds each control request, such as a topic lookup, and not
+    /// the wait for a confirmation or a record.
+    ///
+    /// One SDK owner thread; see [`Self::with_owner_threads`]. The client gets
+    /// a fresh node ID, so connect only one client with each configuration.
     pub fn new(
         target: impl Into<Target>,
         bounds: [usize; 6],
@@ -166,7 +196,8 @@ impl Config {
         Ok(self)
     }
 
-    /// Use `threads` SDK owner threads, 1 to [`Self::MAX_OWNER_THREADS`].
+    /// Use `threads` SDK owner threads, 1 to [`Self::MAX_OWNER_THREADS`]. Start
+    /// the runtime with [`Self::owner_threads`] of them.
     pub fn with_owner_threads(mut self, threads: usize) -> Result<Self, String> {
         self.owner_threads = NonZeroUsize::new(threads)
             .filter(|threads| threads.get() <= Self::MAX_OWNER_THREADS)
@@ -174,7 +205,8 @@ impl Config {
         Ok(self)
     }
 
-    /// Select this client's codec on its new writer runtime.
+    /// Select this client's codec on its new writer runtime. Connect the links
+    /// with the handle this returns: they take the codec from it.
     pub fn codec(&self, runtime: WriterRuntime) -> WriterRuntime {
         match self.compression {
             Compression::Zstd => runtime.with_zstd(),

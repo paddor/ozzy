@@ -27,12 +27,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What one lease takes of each limit: that of an open writer, or that of one
+/// APPEND request.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Cost {
     pub(super) writers: usize,
     pub(super) requests: usize,
     pub(super) records: usize,
     pub(super) bytes: usize,
+    /// Bytes of the largest request an opening writer may send. Checked and
+    /// remembered, but not taken: see [`Budget::acquire`].
     pub(super) progress_bytes: usize,
 }
 
@@ -44,13 +48,19 @@ struct Used {
     bytes: AtomicUsize,
 }
 
+/// The [`AppendLinkLimits`] of one SDK owner and what its writers hold of them.
+/// The owner acquires; a lease returns its cost on whatever thread drops it.
 #[derive(Debug)]
 pub(super) struct Budget {
+    /// `None` on links without APPEND limits, which grant nothing.
     limits: Option<AppendLinkLimits>,
     used: Used,
-    // Opening and dropping a writer is rare. APPEND admission never takes this.
+    /// How many open writers have each `progress_bytes`. Opening and dropping a
+    /// writer is rare; APPEND admission never takes this lock.
     progress: Mutex<BTreeMap<usize, usize>>,
+    /// The largest key of `progress`, 0 without writers.
     progress_max: AtomicUsize,
+    /// Rings when something was given back.
     pub(super) changed: StateSignal,
 }
 
@@ -91,10 +101,13 @@ impl Budget {
         }
     }
 
+    /// Whether `cost` fits while nothing else is held. Otherwise waiting for
+    /// room is useless.
     pub(super) fn possible(&self, cost: Cost) -> bool {
         self.fits(cost, false)
     }
 
+    /// Whether `cost` fits now. Another writer may still take the room first.
     pub(super) fn available(&self, cost: Cost) -> bool {
         self.fits(cost, true)
     }
@@ -126,6 +139,13 @@ impl Budget {
                     .is_some_and(|bytes| bytes <= limits.bytes))
     }
 
+    /// Take all of `cost`, or nothing. Opening a writer also has to leave the
+    /// bytes of the largest request of any open writer free. Else the storage
+    /// of idle writers could fill the limit, and none could ever send.
+    ///
+    /// The limits are taken one after the other. What was taken before a full
+    /// one goes back with a ring of `changed`, because another writer may have
+    /// found it gone meanwhile and wait for it.
     pub(super) fn acquire(self: &Arc<Self>, cost: Cost) -> Option<Arc<Lease>> {
         let limits = self.limits?;
         let mut progress = (cost.writers != 0).then(|| lock(&self.progress));
@@ -179,6 +199,7 @@ impl Budget {
     }
 }
 
+/// A `Cost` taken from the budget, given back on drop.
 #[derive(Debug)]
 pub(super) struct Lease {
     budget: Arc<Budget>,

@@ -6,6 +6,10 @@ use smallvec::SmallVec;
 
 /// One application record, independent of transport or broker grouping.
 ///
+/// The payload is opaque to Ozzy: one part, or several whose boundaries the
+/// reader gets back. All parts together may have the writer's
+/// `max_record_bytes`, 1 MiB by default, or less if the brokers take less.
+///
 /// Single payloads up to 62 bytes are stored in transport form at once, so
 /// admission moves them without another copy; up to 128 bytes stay inline
 /// through SDK intake and grouping.
@@ -14,7 +18,10 @@ use smallvec::SmallVec;
 /// preserve empty parts and their ordering.
 #[derive(Debug, Clone)]
 pub struct RecordInput {
-    /// Stable application identity, unchanged by transport retries.
+    /// Stable application identity, unchanged by transport retries. Must not be
+    /// zero. A partition of a topic with deduplication stores only the first
+    /// record of an ID within its window, so give a record that may be sent
+    /// again the same ID, and the same partition or key.
     pub message_id: MessageId,
     body: InputBody,
     due_millis: Option<u64>,
@@ -132,9 +139,10 @@ impl RecordInput {
         }
     }
 
-    /// One shared part. Retains the supplied backing allocation even for a
-    /// small payload, allowing repeated immutable payloads to cross SDK intake
-    /// without another byte copy.
+    /// One shared part, kept in the supplied backing allocation until its
+    /// admission, even if it is small. Admission then copies a payload of up
+    /// to 128 bytes, and one whose allocation has another user: a record in
+    /// flight is charged by its own size, not by that of the buffer behind it.
     pub fn shared(message_id: MessageId, bytes: Bytes) -> Self {
         Self {
             message_id,

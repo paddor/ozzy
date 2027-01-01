@@ -8,12 +8,17 @@ use ozzy_proto::data::Encoding;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Selection {
     pub(super) records: usize,
+    /// Payload bytes, before compression of the request.
     pub(super) bytes: usize,
+    /// Nothing more fits, or the target size is reached: do not wait for more.
     pub(super) full: bool,
     /// Whether the selected records are scheduled; one request never mixes.
     pub(super) scheduled: Option<bool>,
+    /// Metadata bytes, including the request's fixed part.
     metadata: usize,
     parts: usize,
+    /// As `bytes`, but encoded records count decoded. This is what the target
+    /// size bounds.
     logical: usize,
 }
 

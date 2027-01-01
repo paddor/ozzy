@@ -8,14 +8,20 @@ use ozzy_proto::Offset;
 use std::{collections::VecDeque, sync::Arc};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// The records of one source between delivery and confirmation. Its three
+/// cursors are exclusive ends, with `retired <= processed <= delivered`.
 #[derive(Debug)]
 pub(crate) struct Window {
     progress: Observer,
     submission: Submission,
+    /// Everything before it is confirmed and left `completed`.
     retired: u64,
     delivered: u64,
+    /// Every record before it was acknowledged, without a hole.
     processed: u64,
+    /// Whether each delivered record from `retired` on was acknowledged.
     completed: VecDeque<bool>,
+    /// Most records in `completed`.
     records: usize,
     _permit: OwnedSemaphorePermit,
 }
@@ -82,10 +88,14 @@ impl Window {
         ))
     }
 
+    /// Whether another record can be delivered. Only confirmations make room,
+    /// through [`Self::retire`].
     pub(crate) fn has_capacity(&self) -> bool {
         self.completed.len() < self.records && self.progress.stopping().is_none()
     }
 
+    /// Track the record at `offset`, which must follow the last one, and issue
+    /// its token.
     pub(crate) fn deliver(&mut self, offset: Offset) -> Result<ProcessingToken, ProgressError> {
         if let Some(error) = self.progress.stopping() {
             return Err(error);
@@ -109,6 +119,8 @@ impl Window {
         })
     }
 
+    /// Mark the token's record as processed, in any order. This submits
+    /// nothing.
     pub(super) fn acknowledge(
         &mut self,
         token: ProcessingToken,

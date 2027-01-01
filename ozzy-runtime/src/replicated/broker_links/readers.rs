@@ -22,11 +22,17 @@ use publishers::Publishers;
 /// Aggregate SDK reader admission, including unread transport frames.
 #[derive(Clone, Copy, Debug)]
 pub struct ReaderLinkLimits {
-    /// Maximum partition subscriptions across all topic readers.
+    /// Maximum partition subscriptions across all topic and group readers: 1
+    /// to 65,536. A topic reader without a free one for each of its partitions
+    /// fails to open; a group reader waits for one.
     pub subscriptions: usize,
-    /// Reserved inbox, decode, and control-completion storage across subscriptions.
+    /// Reserved inbox, decode, and control-completion storage across
+    /// subscriptions. Take it from [`Self::reservation_bytes`]: with less,
+    /// fewer subscriptions than declared fit.
     pub bytes: usize,
-    /// Frames per partition before replay resumes from delivered progress.
+    /// Frames per partition before replay resumes from delivered progress: 1
+    /// to 64. More ride out longer pauses of the application without a replay,
+    /// for more memory per partition.
     pub queue_messages: usize,
 }
 

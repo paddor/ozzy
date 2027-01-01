@@ -24,6 +24,7 @@ mod receive;
 
 const TURN: usize = 32;
 
+/// One partition group's watch at this broker.
 struct Entry {
     state: Arc<State>,
     /// What this broker reports of the group, on this watch.
@@ -31,9 +32,14 @@ struct Entry {
     /// Whether `session` ended, which hides the route.
     ended: bool,
     session: LinkSessionId,
+    /// Names the watch in every snapshot request and broker notice.
     watch: RequestId,
+    /// The interest revision that the last snapshot answered, 0 before one.
     revision: u64,
+    /// Ask no earlier than this. Zero, or the group's entry in `timers`.
     retry_at: Duration,
+    /// The interest revision the broker refused for good. Only a newer one or
+    /// a new session asks again.
     rejected: Option<u64>,
 }
 
@@ -57,6 +63,8 @@ impl Entry {
     }
 }
 
+/// The outstanding snapshot request. Its deadline also covers the time until
+/// the socket takes it.
 struct Pending {
     group: GroupId,
     request: RequestId,
@@ -79,16 +87,21 @@ pub(in crate::replicated::broker_links) struct Watcher {
     shared: Arc<Shared>,
     remote: NodeId,
     entries: BTreeMap<GroupId, Entry>,
+    /// The group of each entry, by its `watch`.
     ids: BTreeMap<RequestId, GroupId>,
     pending: Option<Pending>,
+    /// Frame slots. The transport may hold a frame past its reply.
     frames: Arc<Semaphore>,
     metadata: Vec<u8>,
     timeout: Duration,
     retry: Duration,
+    /// Generation of the shared interests that last restarted the scan.
     generation: u64,
     /// The pass over the registered groups that looks for watches to send.
     scan: Sweep<GroupId>,
+    /// The scan stopped at a group because no frame slot was free.
     capacity_wait: bool,
+    /// Each entry's `retry_at` that is not zero.
     timers: BTreeSet<(Duration, GroupId)>,
     limits: ozzy_proto::EnvelopeLimits,
     /// The pass over the watches that drops forgotten ones.
@@ -129,6 +142,8 @@ impl Watcher {
         self.scan.restart(usize::MAX);
     }
 
+    /// The session ended: drop the outstanding request, and go over every
+    /// watch to hide its route and every group to watch it again.
     pub(in crate::replicated::broker_links) fn fence(&mut self) {
         self.pending = None;
         self.capacity_wait = false;
@@ -380,6 +395,8 @@ impl Watcher {
         }
     }
 
+    /// Give up the outstanding request, and ask for the same group again after
+    /// the retry interval.
     fn retry_pending(&mut self, now: Duration) {
         if let Some(pending) = self.pending.take()
             && let Some(entry) = self.entries.get_mut(&pending.group)

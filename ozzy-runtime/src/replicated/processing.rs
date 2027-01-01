@@ -32,7 +32,8 @@ pub enum ProgressError {
     /// Processing owner stopped; already confirmed observations remain successful.
     #[error("processing owner stopped")]
     Closed,
-    /// Group assignment no longer belongs to this member and epoch.
+    /// Group assignment no longer belongs to this member and epoch. The next
+    /// owner gets the records again whose progress was not confirmed.
     #[error("processing assignment is fenced")]
     Fenced,
     /// Token belongs to another processing window or was never delivered here.
@@ -98,6 +99,10 @@ impl PendingProgress {
 
     /// Wait for broker confirmation, without spawning a per-record task.
     /// Cancellation preserves the submission and any subsequently confirmed result.
+    ///
+    /// Waits, without a timeout, until all earlier records of the partition are
+    /// acknowledged too. Awaiting one record before acknowledging an earlier
+    /// one thus ends only when the partition moves away, with an error.
     pub async fn confirmed(&self) -> Result<ProgressReceipt, ProgressError> {
         self.progress.wait(self.cursor.get()).await?;
         Ok(self.receipt())

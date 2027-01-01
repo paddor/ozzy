@@ -32,6 +32,10 @@ pub(in crate::replicated) fn spawn_local<F: Future + 'static>(
 /// client's producers spread over several cores. Control and readers stay on
 /// the first owner. OMQ owns only its configured I/O threads. No caller
 /// runtime is borrowed.
+///
+/// One per process is enough: clients share it by cloning. Broker links,
+/// writers, and readers keep clones. Dropping the last one ends the SDK
+/// threads and blocks until they ended.
 #[derive(Debug, Clone)]
 pub struct WriterRuntime {
     inner: Arc<Inner>,
@@ -119,7 +123,8 @@ impl WriterRuntime {
 
     /// Use Zstd at [`ZSTD_LEVEL`](super::ZSTD_LEVEL) for writers opened
     /// through this runtime handle when whole-APPEND compression is enabled.
-    /// Other handles keep their codec.
+    /// Other handles keep their codec. Broker links pass on the handle they
+    /// were connected with, so choose the codec before connecting.
     ///
     /// Experimental: less tested and measured than the default LZ4. On JSON
     /// records at high rates it sent about 12% fewer bytes than LZ4, for more

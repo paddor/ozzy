@@ -11,9 +11,11 @@ const DELETIONS: usize = 3;
 /// Why an admin request was not carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// No reply came.
+    /// No reply came. The [`Unanswered`] says whether the request may still
+    /// take effect.
     Unanswered(Unanswered),
-    /// The broker refused.
+    /// The broker refused. Go by the kind of the [`Refusal`]: its message is
+    /// for people and may change.
     Refused(Refusal),
     /// The broker sent the reply to another request.
     Unexpected,
@@ -66,7 +68,8 @@ impl Admin {
         }
     }
 
-    /// Create `topic` on every broker. Returns once this one serves it.
+    /// Create `topic` on every broker. Returns once this one serves it; the
+    /// others follow.
     ///
     /// # Errors
     ///

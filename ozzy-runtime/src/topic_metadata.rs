@@ -26,6 +26,7 @@ pub struct TopicMetadata {
     partitions: Vec<TopicPartition>,
     /// The first partitions, which coordinate consumer groups.
     coordinators: usize,
+    /// The index of each group's partition in `partitions`.
     groups: BTreeMap<GroupId, usize>,
 }
 

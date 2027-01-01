@@ -25,17 +25,25 @@ const TURN_RECORDS: usize = 1024;
 // this byte quantum, but always yield before preparing another request.
 const TURN_BYTES: usize = 2 * 1024 * 1024;
 
+/// Why a session ended.
 enum Failure {
+    /// Select a leader and a session again, and replay from the confirmed
+    /// prefix. The hint names the leader a broker knows of.
     Retry(Option<AuthorityHint>),
     /// The broker asked to try again later. It stays the destination.
     Later,
+    /// The writer fails with it.
     Fatal(Error),
 }
 
+/// A framed request that the transport has not taken yet.
 struct Prepared {
     message: Message,
     sent: Sent,
+    /// Payload bytes on the wire, after compression.
     payload_bytes: usize,
+    /// Bytes it may keep allocated until the transport releases it. The links'
+    /// append budget counts these.
     retained_bytes: usize,
 }
 
@@ -48,13 +56,25 @@ struct SessionBinding<'a> {
     retry: RetryPolicy,
 }
 
+/// What the driver knows of one session. Admitted records outlive it in
+/// `Driver`, so the next session replays whatever this one left unconfirmed.
 struct Session {
     route: Bytes,
     window: Window,
+    /// The request that the socket or the append budget refused. It goes out
+    /// before any other.
     pending: Option<Prepared>,
+    /// When to give up on the session. It runs while a request waits to be
+    /// sent or confirmed, or a batch for memory to pack it into. Each new
+    /// confirmation moves it.
     deadline: Option<std::time::Duration>,
+    /// When to replay on this session, because the broker asked to try later.
+    /// Nothing is sent until then.
     retry_at: Option<std::time::Duration>,
+    /// The earliest request the broker refused that way. The replay waits for
+    /// the confirmations of those before it.
     refused: Option<ozzy_proto::RequestId>,
+    /// Most unconfirmed requests in the window.
     request_capacity: usize,
     clock: Clock,
     batch: Batch,
@@ -90,6 +110,8 @@ impl Session {
         })
     }
 
+    /// Send and confirm until the writer stops, which is `Ok`, or the session
+    /// fails.
     async fn run(
         mut self,
         shared: &mut super::state::Driver,
@@ -199,6 +221,7 @@ impl Session {
             && self.window.requests() < self.request_capacity
     }
 
+    /// Whether no request before the refused one still waits for its reply.
     fn replay_ready(&self) -> bool {
         self.refused.is_none_or(|id| !self.window.has_prior(id))
     }
@@ -215,6 +238,8 @@ impl Session {
             .get_or_insert_with(|| self.clock.now().saturating_add(retry.response_timeout));
     }
 
+    /// Send requests while records, the window, and the transport allow. `true`
+    /// when the turn's bound ended it, so more may be ready.
     fn send_ready(
         &mut self,
         shared: &mut super::state::Driver,
@@ -327,6 +352,8 @@ impl Session {
             .map(Some)
     }
 
+    /// Frame the selected batch. Its records leave the intake's limits here,
+    /// but stay admitted for a replay until they are confirmed.
     fn prepare(
         &mut self,
         shared: &mut super::state::Driver,

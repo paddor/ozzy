@@ -18,12 +18,21 @@ struct Live {
     remote: Parameters,
 }
 
+/// Handshake state of one remote. Both sides may start, and either way one
+/// session results.
 #[derive(Debug, Default)]
 struct Peer {
+    /// The HELLO sent from here that has no answer yet.
     pending: Option<(RequestId, Handshake)>,
+    /// The remote's HELLO that `live` came from, `None` if it came from ours.
+    /// Its repetition gets the same session again.
     incoming: Option<Handshake>,
     live: Option<Live>,
+    /// Instance and highest nonce of the remote's HELLOs. Older ones of that
+    /// instance are ignored, also after a disconnect.
     observed: Option<(u128, u128)>,
+    /// Nonce of our own HELLO that accepting `incoming` ended. A repeated
+    /// WELCOME names it again.
     welcome_superseded: Option<u128>,
 }
 
@@ -33,14 +42,18 @@ struct Peer {
 #[derive(Debug)]
 pub struct Sessions {
     local: NodeId,
+    /// Drawn anew for each `Sessions`, which tells a restart from a repeat.
     instance: u128,
     /// What every HELLO and WELCOME names as the origin of local stores.
     origin: Option<u128>,
     /// Which stores every HELLO and WELCOME says were lost.
     replacement: Option<StoreReplacement>,
+    /// Nonce of the next new HELLO, to whichever remote.
     next_nonce: u64,
     parameters: Parameters,
+    /// Role bits every remote must claim; 0 permits any.
     required_remote_roles: u32,
+    /// Most remotes in `peers`.
     maximum: usize,
     ids: LinkIds,
     peers: HashMap<NodeId, Peer>,

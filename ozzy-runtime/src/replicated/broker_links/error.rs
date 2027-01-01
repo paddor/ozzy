@@ -4,6 +4,11 @@ use ozzy_proto::{group, handshake};
 
 /// Link, bounded control, or typed broker response failed. An uncertain writer
 /// open does not authorize a fresh operation ID or weaker confirmation policy.
+///
+/// After [`Self::Timeout`] and [`Self::Session`], the broker may still have
+/// carried out the request. [`Self::Rejected`] says by its retry class whether
+/// trying again can help. [`Self::Closed`] and [`Self::Failed`] end the links:
+/// connect again.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BrokerLinkError {
@@ -23,7 +28,9 @@ pub enum BrokerLinkError {
     /// retained history.
     #[error("{0}")]
     InitialPosition(group::InitialPosition),
-    /// Invalid identity, profile, address set, or aggregate bounds.
+    /// Invalid identity, profile, address set, or aggregate bounds. Also a
+    /// writer or reader that the links were not configured for, or for which
+    /// their `append` or `reader` limits have no room left.
     #[error("invalid SDK broker link configuration")]
     Configuration,
     /// A topic has more partitions than the client has room for.
@@ -76,7 +83,8 @@ pub enum BrokerLinkError {
     /// Negative reply metadata failed validation.
     #[error(transparent)]
     Nack(#[from] ozzy_proto::nack::NackError),
-    /// Broker explicitly refused this attempt.
+    /// Broker explicitly refused this attempt. Its codes are listed in
+    /// [`ozzy_proto::nack::code`].
     #[error("broker refused: {} (code {code}, {retry:?})", ozzy_proto::nack::code::meaning(*code))]
     Rejected {
         /// Protocol code.

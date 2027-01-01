@@ -19,21 +19,37 @@ use std::sync::Arc;
 
 /// Protocol and admission bounds per logical partition writer. The broker-link
 /// owner's aggregate limits include all these unused queues and active frames.
+///
+/// Every field but `pending_bytes` and `compress_payloads` decides how much
+/// room a partition writer takes in the links' [`AppendLinkLimits`]. Set them
+/// before sizing those with [`Self::link_reservation`]: a writer that does not
+/// fit fails to open.
+///
+/// [`AppendLinkLimits`]: crate::replicated::AppendLinkLimits
 #[derive(Clone, Debug)]
 pub struct SharedTopicWriterConfig {
-    /// Request bounds, bounded by directional broker packet limits.
+    /// Bounds of one APPEND request and of each record in it. The smaller of
+    /// these and what the brokers take applies.
     pub limits: DataLimits,
-    /// Use the runtime handle's whole-APPEND compressor (default LZ4).
+    /// Compress an APPEND payload where that makes it smaller, with LZ4 or the
+    /// codec chosen on the [`WriterRuntime`](crate::replicated::WriterRuntime)
+    /// that the links were connected with. Default: on.
     pub compress_payloads: bool,
-    /// Uncompressed grouping target; a larger permitted record goes alone.
+    /// Uncompressed bytes at which a batch is full; a larger permitted record
+    /// goes alone. A batch never waits to get full while nothing of its
+    /// partition is unconfirmed. Default: 64 KiB, or the largest payload
+    /// `limits` permits if that is less.
     pub batch_target_bytes: usize,
-    /// Maximum caller handles, sharing independent partition-local sequences.
+    /// Most handles of one producer at a time, counting the first: with the
+    /// default of 1, [`SharedTopicWriter::try_clone`] fails.
     pub max_producers: usize,
-    /// Outstanding APPEND requests per partition, including partial replies.
+    /// APPEND requests awaiting confirmation per partition, 1 to 64. Only full
+    /// batches and flushes use more than one. Default: 1.
     pub inflight_appends: usize,
     /// Admitted, unconfirmed payload bytes one producer handle may hold across
     /// all partitions; `send` waits for confirmations beyond it. A record larger
-    /// than the bound still goes alone. `None` bounds each partition only.
+    /// than the bound still goes alone. `None`, the default, bounds each
+    /// partition only. Each clone has a bound of its own.
     pub pending_bytes: Option<usize>,
 }
 
@@ -100,6 +116,15 @@ impl SharedTopicWriterConfig {
 /// A topic can get more partitions while the writer is open. It notices within
 /// seconds and has [`Self::send`] choose among all of them from then on, so a
 /// key can move to another partition.
+///
+/// Records are batched and sent in the background, whether or not anybody
+/// waits for their confirmation. Dropping the last handle stops that: records
+/// not sent yet are dropped, and those without a confirmation have an unknown
+/// outcome. Use [`Self::close`] first, or [`Self::flush`].
+///
+/// A broker forgets a producer that wrote nothing to a partition for the
+/// topic's `producer_idle_secs`, 7 days by default. The next record there then
+/// ends the writer of that partition, as if another producer had fenced it.
 pub struct SharedTopicWriter {
     routes: TopicRoutes,
     opening: Arc<Opening>,
@@ -129,7 +154,8 @@ pub struct SharedTopicReceipt {
     pub record: RecordReceipt,
 }
 
-/// Local admission only. Observation cancellation never changes its identity.
+/// An admitted record: it has its partition and sequence, but may not be sent
+/// or stored yet. Dropping this stops observing it and cancels nothing.
 #[derive(Debug)]
 pub struct SharedTopicPendingRecord {
     topic: TopicId,
@@ -150,14 +176,27 @@ impl SharedTopicPendingRecord {
     pub fn sequence(&self) -> u64 {
         self.pending.sequence()
     }
-    /// Wait for exact policy confirmation, never transport receipt.
+    /// Wait until the record is stored as the topic's policy asks: durable on
+    /// the one broker, or on two of three. Says nothing of its processing by a
+    /// consumer.
+    ///
+    /// Has no timeout of its own: the writer sends the record again across lost
+    /// connections and leader changes until it is confirmed or the writer
+    /// ends. Cancel safe: a canceled wait withdraws nothing, and a later call
+    /// still gets the result.
+    ///
+    /// # Errors
+    ///
+    /// Each one means that the writer of this partition ended. The record may
+    /// have been stored nevertheless, so sending it again can store it twice,
+    /// unless the topic deduplicates by [`MessageId`].
     pub async fn confirmed(&self) -> Result<SharedTopicReceipt, WriterError> {
         self.pending
             .confirmed()
             .await
             .map(|record| self.receipt(record))
     }
-    /// Inspect confirmation without waiting.
+    /// [`Self::confirmed`] without waiting: `None` while it is undecided.
     pub fn try_confirmed(&self) -> Option<Result<SharedTopicReceipt, WriterError>> {
         self.pending
             .try_confirmed()
@@ -176,6 +215,10 @@ impl SharedTopicWriter {
     /// Look up a named topic and generate a fresh writer identity using the
     /// broker-link owner's injected identity source. Idle partitions send no
     /// producer openings or routing registrations.
+    ///
+    /// Waits for the lookup, at most the links' `request_timeout`. The producer
+    /// is opened at a partition's leader only with the first record for it, so
+    /// a broker's refusal to let this client write shows there, not here.
     pub async fn open(
         links: &BrokerLinks,
         name: &str,
@@ -187,7 +230,10 @@ impl SharedTopicWriter {
     }
 
     /// Use a caller-selected fresh identity, for trusted provisioning or tests.
-    /// Reopening an existing epoch needs explicit resume coordination instead.
+    /// Reopening an existing epoch needs explicit resume coordination instead:
+    /// see [`Self::resume`]. Like [`Self::open`], this does not ask the
+    /// partitions' leaders, so they refuse an identity that exists already only
+    /// with the first record.
     pub async fn open_with_producer(
         links: &BrokerLinks,
         name: &str,
@@ -267,7 +313,14 @@ impl SharedTopicWriter {
             .get(number as usize)
             .map(|partition| partition.writer.stats())
     }
-    /// Bounded caller handle; cloning creates no socket or producer epoch.
+    /// One more handle of the same producer, to send from another task. It
+    /// creates no socket or producer epoch, and continues the same sequences.
+    ///
+    /// # Errors
+    ///
+    /// [`TopicWriterError::Writer`] with [`WriterError::ProducerLimit`] when
+    /// `max_producers` handles exist, which is 1 by default, and with
+    /// [`WriterError::Closed`] once a handle closed or a partition failed.
     pub fn try_clone(&self) -> Result<Self, TopicWriterError> {
         Ok(Self {
             routes: self.routes.clone(),
@@ -289,6 +342,26 @@ impl SharedTopicWriter {
     /// absent keys stay on one partition until one batch target of keyless
     /// bytes went there, then move to another partition at random, starting
     /// where the producer identity hashes.
+    ///
+    /// Returns once the record is admitted to this client's memory. That
+    /// neither sends nor stores it: await [`SharedTopicPendingRecord::confirmed`]
+    /// for that. To use the batching, keep sending before earlier records are
+    /// confirmed. A full writer makes this wait, without a timeout: first for
+    /// `pending_bytes`, then for the partition's own intake. Canceling the wait
+    /// assigns nothing and leaves no trace.
+    ///
+    /// # Errors
+    ///
+    /// The record was not admitted. What to do next depends on the error:
+    ///
+    /// - [`TopicWriterError::Send`] with [`WriterError::RecordLimits`] or
+    ///   [`WriterError::DueTime`] refuses this record alone.
+    /// - [`TopicWriterError::Send`] with any other cause: the writer of this
+    ///   partition ended, and each later send to it fails too. Other partitions
+    ///   go on. To write to it again, open another writer, or
+    ///   [`Self::resume`] this producer once this writer is gone.
+    /// - [`TopicWriterError::Broker`]: the topic got more partitions than this
+    ///   client has room for. Later sends fail too, to any partition.
     pub async fn send(
         &mut self,
         mut record: RecordInput,
@@ -304,6 +377,12 @@ impl SharedTopicWriter {
     /// [`Self::send`]. Canceling before admission assigns nothing; retries keep
     /// this destination across leader changes. Explicit sends do not select a
     /// sticky partition and do not move it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::send`], and [`TopicWriterError::UnknownPartition`] for a
+    /// number that the topic does not have, or that this handle has not learned
+    /// of yet.
     pub async fn send_to_partition(
         &mut self,
         mut record: RecordInput,
@@ -327,6 +406,12 @@ impl SharedTopicWriter {
     }
     /// Capture all admitted partition prefixes before polling. Each partition
     /// keeps independent progress while other partitions wait for confirmation.
+    ///
+    /// The future waits until every record admitted before this call is
+    /// confirmed, also those of other handles, and has partial batches sent at
+    /// once. It has no timeout. Dropping it cancels nothing. An error is that
+    /// of one failed partition: the pending records tell which ones were
+    /// confirmed.
     pub fn flush(
         &self,
     ) -> impl std::future::Future<Output = Result<(), WriterError>> + Send + 'static + use<> {
@@ -336,6 +421,12 @@ impl SharedTopicWriter {
         async move { own.await.and(added.await) }
     }
     /// Seal and drain every partition, including unused ones.
+    ///
+    /// Ends the writer for every handle: their sends fail from then on. Waits,
+    /// without a timeout, until each admitted record is confirmed or its
+    /// partition's writer failed. Nothing happens before the first poll. A
+    /// canceled close leaves the writer sealed; with the last handle gone, the
+    /// records it did not confirm have an unknown outcome.
     pub async fn close(mut self) -> Result<(), WriterError> {
         // What another handle already has opened closes too.
         self.next.stop();

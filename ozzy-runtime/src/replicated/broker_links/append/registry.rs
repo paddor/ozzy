@@ -15,22 +15,37 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+/// The reply lane of one logical writer, from the links' receiver to its
+/// [`Connection`](super::Connection).
 #[derive(Debug)]
 pub(super) struct Stream {
+    /// Names the writer among those of its owner, not a request.
     pub(super) id: RequestId,
     pub(super) sender: mpsc::Sender<Message>,
+    /// Rings for each reply, queued or lost.
     pub(super) ready: StateSignal,
+    /// The link session was fenced, or a reply got lost. The writer selects a
+    /// session again, which clears it.
     pub(super) failed: AtomicBool,
+    /// The writer's own storage in the budget. Its replies hold it too.
     pub(super) memory: Arc<Lease>,
 }
 
+/// One APPEND request on the wire, by its request ID.
 #[derive(Debug)]
 pub(super) struct Request {
     pub(super) stream: Weak<Stream>,
+    /// `Stream::id` of the writer that sent it.
     pub(super) writer: RequestId,
+    /// Where it went. A reply from elsewhere is dropped.
     pub(super) broker: NodeId,
     pub(super) session: LinkSessionId,
+    /// The sequence after its last record. A confirmed prefix up to here
+    /// retires the request.
     pub(super) end: u64,
+    /// A broker may confirm a request in parts, at most one for each record,
+    /// and refuse the rest. One more reply than that fails the stream: the
+    /// lane has room for no more.
     pub(super) remaining_replies: usize,
     pub(super) lease: Arc<Lease>,
 }
@@ -106,6 +121,9 @@ impl Registry {
 }
 
 impl Owner {
+    /// Drop every request to `broker`, whose link session ended, and fail the
+    /// writers that sent them. Unconfirmed records go out again on the next
+    /// session.
     pub(in crate::replicated::broker_links) fn fence(&self, broker: NodeId) {
         self.local.requests.borrow_mut().retain(|_, request| {
             if request.broker != broker {
@@ -118,6 +136,8 @@ impl Owner {
         });
     }
 
+    /// Drop the requests of `writer` that end at `confirmed` or before, or all
+    /// of them without one. Later replies to them go nowhere.
     pub(super) fn forget(&self, writer: RequestId, confirmed: Option<u64>) {
         self.local.requests.borrow_mut().retain(|_, request| {
             request.writer != writer || confirmed.is_some_and(|end| request.end > end)
@@ -126,6 +146,7 @@ impl Owner {
 
     /// Single physical receiver never waits for one logical writer's queue.
     /// Canonical authority, writer identity, and offsets stay driver checks.
+    /// Returns whether `packet` names a request here, even if it was dropped.
     pub(in crate::replicated::broker_links) fn receive(
         &self,
         broker: NodeId,

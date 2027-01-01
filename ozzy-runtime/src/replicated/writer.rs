@@ -41,7 +41,11 @@ pub const PAYLOAD_COMPRESSION_THRESHOLD: usize = ozzy_proto::append::ADAPTIVE_LZ
 /// Zstd level that `WriterRuntime::with_zstd` selects.
 pub const ZSTD_LEVEL: i32 = -4;
 
-/// One preprovisioned producer and its bounded outstanding window.
+/// One preprovisioned producer and its bounded outstanding window on one
+/// partition. Most clients use [`SharedTopicWriter`] instead, which makes one
+/// of these for each partition.
+///
+/// [`SharedTopicWriter`]: super::SharedTopicWriter
 #[derive(Debug, Clone)]
 pub struct WriterConfig {
     /// Required confirmation boundary. Must match the broker's configured policy.
@@ -155,6 +159,9 @@ pub struct RecordReceipt {
 }
 
 /// Writer failure. An admitted but unconfirmed record may still have been stored.
+///
+/// `RecordLimits`, `DueTime`, and `ProducerLimit` refuse one call and leave the
+/// writer usable. The others end it: open another one.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum WriterError {
@@ -164,24 +171,30 @@ pub enum WriterError {
     /// An internal inproc link stopped before admitted work completed.
     #[error("SDK inproc pipeline stopped")]
     Pipeline,
-    /// Invalid startup identity, limits, or sequence range.
+    /// Invalid startup identity, limits, or retry policy. From a send: the
+    /// producer used up its sequences.
     #[error("invalid streaming writer configuration")]
     Configuration,
-    /// The configured producer lane bound has been reached.
+    /// As many handles of this producer exist as its `max_producers` permits.
     #[error("streaming writer producer lane limit reached")]
     ProducerLimit,
-    /// Zero message identity, invalid parts, or a configured packet/window limit.
+    /// Zero message identity, no parts, or a record larger than the writer's
+    /// or the brokers' limits. The record was not admitted.
     #[error("invalid record or streaming writer limit exceeded")]
     RecordLimits,
     /// A due time later than the topic's maximum delay, or any on a topic
     /// without delay. The record was not admitted.
     #[error("the due time is later than the topic allows, or the topic has no delay")]
     DueTime,
-    /// Writer ownership ended before this observation could complete.
+    /// A handle closed the writer, or its last handle was dropped. A record
+    /// that was pending then has an unknown outcome.
     #[error("streaming writer closed; unresolved outcomes remain unknown")]
     Closed,
     /// Terminal driver cause, not a rejection verdict for every pending record.
     /// Confirmed prefixes remain successful; other outcomes remain unknown.
+    /// [`Error::Rejected`] carries a broker's final refusal: code 6 when
+    /// another writer took this producer over, or it was idle for too long.
+    /// A refusal to open the producer comes as [`Error::SharedLink`].
     #[error("streaming writer failed: {0}")]
     Failed(Arc<Error>),
 }
@@ -213,6 +226,9 @@ impl PendingRecord {
     /// Wait for the exact configured policy. No per-record task is spawned.
     /// One observer per record is woken only by its own confirmation;
     /// simultaneous observers of the same record share the broadcast.
+    ///
+    /// Has no timeout of its own, and is cancel safe. On an error the record
+    /// may have been stored nevertheless.
     pub async fn confirmed(&self) -> Result<RecordReceipt, WriterError> {
         let target = self.sequence() + 1;
         match self.progress.observe(target) {
@@ -272,6 +288,8 @@ impl Writer {
     /// admitted. Epoch must be one and the first sequence zero. Opening uses a
     /// stable operation ID through reconnect and leader change; no APPEND is
     /// transmitted until opening reaches the topic's confirmation boundary.
+    /// A broker that refuses the producer thus fails its first records, not
+    /// this call.
     pub async fn open_shared(
         routes: &super::TopicRoutes,
         number: u32,
@@ -284,6 +302,10 @@ impl Writer {
         Self::start_shared(routes, number, config, retry, true).await
     }
 
+    /// Check `config` against the topic, reserve its room on the links, and
+    /// start its driver on the owner thread of `routes`. The admission state
+    /// is made there too, and comes back in the returned handle. With `open`,
+    /// the driver creates the producer before its first APPEND.
     async fn start_shared(
         routes: &super::TopicRoutes,
         number: u32,
@@ -437,6 +459,8 @@ impl Writer {
     }
 
     /// Capture all records admitted before this call, even before first polling.
+    /// Partial batches are sent at once. The future waits for the confirmation
+    /// of every captured record, without a timeout; dropping it cancels nothing.
     pub fn flush(
         &self,
     ) -> impl std::future::Future<Output = Result<(), WriterError>> + Send + 'static + use<> {

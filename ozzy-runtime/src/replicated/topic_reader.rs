@@ -40,7 +40,9 @@ pub struct TopicRecord {
     pub offset: Offset,
     /// Original writer identity, independent of batching.
     pub message_id: MessageId,
-    /// Original multipart bytes, decoded at this application boundary.
+    /// Original multipart bytes. They may share their batch's receive buffer,
+    /// and a partition stops receiving while kept records hold all of its
+    /// buffers: copy what you keep for long.
     pub payload: RecordPayload,
 }
 
@@ -72,6 +74,8 @@ enum Woke<I> {
 
 /// Bounded topic reader sharing the SDK's broker connections with other readers
 /// and writers. Cancellation retains subscription, source, and delivery state.
+/// Each partition's records come once and in offset order, also across lost
+/// connections and leader changes. No broker stores how far a reader got.
 pub struct TopicReader {
     links: BrokerLinks,
     routes: TopicRoutes,
@@ -251,8 +255,9 @@ impl TopicReader {
         Ok(reader)
     }
 
-    /// Wait for one individual record. A slow or unreachable partition leaves
-    /// other partitions runnable. Cancellation never advances a checkpoint.
+    /// Wait for one individual record, without a timeout. A slow or unreachable
+    /// partition leaves other partitions runnable. Cancellation never advances
+    /// a checkpoint. An error ends the reader, but not its [`Self::checkpoint`].
     pub async fn next(&mut self) -> Result<TopicRecord, TopicReaderError> {
         let Ok(result) = self
             .next_or(|_| true, std::future::pending::<std::convert::Infallible>())
@@ -309,8 +314,9 @@ impl TopicReader {
     }
 
     /// Wait until the broker accepted every partition's subscription, so
-    /// [`Self::position`] knows each. A record that arrives meanwhile
-    /// stays for [`Self::next`] and [`Self::try_next`].
+    /// [`Self::position`] knows each, and [`ReaderStart::Latest`] misses no
+    /// record sent from then on. A record that arrives meanwhile stays for
+    /// [`Self::next`] and [`Self::try_next`].
     pub async fn subscribed(&mut self) -> Result<(), TopicReaderError> {
         if self.failed || self.closed {
             return Err(TopicReaderError::Closed);
@@ -467,7 +473,8 @@ impl TopicReader {
         Poll::Pending
     }
 
-    /// Positions advance only when individual records reach this caller.
+    /// Positions advance only when individual records reach this caller, who
+    /// may still be processing them. See [`TopicCheckpoint`].
     pub fn checkpoint(&self) -> TopicCheckpoint {
         if let Some((checkpoint, _)) = &self.last {
             return checkpoint.clone();
@@ -502,9 +509,9 @@ impl TopicReader {
             })
     }
 
-    /// Validate application processing for one delivered partition and report it
-    /// during active PEER replay. Live delivery has no broker subscription to
-    /// observe. This never claims durable application processing.
+    /// Tell the broker how far the application processed one partition, for its
+    /// information only, during active PEER replay. Without one, this does
+    /// nothing. Delivery, checkpoints, and retention do not depend on it.
     pub async fn acknowledge(
         &self,
         partition: u32,
@@ -518,7 +525,8 @@ impl TopicReader {
         cursor.acknowledge(&self.links, processed).await
     }
 
-    /// Close only this reader's subscriptions. Shared writers and links remain usable.
+    /// Close only this reader's subscriptions. Shared writers and links remain
+    /// usable. Takes effect at once; the future only waits for the brokers.
     pub fn close(
         &mut self,
     ) -> impl std::future::Future<Output = Result<(), TopicReaderError>> + Send + 'static + use<>

@@ -22,12 +22,16 @@ use super::{Body, Command, Lease, Local, Reply, TURN, packet, track};
 
 mod reply;
 
+/// A command that waits for a session or for room in the socket.
 #[derive(Debug)]
 struct Waiting {
     command: Command,
+    /// Its request as encoded for the current session, once the socket did not
+    /// take it. Losing that session fails the command.
     frame: Option<Message>,
 }
 
+/// A sent command that waits for its reply on `session`.
 #[derive(Debug)]
 struct Active {
     command: Command,
@@ -56,7 +60,10 @@ struct Requests {
     timeout: Duration,
 }
 
+/// The control traffic with one broker. The driver owns it, receives for it,
+/// and has it send within its turns.
 pub(in crate::replicated::broker_links) struct LinkState {
+    /// The control socket that the links to all brokers share.
     pub(super) socket: Arc<IdentitySocket>,
     pub(super) input: mpsc::Receiver<Command>,
     pub(super) peer: Arc<Peer>,
@@ -65,7 +72,10 @@ pub(in crate::replicated::broker_links) struct LinkState {
     pub(super) limits: EnvelopeLimits,
     pub(super) clock: OwnerClock,
     pub(super) hello: Hello,
+    /// The connection the socket reported last, `None` while there is none.
     pub(super) connection: Option<u64>,
+    /// The socket knows no connection to the broker: the driver waits for one,
+    /// not for room in the socket.
     pub(super) missing_route: bool,
     requests: Requests,
     /// Doorbell generation captured before this link last read its commands.
@@ -111,6 +121,9 @@ impl LinkState {
         }
     }
 
+    /// One turn: expire requests, then send what the socket takes, in this
+    /// order: a HELLO while there is no session, a routing watch, and at most
+    /// `TURN` commands. `true` when more may be ready.
     pub(super) fn progress(
         &mut self,
         local: &mut Local,
@@ -172,6 +185,7 @@ impl LinkState {
             .min()
     }
 
+    /// A frame the socket had no room for, to wait for room with.
     pub(super) fn frame(&self) -> Option<&Message> {
         self.hello
             .handshake
@@ -207,6 +221,7 @@ impl LinkState {
         self.peer.slots.close();
     }
 
+    /// End the session with its connection, and start over with a HELLO.
     fn fence(&mut self, sessions: &mut LinkSessions) {
         sessions.disconnect(self.remote);
         self.replace(None);
@@ -244,6 +259,8 @@ impl LinkState {
         }
     }
 
+    /// Drop requests past their deadline, and sent ones that nobody waits for
+    /// any more. A late reply to them finds no request.
     pub(super) fn expire(&mut self, now: Duration) {
         let expired = self.requests.active.extract_if(.., |_, active| {
             active.command.deadline <= now || active.command.reply.is_closed()
@@ -337,6 +354,8 @@ impl LinkState {
         Ok(Some(deadline))
     }
 
+    /// Send the waiting command, or answer it when it cannot be sent any more.
+    /// `false` while it has to wait, and when there is none.
     pub(super) fn send(
         &mut self,
         now: Duration,

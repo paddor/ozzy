@@ -6,6 +6,15 @@ use std::{collections::BTreeSet, time::Duration};
 
 /// Volatile receive positions. Persist them only after the application has
 /// completed its own processing; this is not a consumer-group progress service.
+///
+/// A reader that starts at [`ReaderStart::Checkpoint`] goes on from here: it
+/// does not get records again that the last reader returned, whether or not
+/// the application finished them.
+///
+/// Until the broker accepts a partition's first subscription, its position is
+/// 0, unless the reader itself started from a checkpoint. Await
+/// [`TopicReader::subscribed`](super::TopicReader::subscribed) before taking
+/// the first one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicCheckpoint {
     /// Exact topic incarnation. Recreating a topic invalidates its checkpoints.
@@ -33,10 +42,13 @@ pub enum ReaderStart {
     /// First retained record in each selected partition.
     #[default]
     Earliest,
-    /// Current confirmed ends, followed by new records.
+    /// Current confirmed ends, followed by new records. Each partition's end is
+    /// taken when its leader accepts the subscription, which is after
+    /// [`TopicReader::open`](super::TopicReader::open) returns.
     Latest,
     /// Application-saved per-partition next offsets. Partitions that the topic
-    /// got since are read from their first record.
+    /// got since are read from their first record. An offset that retention has
+    /// passed fails with [`TopicReaderError::RetentionGap`].
     Checkpoint(TopicCheckpoint),
     /// First retained offset whose broker append time is at least Unix milliseconds.
     Timestamp(u64),
@@ -93,7 +105,7 @@ pub struct TopicReaderConfig {
     pub partitions: Option<Vec<u32>>,
     /// How often a partition without a leader asks for one. A partition whose
     /// published records stop checks after 20 of these intervals whether the
-    /// last one got lost. Uses the SDK clock.
+    /// last one got lost. Uses the SDK clock. 1 ms to 24 hours; default 100 ms.
     pub refresh: Duration,
 }
 
