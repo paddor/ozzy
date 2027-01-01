@@ -135,6 +135,9 @@ impl CanonicalState {
         ))
     }
 
+    /// Open a session or raise its epoch. `expected_epoch` is `None` exactly
+    /// when the producer has no session here. An epoch above `retired_epoch` is
+    /// the leader's choice, which this does not check.
     fn prepare_open(
         &self,
         value: OpenProducer,

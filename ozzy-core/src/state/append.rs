@@ -179,6 +179,9 @@ impl CanonicalState {
         })
     }
 
+    /// Check a batch against its session and partition, and plan where both end
+    /// up. `attempts` consume producer sequences and the batch's own records
+    /// consume offsets. The two differ only where duplicates were dropped.
     fn append_coordinates(
         &self,
         batch: AppendBatchSummary,

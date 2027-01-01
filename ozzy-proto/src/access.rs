@@ -1,6 +1,7 @@
 //! Who may do what: public keys, the node IDs bound to them, passwords, and
-//! rights per topic. Checking a right needs no cryptography. The transport proves that a
-//! peer holds a key, and the peer's node ID names that key from then on.
+//! rights per topic. Checking a right needs no cryptography. The transport
+//! proves that a peer holds a key, and the peer's node ID names that key from
+//! then on.
 
 mod key;
 pub(crate) mod password;

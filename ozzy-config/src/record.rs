@@ -1,6 +1,8 @@
 use crate::{ConfigError, invalid, validate::require};
 use serde::{Serialize, de::DeserializeOwned};
 
+/// Write an identity record. `kind` is in the header and in the seed of the
+/// checksum, so no record passes for one of another kind.
 pub(crate) fn encode(kind: &str, value: &impl Serialize) -> Result<String, ConfigError> {
     let body = toml::to_string(value)?;
     Ok(format!(

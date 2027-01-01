@@ -1,3 +1,6 @@
+//! Consumer groups in a snapshot, in ascending order of group ID. Each is a
+//! `u32` length and the body of a `GROUP_PLAN` operation.
+
 use super::{CanonicalState, StateSnapshotError, StateSnapshotLimits, enforce_limit};
 use crate::state::{CoordinatorGroup, groups::validate_image};
 use ozzy_journal::operation::{
@@ -7,6 +10,7 @@ use ozzy_journal::operation::{
 use ozzy_proto::layout::{Reader, Writer};
 use std::{collections::BTreeSet, sync::Arc};
 
+/// Counts the bytes of an encoding without keeping them.
 #[derive(Default)]
 struct Size(usize);
 impl OperationOutput for Size {

@@ -2,11 +2,12 @@
 //!
 //! The live stream is loss-tolerant and shared by every reader of a partition.
 //! The replay path is the reader's own exact-offset subscription. This cursor
-//! decides, per message, what is delivered and which path is active. The adapter
-//! owns payloads, sockets, sources, and local capacity; it retains one held publication,
-//! pauses live reads while [`LiveCursor::is_paused`], and keeps its replay
-//! subscription equal to [`LiveCursor::replay`]. An accepted replay that stays
-//! silent short of the records it must deliver lost its final message.
+//! decides, per message, what is delivered and which path is active. The
+//! adapter owns payloads, sockets, sources, and local capacity; it retains one
+//! held publication, pauses live reads while [`LiveCursor::is_paused`], and
+//! keeps its replay subscription equal to [`LiveCursor::replay`]. An accepted
+//! replay that stays silent short of the records it must deliver lost its final
+//! message.
 
 use std::time::Duration;
 
@@ -102,10 +103,11 @@ const MAX_PROBE_DOUBLINGS: u32 = 6;
 /// partitions to serve must not look like a lost message.
 const PACES: u32 = 4;
 
-/// Publications in a row, without live silence between them, that end replay. Where records are rarer, every one would cancel the replay
-/// subscription and the silence after it would open another: four messages, and
-/// a read from the log, for each record. Such a partition keeps replay open and
-/// gets each record over both paths.
+/// Publications in a row, without live silence between them, that end replay.
+/// Where records are rarer, every one would cancel the replay subscription and
+/// the silence after it would open another: four messages, and a read from the
+/// log, for each record. Such a partition keeps replay open and gets each
+/// record over both paths.
 pub const LIVE_RUN: u32 = 8;
 
 /// Exact-offset delivery over both paths. No record is skipped or repeated.

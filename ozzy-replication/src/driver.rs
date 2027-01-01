@@ -111,18 +111,28 @@ pub enum Role {
 #[derive(Debug)]
 pub struct ReplicaDriver {
     role: Role,
+    /// Group, epoch, and voters. Its view is the one the driver was built with;
+    /// `scope` names the current one.
     configuration: Configuration,
     local: VoterIndex,
     timing: Timing,
+    /// Latest time the adapter gave. It never goes back.
     now: Duration,
     timers: timers::Timers,
+    /// `START_VIEW_CHANGE` is due: on entering a view, and again after each
+    /// retransmission interval.
     start_pending: bool,
+    /// `DO_VIEW_CHANGE` is due, at the same times.
     report_pending: bool,
+    /// A heartbeat of an installed view is `START_VIEW` and then `COMMIT`. One
+    /// poll returns one action, so this `COMMIT` waits for the next.
     commit_pending: bool,
     // At most one selected-tail activation response per remote voter. A late
     // installed voter cannot receive fresh payload until that tail is applied.
     activation_pending: VoterSet,
+    /// Suspicions of the current view, and answers to voters that leave one.
     exit: exit_view::ViewExit,
+    /// Covered voters and the primary's rest. A view change resets it.
     quiet: rest::Quiet,
 }
 
@@ -136,7 +146,8 @@ impl ReplicaDriver {
     }
 
     /// Attach scheduling to a bootstrapped or completely installed normal core.
-    /// Intact restart must instead enter the existing nonvoting recovery path.
+    /// A restart with an intact disk goes through `ViewChange::recover_intact`
+    /// and `from_view_change` instead.
     pub fn from_normal(
         normal: NormalReplica,
         now: Duration,
@@ -175,6 +186,8 @@ impl ReplicaDriver {
         let changing = matches!(role, Role::ViewChanging(_));
         let activating =
             matches!(&role, Role::Normal(normal) if !normal.snapshot().ready_for_appends);
+        // A view whose installed log is not confirmed yet must manage that
+        // within an election timeout.
         let progress = if activating {
             timing.election_timeout
         } else {

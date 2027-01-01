@@ -60,7 +60,10 @@ pub struct ProbeScheduler {
     timing: ProbeTiming,
     next_id: u128,
     now: Duration,
+    /// No probe goes out before this.
     due: Duration,
+    /// Wait before the next retry. It doubles up to `timing.maximum`, and an
+    /// answer resets it.
     delay: Duration,
     pending: Option<Probe>,
 }

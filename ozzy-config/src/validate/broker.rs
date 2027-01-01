@@ -6,6 +6,8 @@ use std::path::Path;
 use super::{require, safe_name};
 use crate::{Broker, ConfigError, QueueBudget, Shard, invalid};
 
+/// Check one broker and return its shards by ID. A broker that lists none gets
+/// shard 0 on its only device.
 pub(super) fn validate_broker(broker: &Broker, path: &str) -> Result<Vec<Shard>, ConfigError> {
     validate_devices(broker, path)?;
     for (direction, limit) in [

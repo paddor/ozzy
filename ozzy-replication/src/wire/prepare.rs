@@ -242,6 +242,10 @@ impl Chain {
     }
 }
 
+/// Check a whole batch before any of it is used. `reader` stands at the
+/// descriptor count, and nothing but the descriptors may follow. Every digest
+/// is computed again from the body, every operation must continue the one
+/// before it, and the bodies must use up `payload`.
 pub(super) fn decode_batch<'a>(
     chain: Chain,
     mut reader: Reader<'a>,
@@ -287,6 +291,8 @@ pub(super) fn decode_batch<'a>(
     })
 }
 
+/// Take the next descriptor and its body. The digests are only what the sender
+/// claims; `decode_batch` verifies them.
 fn read_operation<'a>(
     reader: &mut Reader<'_>,
     payload: &mut &'a [u8],

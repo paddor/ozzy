@@ -190,10 +190,15 @@ impl std::error::Error for RejectedInstallation {
 #[derive(Debug)]
 pub struct InstallingView {
     ticket: InstallTicket,
+    /// Durable promise this installation began with. Giving the installation up
+    /// restores the log it names.
     previous_promise: PromiseTicket,
     state: InstallState,
     configuration: Configuration,
+    /// At least the view of `ticket`. A higher one leads to a view change when
+    /// the installation completes.
     requested_view: u64,
+    /// End of the validated log. Completion needs all of `ticket.accepted()`.
     validated_through: Prefix,
     /// The furthest position of this view's log that the copy knew when it
     /// began. The installed log must agree with it.

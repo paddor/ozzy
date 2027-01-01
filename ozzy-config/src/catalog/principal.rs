@@ -4,6 +4,8 @@ use ozzy_proto::access::{AccessError, Principal};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::str::FromStr;
 
+/// A principal as the catalog has it, with each key, pattern, and the password
+/// verifier in its text form.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {

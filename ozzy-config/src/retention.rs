@@ -11,7 +11,8 @@ use std::ops::RangeInclusive;
 pub struct TopicRetention {
     /// Positive age in seconds, using broker append timestamps.
     pub max_age_secs: Option<u64>,
-    /// Positive selected segment capacities, including the active segment.
+    /// Positive number of bytes per partition. Whole segment capacities count,
+    /// not the bytes used in them, and so does the active segment.
     pub max_bytes: Option<u64>,
 }
 

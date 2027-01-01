@@ -38,10 +38,13 @@ pub struct Snapshot {
 pub struct Driver {
     configuration: Configuration,
     journal: JournalProgress,
+    /// End of the admitted log. `applied <= committed <= accepted`.
     accepted: Prefix,
     committed: Prefix,
     applied: Prefix,
+    /// Every operation after `applied` through `accepted`.
     operations: VecDeque<PreparedOperation>,
+    /// Canonical body bytes of `operations`.
     body_bytes: usize,
     limits: PipelineLimits,
 }

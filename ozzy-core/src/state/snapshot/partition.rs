@@ -411,6 +411,10 @@ fn validate_delay(
     Ok(())
 }
 
+/// Check one producer's retry spans: without a gap from its result floor to its
+/// next sequence, and no two that should have been merged. The offsets it
+/// stored go to `occupied`, where the partition's check finds two producers
+/// that claim one.
 async fn validate_producer(
     producer: &CanonicalProducer,
     partition: &CanonicalPartition,

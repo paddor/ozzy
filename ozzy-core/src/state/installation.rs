@@ -30,6 +30,8 @@ impl CanonicalState {
         Ok(())
     }
 
+    /// Apply a plan whose identity claims the caller already reserved. The
+    /// caller also keeps the order: the plan must be the next operation.
     pub(super) fn install_prepared(&mut self, plan: TransitionPlan) -> Result<(), StateError> {
         debug_assert_eq!(plan.expected_revision, self.revision);
         debug_assert_eq!(plan.op_number, self.revision + 1);

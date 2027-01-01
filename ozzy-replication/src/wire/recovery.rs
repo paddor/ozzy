@@ -270,6 +270,7 @@ pub(super) fn decode_state(
         _ => return Err(WireError::History),
     };
     reader.finish()?;
+    // The primary of a view always sends its log, and no other voter does.
     if primary.is_some() != (binding.peer == binding.configuration.primary(scope.view)) {
         return Err(WireError::History);
     }

@@ -17,11 +17,15 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalImages<I = MemoryIdentityIndex> {
     committed: CanonicalState,
+    /// `committed` with every plan of `pending` applied.
     speculative: CanonicalState,
     committed_identities: I,
     /// Identities that only the accepted suffix claims.
     pending_identities: MemoryIdentityIndex,
+    /// Accepted operations after `committed`, in order. Committing applies the
+    /// same plans again and validates nothing a second time.
     pending: VecDeque<TransitionPlan>,
+    /// Most plans that `pending` may hold.
     pending_capacity: usize,
 }
 
@@ -171,6 +175,8 @@ impl<I: IdentityIndex> CanonicalImages<I> {
             .take(count)
             .flat_map(|plan| plan.identity_claims().iter().copied())
             .collect::<Vec<_>>();
+        // The index goes first. It is the only step that can fail for a reason
+        // outside of these images, and then both are as they were.
         self.committed_identities
             .reserve_validated(&claims)
             .map_err(StateError::from)?;

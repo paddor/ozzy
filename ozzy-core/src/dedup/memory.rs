@@ -82,6 +82,8 @@ pub(super) fn resident(index: &Index) -> usize {
         + index.scratch_rows.capacity() * size_of::<Pending>()
 }
 
+/// Reserve everything the index will ever use, and refuse if that is more than
+/// `limits.bytes`. Admission later allocates no table or queue.
 pub(super) fn create(limits: Limits, first_offset: Offset, time: u64) -> Result<Index, Error> {
     limits.validate()?;
     let start = super::Mark {

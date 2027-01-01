@@ -202,6 +202,7 @@ fn encode_status(out: &mut Vec<u8>, row: &PartitionStatus) -> Result<(), CodecEr
     out.push(state.map_or(u8::MAX, |state| state as u8));
     out.push(flags);
     out.extend_from_slice(&row.view.to_be_bytes());
+    // These bytes are there without a leader too. The flag says what they mean.
     out.extend_from_slice(row.leader.unwrap_or(NodeId::from_bytes([0; 16])).as_bytes());
     values(
         out,
@@ -228,6 +229,7 @@ fn encode_status(out: &mut Vec<u8>, row: &PartitionStatus) -> Result<(), CodecEr
     Ok(())
 }
 
+/// Limits that are `None` go out as zero, which no limit can be.
 fn encode_log(out: &mut Vec<u8>, log: &PartitionLog) -> Result<(), CodecError> {
     out.extend_from_slice(&log.first_offset.to_be_bytes());
     out.extend_from_slice(&log.next_offset.to_be_bytes());

@@ -123,6 +123,10 @@ impl Index {
         })
     }
 
+    /// Decide for each ID of one operation whether it is stored or a duplicate,
+    /// and return the offset after the stored ones. An earlier occurrence in
+    /// the same group wins over the index. If the original is only accepted,
+    /// `pending_original` names the latest such operation.
     fn classify(
         &mut self,
         incoming: AttemptOperation<'_>,

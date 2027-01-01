@@ -238,6 +238,8 @@ impl ValidatedDeployment {
     ) -> Result<(), ConfigError> {
         let config = &self.deployment;
         let members: Vec<_> = identity.brokers.values().copied().collect();
+        // Counts partitions across all topics in name order. `identify` rotated
+        // the members by the same number.
         let mut ordinal = 0;
         for (name, topic) in &config.topics {
             let stored = identity

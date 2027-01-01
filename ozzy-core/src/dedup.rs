@@ -131,11 +131,14 @@ struct Mark {
     end: Offset,
 }
 
+/// Where one operation ends.
 #[derive(Debug, Clone, Copy)]
 struct Boundary {
     operation: u64,
     time: u64,
+    /// Next record offset after it.
     end: Offset,
+    /// End of its outcomes within the preparation that admitted it.
     attempt_end: usize,
 }
 
@@ -178,16 +181,20 @@ pub struct Admission {
 #[derive(Debug)]
 pub struct PreparedAdmission {
     owner: Rc<()>,
+    /// The image this was classified against, with `committed_operation`.
     accepted_operation: u64,
     committed_operation: u64,
     /// Canonical identities were independently verified; later confirmation of
     /// the same accepted image cannot change their stored outcomes.
     allow_commit_progress: bool,
+    /// Last operation of the group. `time` and `next_offset` stand after it,
+    /// and `first_offset` before the group.
     operation: u64,
     time: u64,
     next_offset: Offset,
     first_offset: Offset,
     outcomes: Vec<AppendOutcome>,
+    /// Rows of the stored records. A duplicate adds none.
     entries: Vec<Pending>,
     boundaries: smallvec::SmallVec<[Boundary; 1]>,
     pending_original: Option<u64>,
@@ -256,14 +263,24 @@ impl PreparedAdmission {
 /// grows them or evicts a live identity. Confirmed expiry uses bounded maintenance.
 #[derive(Debug)]
 pub struct Index {
+    /// Ties a preparation to this index. Another index refuses it.
     owner: Rc<()>,
     limits: Limits,
     hash: RandomState,
+    /// Newest confirmed row of each ID. It may have expired already, so a
+    /// lookup checks the time.
     committed: HashTable<Entry>,
+    /// Newest row of each ID that is only accepted.
     pending: spill::Spill,
+    /// Confirmed rows that still count against `limits`, oldest first.
     expiry: VecDeque<Entry>,
+    /// Rows that are only accepted, oldest first. Unlike `pending` it keeps
+    /// every version of an ID.
     pending_rows: VecDeque<Pending>,
+    /// One for each operation that is only accepted.
     boundaries: VecDeque<Boundary>,
+    /// Rows of the preparation under way, by ID here and in order in
+    /// `scratch_rows`. The next preparation reuses both.
     scratch: spill::Spill,
     scratch_rows: Vec<Pending>,
     /// Where the accepted prefix, pending suffix included, ends.
@@ -271,6 +288,7 @@ pub struct Index {
     /// Where the confirmed prefix ends.
     committed_at: Mark,
     reserved_bytes: usize,
+    /// While a capture is being read, nothing expires.
     snapshot: Option<snapshot::ActiveSnapshot>,
 }
 

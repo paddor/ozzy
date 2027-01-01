@@ -188,15 +188,20 @@ impl TransitionPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalState {
     limits: StateLimits,
+    /// Number of the last applied operation, zero before the first.
     revision: u64,
     /// Control-operation identities claimed before this operation are
     /// forgotten on every copy, whatever history it still holds.
     operation_floor: u64,
     partitions: HashMap<PartitionIncarnation, CanonicalPartition>,
+    /// Inverse of the addresses in `partitions`.
     addresses: HashMap<PartitionAddress, PartitionIncarnation>,
+    /// Next offset each owner has yet to process.
     progress: HashMap<ProgressKey, Offset>,
     assignments: HashMap<AssignmentKey, AssignmentState>,
     groups: HashMap<ConsumerGroupId, std::sync::Arc<CoordinatorGroup>>,
+    /// This and the three below are totals over all groups or partitions, kept
+    /// so that a check against `limits` needs no scan.
     group_member_count: usize,
     group_target_count: usize,
     producer_count: usize,
@@ -214,6 +219,7 @@ struct AssignmentKey(ConsumerGroupId, PartitionIncarnation);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mutation {
+    /// `members` and `sources` are the new totals over all groups.
     GroupPlan {
         value: std::sync::Arc<CoordinatorGroup>,
         members: usize,
@@ -280,6 +286,7 @@ struct TrimFloors {
     operation_floor: u64,
 }
 
+/// What one batch moves its partition and producer to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AppendCursor {
     partition: PartitionIncarnation,
@@ -287,6 +294,7 @@ struct AppendCursor {
     first_sequence: ProducerSequence,
     first_offset: Offset,
     records: u64,
+    /// The batch does not continue the producer's last result span.
     new_span: bool,
     /// At a span limit, the producer first drops its oldest result span.
     evict: bool,
