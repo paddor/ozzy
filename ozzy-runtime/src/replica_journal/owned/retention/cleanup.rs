@@ -195,7 +195,7 @@ impl OwnedJournal {
     /// Capture the selection for a cleanup job beside later writes.
     fn capture_cleanup(&mut self, owed: Owed) -> Result<(), JournalError> {
         if owed.sources {
-            super::super::maintenance::drop_held_indexes(&mut self.held);
+            self.delayed.drop_indexes();
         }
         // A store that wants no spare yet keeps no retired segment as one.
         let discard = !self.spare_due(self.journal.ready()?);

@@ -95,11 +95,7 @@ pub struct OwnedJournal {
     room: room::Room,
     space: space::Space,
     dedup: dedup::State,
-    /// Limits for a topic with delay. Without them only the bounds of the held
-    /// rows in memory apply, at their defaults.
-    delay: Option<DelayLimits>,
-    /// Scheduled records that are not released yet.
-    held: Option<held::Held>,
+    delayed: held::Delayed,
     history: history::ElectionSource,
     replay: replay::Replay,
     check: check::Check,
@@ -287,8 +283,7 @@ impl OwnedJournal {
             space: space::Space::default(),
             indexing: indexing::Indexing::default(),
             dedup: dedup::State::new(config.deduplication),
-            delay: config.delay,
-            held: None,
+            delayed: held::Delayed::new(config.delay),
             history: history::ElectionSource::default(),
             replay: replay::Replay::default(),
             check: check::Check::default(),
@@ -412,7 +407,7 @@ impl OwnedJournal {
             self.replay.clear();
             self.check.clear();
             self.donors = std::array::from_fn(|_| None);
-            self.held = None;
+            self.delayed.take();
             self.standing = Standing::default();
             self.journal.take_ready()?.close().await?;
             Ok(())

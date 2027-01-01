@@ -277,7 +277,8 @@ impl OwnedJournal {
         // leader it would otherwise find nothing to carry or retire, and the
         // other copies would stay over their byte target.
         let next = ticket.applied().op.0.saturating_add(1);
-        if self.held_crowded(next)? && self.can_roll()? && self.space.spare.claim() {
+        self.observe_held()?;
+        if self.delayed.crowded(next) && self.can_roll()? && self.space.spare.claim() {
             return self.roll_for_retention().await;
         }
         let planned = match self.plan_retention(ticket, clock.decision(), 1).await {
@@ -287,7 +288,7 @@ impl OwnedJournal {
         // The leader carries held records forward from a segment a target
         // would retire.
         let carry = planned.as_ref().and_then(|(_, plan)| plan.carry);
-        if let Some(held) = self.held.as_mut() {
+        if let Some(held) = self.delayed.held_mut() {
             held.aim(carry.filter(|_| leader));
         }
         let Some((partition, plan)) = planned else {

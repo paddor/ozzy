@@ -43,21 +43,22 @@ impl OwnedJournal {
         Box::pin(async move {
             self.observe_held()?;
             let limits = self.limits.operations;
-            let covered = match (covered(buffer.operations(), limits)?, &self.held) {
+            let covered = match (covered(buffer.operations(), limits)?, self.delayed.held()) {
                 (Some((range, limit)), Some(held)) => {
                     let snapshot = self.journal.retry_snapshot(self.recovery.index).await?;
                     held.between(snapshot, range, limit).read().await?.0
                 }
                 _ => Vec::new(),
             };
-            while check(self.held.as_ref(), buffer.operations(), limits, &covered)? == Checked::Load
+            while check(self.delayed.held(), buffer.operations(), limits, &covered)?
+                == Checked::Load
             {
-                let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
+                let held = self.delayed.required()?;
                 let before = held.loaded;
                 let sealed = self.sealed_rows().await?;
-                let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
+                let held = self.delayed.required()?;
                 let load = held.refill(sealed).read().await?;
-                let held = self.held.as_mut().ok_or(JournalError::AppendMismatch)?;
+                let held = (self.delayed.held_mut()).ok_or(JournalError::AppendMismatch)?;
                 held.extend(load);
                 // Each load reads past the loaded rows or loads every one.
                 if held.loaded == before {

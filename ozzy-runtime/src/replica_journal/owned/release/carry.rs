@@ -8,7 +8,7 @@
 use super::super::held::{Between, boundary};
 use super::super::{JournalError, OwnedJournal};
 use super::{
-    Built, MAX_SOURCES, MemoryWait, ReleaseStep, Work, batches, held_records, read_sources,
+    Built, MAX_SOURCES, MemoryWait, ReleaseStep, Sources, Work, batches, held_records, read_sources,
 };
 use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
@@ -60,7 +60,7 @@ impl OwnedJournal {
             }
             Err(_) => return Err(JournalError::Stopped),
         };
-        let held = self.held.as_ref().ok_or(JournalError::AppendMismatch)?;
+        let held = self.delayed.required()?;
         let (partition, from) = (held.partition(), held.carried());
         let owner_epoch = self
             .images()?
@@ -72,15 +72,11 @@ impl OwnedJournal {
         let stored = self.journal.retry_snapshot(self.recovery.index).await?;
         let limits = self.limits.operations;
         // One row past a full carry shows where it ends.
-        let between = self
-            .held
-            .as_ref()
-            .ok_or(JournalError::AppendMismatch)?
-            .between(
-                stored.clone(),
-                (from, boundary(target.end)),
-                limits.max_records.saturating_add(1),
-            );
+        let between = self.delayed.required()?.between(
+            stored.clone(),
+            (from, boundary(target.end)),
+            limits.max_records.saturating_add(1),
+        );
         Ok(ReleaseStep::detached(
             &self.read_key,
             Work::Carry(Box::new(Carrying {
@@ -178,7 +174,12 @@ async fn read_used(
         .into_iter()
         .filter(|(number, _, _)| sources.contains(number))
         .collect();
-    read_sources(hot, Vec::new(), &cold, Some(stored)).await
+    let sources = Sources {
+        hot,
+        located: Vec::new(),
+        cold,
+    };
+    read_sources(sources, Some(stored)).await
 }
 
 /// How many of the first `rows` one `Carry` of `room` bytes may take,

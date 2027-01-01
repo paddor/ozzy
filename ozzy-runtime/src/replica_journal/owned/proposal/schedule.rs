@@ -29,21 +29,7 @@ impl OwnedJournal {
             .scheduled()
             .ok_or(JournalError::AppendMismatch)?
             .due_millis;
-        if let Some(limits) = self.delay {
-            // A batch above the limit never fits; a smaller one waits for
-            // releases.
-            let records = due.len() as u64;
-            if records > limits.max_entries {
-                return Err(AppendAdmissionError::ScheduleTooLarge.into());
-            }
-            if delay
-                .held_records()
-                .checked_add(records)
-                .is_none_or(|total| total > limits.max_entries)
-            {
-                return Err(AppendAdmissionError::ScheduleCapacity.into());
-            }
-        }
+        self.delayed.check_room(delay, due.len() as u64)?;
         let time = now_millis.max(delay.time);
         let latest = time.saturating_add(delay.max_delay_millis.get());
         if due.iter().any(|&due| due > latest) {

@@ -40,7 +40,7 @@ fn a_retention_turn_rolls_held_rows_that_no_write_rolled() {
         &[NOW + 30_000; 8],
     );
     assert_eq!(segments(&journal), before);
-    assert_eq!(journal.held_memory(), 8);
+    assert_eq!(journal.delayed.rows(), 8);
 
     let turn = retention_turn(&mut controller, &mut journal, &driver, 95);
     assert!(turn.more_work);

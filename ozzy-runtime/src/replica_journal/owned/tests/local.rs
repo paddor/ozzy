@@ -187,7 +187,8 @@ fn initialize_partition(
         owner_epoch: OwnerEpoch::INITIAL,
         policy_revision: None,
         delay_max_millis: journal
-            .delay
+            .delayed
+            .limits()
             .and(std::num::NonZeroU64::new(DELAY_MAX_MILLIS)),
         dedup_window_millis: journal
             .dedup

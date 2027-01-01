@@ -72,8 +72,8 @@ fn refused(result: &Result<(), JournalError>) -> bool {
 /// The held index's records in release order: key and holding operation.
 fn rows(journal: &OwnedJournal) -> Vec<(ReleaseKey, u64)> {
     journal
-        .held
-        .as_ref()
+        .delayed
+        .held()
         .unwrap()
         .prefix()
         .map(|(key, row)| (key, row.operation))
@@ -245,7 +245,7 @@ fn a_copy_reads_unloaded_sealed_rows_to_check_a_carry() {
         roll(&mut controller, &mut journal);
     }
     let end = at(last(&driver) + 1, 0);
-    assert!(journal.held_rows() <= 1);
+    assert!(journal.delayed.loaded_rows() <= 1);
     // The fourth record is not loaded; leaving it out is still caught.
     let mut short = records.clone();
     short.remove(3);

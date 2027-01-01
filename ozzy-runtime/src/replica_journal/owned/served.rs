@@ -160,9 +160,8 @@ impl Served {
         self.commit_through(through)?;
         owner.standing = Standing::Serving(self.serving);
         owner.dedup.image = self.dedup;
-        owner.held = self.held;
         owner.tail = self.tail;
-        owner.check_held()
+        owner.delayed.put(self.held, owner.standing.images())
     }
 }
 
@@ -216,7 +215,7 @@ pub(super) fn leave(owner: &mut OwnedJournal) {
     owner.donors = std::array::from_fn(|_| None);
     let dedup = owner.dedup.image.take();
     owner.dedup.clear();
-    let held = owner.held.take();
+    let held = owner.delayed.take();
     let applied = Tail::applied_through(owner.tail.applied());
     let tail = std::mem::replace(&mut owner.tail, applied);
     owner.standing = Standing::Stopped(match std::mem::take(&mut owner.standing) {

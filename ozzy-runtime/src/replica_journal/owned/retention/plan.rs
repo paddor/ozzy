@@ -60,7 +60,8 @@ impl OwnedJournal {
     /// The journal's only partition, when its policy limits retention or
     /// its owner trimmed it.
     fn retained_partition(&self) -> Result<Option<Retained>, JournalError> {
-        let mut partitions = self.images()?.committed().partitions();
+        let committed = self.images()?.committed();
+        let mut partitions = committed.partitions();
         let Some((partition, state)) = partitions.next() else {
             return Ok(None);
         };
@@ -78,14 +79,7 @@ impl OwnedJournal {
             floor: state.retained_from,
             end: state.next_offset,
             trimmed,
-            held: match &state.delay {
-                Some(delay) => self
-                    .held
-                    .as_ref()
-                    .ok_or(JournalError::AppendMismatch)?
-                    .held_operation(delay.released(), delay.carried()),
-                None => None,
-            },
+            held: self.delayed.first_operation(committed)?,
         }))
     }
 
