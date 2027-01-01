@@ -1,13 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use std::num::NonZeroU64;
 
 use ozzy_core::state::{
@@ -24,29 +14,17 @@ use ozzy_proto::{
     PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence, SubscriptionId,
 };
 
-#[path = "state/assignment.rs"]
 mod assignment;
-#[path = "state/dedup_policy.rs"]
 mod dedup_policy;
-#[path = "state/excerpt.rs"]
 mod excerpt;
-#[path = "state/group.rs"]
 mod group;
-#[path = "state/images.rs"]
 mod images;
-#[path = "state/operation_floor.rs"]
 mod operation_floor;
-#[path = "state/owner_append.rs"]
 mod owner_append;
-#[path = "state/progress.rs"]
 mod progress;
-#[path = "state/resolved.rs"]
 mod resolved;
-#[path = "state/schedule.rs"]
 mod schedule;
-#[path = "state/shared.rs"]
 mod shared;
-#[path = "state/watermark.rs"]
 mod watermark;
 
 fn partition() -> PartitionIncarnation {

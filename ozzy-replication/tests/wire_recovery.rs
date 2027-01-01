@@ -1,39 +1,14 @@
 //! Recovery wire evidence remains distinct from normal durable votes.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
 
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, RequestId};
+use ozzy_proto::{LinkSessionId, NodeId, RequestId};
 use ozzy_replication::recovery::{RecoveryLog, RecoveryResponse};
 use ozzy_replication::wire::{
     PeerBinding, RecoveryMessage, RecoveryRequest, RecoveryState, ReplicaMessage, WireError,
     WireLimits, decode, encode_recovery, encode_recovery_state,
 };
-use ozzy_replication::{Configuration, Digest, JournalGeneration, OpNumber, Prefix};
+use ozzy_replication::{Digest, JournalGeneration, OpNumber, Prefix};
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
-
-fn session() -> LinkSessionId {
-    LinkSessionId::from_bytes([9; 16])
-}
+use crate::fixture::{barrier_body, configuration, node, session};
 
 fn request() -> RecoveryRequest {
     RecoveryRequest {
@@ -385,11 +360,8 @@ fn exchange(from: NodeId, response: &RecoveryResponse) -> RecoveryResponse {
 
 #[test]
 fn decoded_quorum_and_history_still_require_publication_before_fenced_rejoin() {
-    use ozzy_journal::operation::{
-        Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-        encode_operation_body,
-    };
-    use ozzy_proto::OperationId;
+    use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
+
     use ozzy_replication::recovery::{Recovery, RecoveryError};
     use ozzy_replication::wire::Operation;
     use ozzy_replication::{NormalReplica, PipelineLimits, PreparedOperation, Status, ViewChange};
@@ -399,13 +371,7 @@ fn decoded_quorum_and_history_still_require_publication_before_fenced_rejoin() {
         max_operations: 1,
         max_body_bytes: 16,
     };
-    let bytes = encode_operation_body(
-        &OperationBody::Barrier(Barrier {
-            operation_id: OperationId::from_bytes([17; 16]),
-        }),
-        OperationLimits::default(),
-    )
-    .unwrap();
+    let bytes = barrier_body(17);
     let operation = Operation::from_verified(
         CanonicalOperation {
             group_id: config.scope().group_id,

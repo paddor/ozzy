@@ -165,24 +165,30 @@ fn healthy_idle_primary_with_stalled_disk_relinquishes_after_new_work() {
     }
 }
 
-#[test]
-fn every_healthy_pair_progresses_after_seeded_faults_with_a_permanent_outsider() {
-    let seeds = std::env::var("OZZY_SIM_AVAILABILITY_SEEDS")
-        .map_or(4, |value| value.parse::<u64>().unwrap());
-    assert!(seeds > 0);
-    for seed in 1..=seeds {
-        for outsider in 0..3 {
-            for fault in [
-                Outsider::Offline,
-                Outsider::Deaf,
-                Outsider::Mute,
-                Outsider::DiskStalled,
-                Outsider::CallbackStalled,
-            ] {
-                let result = std::panic::catch_unwind(|| run(seed, outsider, fault));
-                if let Err(error) = result {
-                    eprintln!("availability case: seed={seed} outsider={outsider} fault={fault:?}");
-                    std::panic::resume_unwind(error);
+mod stress {
+    use super::*;
+
+    #[test]
+    fn every_healthy_pair_progresses_after_seeded_faults_with_a_permanent_outsider() {
+        let seeds = std::env::var("OZZY_SIM_AVAILABILITY_SEEDS")
+            .map_or(4, |value| value.parse::<u64>().unwrap());
+        assert!(seeds > 0);
+        for seed in 1..=seeds {
+            for outsider in 0..3 {
+                for fault in [
+                    Outsider::Offline,
+                    Outsider::Deaf,
+                    Outsider::Mute,
+                    Outsider::DiskStalled,
+                    Outsider::CallbackStalled,
+                ] {
+                    let result = std::panic::catch_unwind(|| run(seed, outsider, fault));
+                    if let Err(error) = result {
+                        eprintln!(
+                            "availability case: seed={seed} outsider={outsider} fault={fault:?}"
+                        );
+                        std::panic::resume_unwind(error);
+                    }
                 }
             }
         }

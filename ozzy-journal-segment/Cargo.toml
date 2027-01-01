@@ -46,21 +46,5 @@ tokio.workspace = true
 workspace = true
 
 [[test]]
-name = "ozzy_checkpoint"
-path = "tests/checkpoint.rs"
-
-[[test]]
-name = "ozzy_codec"
-path = "tests/codec.rs"
-
-[[test]]
-name = "ozzy_index"
-path = "tests/index.rs"
-
-[[test]]
-name = "ozzy_index_file"
-path = "tests/index_file.rs"
-
-[[test]]
-name = "ozzy_metadata"
-path = "tests/metadata.rs"
+name = "ozzy_journal_segment_tests"
+path = "tests/main.rs"

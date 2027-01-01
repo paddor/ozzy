@@ -393,26 +393,8 @@ fn commit_after_rejoin(
     previous: Prefix,
     now: Duration,
 ) {
-    let body = encode_operation_body(
-        &OperationBody::Barrier(Barrier {
-            operation_id: OperationId::from_bytes([20; 16]),
-        }),
-        OperationLimits::default(),
-    )
-    .unwrap();
     let scope = replicas[1].scope();
-    let operation = PreparedOperation::from_verified(
-        &CanonicalOperation {
-            group_id: scope.group_id,
-            configuration_epoch: scope.configuration_epoch,
-            original_view: scope.view,
-            op_number: previous.op.0 + 1,
-            previous_digest: previous.digest,
-            kind: ozzy_journal::operation::OperationKind::Barrier,
-            body: &body,
-        },
-        canonical_body_digest(&body),
-    );
+    let operation = fixture::barrier(scope, previous, 20);
     for (index, replica) in replicas.iter_mut().enumerate() {
         let Admission::Write { ticket, .. } =
             replica.prepare(node(1), scope, &[operation], now).unwrap()

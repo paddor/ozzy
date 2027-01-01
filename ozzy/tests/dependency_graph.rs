@@ -186,7 +186,7 @@ fn tracked(name: &str) -> bool {
 }
 
 #[test]
-fn executable_names_identify_ozzy_and_all_integration_tests_are_registered() {
+fn executable_names_identify_ozzy_and_every_test_file_is_in_a_program() {
     let metadata = workspace_metadata();
     for package in metadata["packages"].as_array().unwrap() {
         let targets = package["targets"].as_array().unwrap();
@@ -215,15 +215,23 @@ fn executable_names_identify_ozzy_and_all_integration_tests_are_registered() {
             .filter(|t| t["kind"] == serde_json::json!(["test"]))
             .map(|t| std::path::PathBuf::from(t["src_path"].as_str().unwrap()))
             .collect();
+        let programs: String = registered
+            .iter()
+            .map(|program| std::fs::read_to_string(program).unwrap())
+            .collect();
         for entry in std::fs::read_dir(tests).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "rs") {
-                assert!(
-                    registered.contains(&path),
-                    "unregistered integration test: {}",
-                    path.display()
-                );
-            }
+            let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let module = programs.contains(&format!("\nmod {name};\n"));
+            assert!(
+                registered.contains(&path)
+                    || module
+                    || path.extension().is_none_or(|extension| extension != "rs"),
+                "no test program has {}",
+                path.display()
+            );
         }
     }
 }

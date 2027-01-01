@@ -1,13 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "simulation test support"
-)]
-
 use ozzy_core::state::{CanonicalImages, CanonicalImagesError, CanonicalState, StateLimits};
 use ozzy_journal::operation::{
     Append, AppendBatch, AppendRecord, Barrier, CreatePartition, OpenProducer, OperationBody,
@@ -18,7 +8,6 @@ use ozzy_proto::{
     ProducerId, ProducerSequence,
 };
 
-#[path = "canonical_state/shared.rs"]
 mod shared;
 
 fn partition() -> PartitionIncarnation {

@@ -1,26 +1,10 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use std::num::NonZeroU64;
 
-#[path = "operation/dedup_policy.rs"]
 mod dedup_policy;
-#[path = "operation/group.rs"]
 mod group;
-#[path = "operation/resolved.rs"]
 mod resolved;
-#[path = "operation/validation.rs"]
 mod validation;
-#[path = "operation/watermark.rs"]
 mod watermark;
-#[path = "operation/wire.rs"]
 mod wire;
 
 use ozzy_journal::operation::{

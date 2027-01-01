@@ -1,42 +1,12 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
-};
-use ozzy_proto::OperationId;
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, RequestId};
+use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
+use ozzy_proto::{LinkSessionId, RequestId};
 use ozzy_replication::wire::{
     EncodeContext, FetchOps, Operation, PeerBinding, ReplicaMessage, WireError, WireLimits, decode,
     encode_fetch, encode_ops,
 };
-use ozzy_replication::{Configuration, Digest, JournalGeneration, LogSource, OpNumber, Prefix};
+use ozzy_replication::{Digest, JournalGeneration, LogSource, OpNumber, Prefix};
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
-
-fn session() -> LinkSessionId {
-    LinkSessionId::from_bytes([9; 16])
-}
+use crate::fixture::{barrier_body, configuration, node, session};
 
 fn request() -> FetchOps {
     let mut scope = configuration().scope();
@@ -100,17 +70,7 @@ fn fetch_names_exact_frozen_history_and_bounded_correlated_range() {
 }
 
 fn bodies() -> Vec<Vec<u8>> {
-    [12, 13, 14]
-        .map(|value| {
-            encode_operation_body(
-                &OperationBody::Barrier(Barrier {
-                    operation_id: OperationId::from_bytes([value; 16]),
-                }),
-                OperationLimits::default(),
-            )
-            .unwrap()
-        })
-        .into()
+    [12, 13, 14].map(barrier_body).into()
 }
 
 fn operations(bodies: &[Vec<u8>]) -> Vec<Operation<'_>> {

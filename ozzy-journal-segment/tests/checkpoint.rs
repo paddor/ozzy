@@ -1,13 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use ozzy_journal_segment::{
     CheckpointChunk, CheckpointError, CheckpointLimits, CheckpointManifest, Digest, LogPosition,
     decode_checkpoint_manifest, encode_checkpoint_manifest,

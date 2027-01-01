@@ -76,11 +76,6 @@ required-features = ["terminal"]
 doc = false
 
 [[test]]
-name = "ozzy_ui_console"
-path = "tests/console.rs"
-required-features = ["terminal"]
-
-[[test]]
-name = "ozzy_ui_commands"
-path = "tests/commands.rs"
+name = "ozzy_ui_tests"
+path = "tests/main.rs"
 required-features = ["terminal"]

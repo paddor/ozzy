@@ -1,63 +1,20 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
-};
-use ozzy_proto::{GroupId, NodeId, OperationId};
+use ozzy_proto::GroupId;
 use ozzy_replication::{
-    Admission, Configuration, Digest, DoViewChange, FrozenLog, HistoryEvidence, JournalGeneration,
-    LogSource, NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation,
-    ReplicationError, StartViewChange, Status, ViewChange, ViewChangeError as Error,
+    Admission, Digest, DoViewChange, FrozenLog, HistoryEvidence, JournalGeneration, LogSource,
+    NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation, ReplicationError,
+    StartViewChange, Status, ViewChange, ViewChangeError as Error,
 };
 
-#[path = "support/installation.rs"]
+use crate::fixture::{barrier, configuration, node, replica};
+
 mod installation;
-
-#[path = "support/recovery.rs"]
 mod recovery;
-
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-
-fn config() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
 
 fn operations(count: u8) -> Vec<PreparedOperation> {
     let mut previous = Prefix::GENESIS;
     (1..=count)
         .map(|number| {
-            let body = OperationBody::Barrier(Barrier {
-                operation_id: OperationId::from_bytes([number; 16]),
-            });
-            let bytes = encode_operation_body(&body, OperationLimits::default()).unwrap();
-            let operation = CanonicalOperation {
-                group_id: config().scope().group_id,
-                configuration_epoch: 1,
-                original_view: 0,
-                op_number: u64::from(number),
-                previous_digest: previous.digest,
-                kind: body.kind(),
-                body: &bytes,
-            };
-            let prepared =
-                PreparedOperation::from_verified(&operation, canonical_body_digest(&bytes));
+            let prepared = barrier(configuration().scope(), previous, number);
             previous = prepared.prefix();
             prepared
         })
@@ -65,23 +22,14 @@ fn operations(count: u8) -> Vec<PreparedOperation> {
 }
 
 fn normal(index: u8) -> NormalReplica {
-    NormalReplica::bootstrap(
-        config(),
-        node(index),
-        JournalGeneration(u128::from(index) + 1),
-        PipelineLimits {
-            max_operations: 32,
-            max_body_bytes: 512,
-        },
-    )
-    .unwrap()
+    replica(index, 32, 512)
 }
 
 fn durable(index: u8, count: u8) -> NormalReplica {
     let mut replica = normal(index);
     if count > 0 {
         let Admission::Write { ticket, .. } = replica
-            .prepare(node(0), config().scope(), &operations(count))
+            .prepare(node(0), configuration().scope(), &operations(count))
             .unwrap()
         else {
             panic!("new operations");
@@ -138,7 +86,7 @@ fn committed(index: u8, accepted: u8, commit: u8, view: u64) -> ViewChange {
     let mut replica = durable(index, accepted);
     if let Some(last) = operations(commit).last() {
         let commit = ozzy_replication::Commit {
-            scope: config().scope(),
+            scope: configuration().scope(),
             committed: last.prefix(),
         };
         replica.receive_commit(node(0), commit).unwrap();
@@ -153,7 +101,7 @@ fn committed(index: u8, accepted: u8, commit: u8, view: u64) -> ViewChange {
 fn old_writes_and_sync_must_settle_before_any_promise_or_election_message() {
     let mut old = normal(0);
     let Admission::Write { ticket, .. } = old
-        .prepare(node(0), config().scope(), &operations(3))
+        .prepare(node(0), configuration().scope(), &operations(3))
         .unwrap()
     else {
         panic!("new operations");
@@ -405,7 +353,7 @@ fn selected_history_cannot_omit_an_older_committed_prefix() {
     old.receive_commit(
         node(0),
         ozzy_replication::Commit {
-            scope: config().scope(),
+            scope: configuration().scope(),
             committed: operations(4)[3].prefix(),
         },
     )
@@ -560,7 +508,7 @@ fn malformed_reports_never_enter_the_quorum() {
 fn intact_restart_report_keeps_one_vote_and_the_original_transfer_source() {
     let original = remote_report(2, 3, 1);
     let mut restarted = ViewChange::recover_intact(
-        config(),
+        configuration(),
         node(2),
         JournalGeneration(101),
         ozzy_replication::RecoveredState {

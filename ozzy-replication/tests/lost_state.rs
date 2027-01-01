@@ -1,40 +1,15 @@
 //! Lost voters collect fresh evidence without contributing their forgotten vote.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
 
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
-};
-use ozzy_proto::{GroupId, NodeId, OperationId, RequestId};
+use ozzy_proto::{GroupId, RequestId};
 use ozzy_replication::recovery::{
     Recovery, RecoveryError, RecoveryLog, RecoveryResponse, RecoveryTicket,
 };
 use ozzy_replication::{
-    Admission, Configuration, Digest, JournalGeneration, NormalReplica, PipelineLimits, Prefix,
-    PrepareOk, PreparedOperation, Scope, Status, ViewChange, ViewChangeError,
+    Admission, Digest, JournalGeneration, NormalReplica, PipelineLimits, Prefix, PrepareOk,
+    PreparedOperation, Scope, Status, ViewChange, ViewChangeError,
 };
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
+use crate::fixture::{barrier, configuration, node, replica};
 
 fn limits() -> PipelineLimits {
     PipelineLimits {
@@ -44,41 +19,16 @@ fn limits() -> PipelineLimits {
 }
 
 fn normal(index: u8) -> NormalReplica {
-    NormalReplica::bootstrap(
-        configuration(),
-        node(index),
-        JournalGeneration(u128::from(index) + 1),
-        limits(),
-    )
-    .unwrap()
-}
-
-fn operation(scope: Scope, previous: Prefix, value: u8) -> PreparedOperation {
-    let body = OperationBody::Barrier(Barrier {
-        operation_id: OperationId::from_bytes([value; 16]),
-    });
-    let bytes = encode_operation_body(&body, OperationLimits::default()).unwrap();
-    PreparedOperation::from_verified(
-        &CanonicalOperation {
-            group_id: scope.group_id,
-            configuration_epoch: scope.configuration_epoch,
-            original_view: scope.view,
-            op_number: previous.op.0 + 1,
-            previous_digest: previous.digest,
-            kind: body.kind(),
-            body: &bytes,
-        },
-        canonical_body_digest(&bytes),
-    )
+    replica(index, limits().max_operations, limits().max_body_bytes)
 }
 
 #[test]
 fn checkpoint_recovery_keeps_retained_chain_and_requires_private_state_validation() {
     use ozzy_replication::recovery::CheckpointAnchor;
     let scope = configuration().scope();
-    let first = operation(scope, Prefix::GENESIS, 51);
-    let second = operation(scope, first.prefix(), 52);
-    let third = operation(scope, second.prefix(), 53);
+    let first = barrier(scope, Prefix::GENESIS, 51);
+    let second = barrier(scope, first.prefix(), 52);
+    let third = barrier(scope, second.prefix(), 53);
     let anchor = CheckpointAnchor {
         predecessor: first.prefix(),
         position: second.prefix(),
@@ -133,7 +83,7 @@ fn checkpoint_recovery_keeps_retained_chain_and_requires_private_state_validatio
     );
     recovering.complete_checkpoint(ticket, anchor, 2).unwrap();
     // The state holds one operation 2, the log may not hold another.
-    let fork = operation(scope, first.prefix(), 99);
+    let fork = barrier(scope, first.prefix(), 99);
     assert_eq!(
         recovering.validate_chunk(ticket, &[fork]),
         Err(ozzy_replication::ReplicationError::ConflictingHistory.into())
@@ -152,7 +102,7 @@ fn recovery_selects_full_accepted_history_before_a_precrash_ack_can_commit_it() 
     let mut lost = normal(1);
     let third = normal(2);
     let scope = configuration().scope();
-    let operation = operation(scope, Prefix::GENESIS, 10);
+    let operation = barrier(scope, Prefix::GENESIS, 10);
     let Admission::Write {
         ticket: primary_write,
         ..
@@ -213,8 +163,8 @@ fn selected_with_limits(
     bounds: PipelineLimits,
 ) -> (Recovery, RecoveryTicket, [PreparedOperation; 2]) {
     let scope = configuration().scope();
-    let first = operation(scope, Prefix::GENESIS, 10);
-    let second = operation(scope, first.prefix(), 11);
+    let first = barrier(scope, Prefix::GENESIS, 10);
+    let second = barrier(scope, first.prefix(), 11);
     let operations = [first, second];
     let mut primary = normal(0);
     let Admission::Write { ticket, .. } = primary.prepare(node(0), scope, &operations).unwrap()
@@ -486,8 +436,8 @@ fn conflicting_frozen_response_cannot_leave_the_old_transfer_eligible() {
 #[test]
 fn a_resumed_primary_replaces_its_earlier_response() {
     let scope = configuration().scope();
-    let first = operation(scope, Prefix::GENESIS, 10);
-    let second = operation(scope, first.prefix(), 11);
+    let first = barrier(scope, Prefix::GENESIS, 10);
+    let second = barrier(scope, first.prefix(), 11);
     let nonce = RequestId::from_bytes([97; 16]);
     let answer = |generation, accepted| RecoveryResponse {
         scope,
@@ -536,9 +486,9 @@ fn a_resumed_primary_replaces_its_earlier_response() {
 #[test]
 fn a_resumed_primary_with_another_log_is_a_conflict() {
     let scope = configuration().scope();
-    let first = operation(scope, Prefix::GENESIS, 10);
-    let second = operation(scope, first.prefix(), 11);
-    let other = operation(scope, first.prefix(), 12);
+    let first = barrier(scope, Prefix::GENESIS, 10);
+    let second = barrier(scope, first.prefix(), 11);
+    let other = barrier(scope, first.prefix(), 12);
     for accepted in [first.prefix(), other.prefix()] {
         let nonce = RequestId::from_bytes([98; 16]);
         let answer = |generation, accepted| RecoveryResponse {
@@ -608,7 +558,7 @@ fn later_election_and_old_writer_callbacks_never_release_recovery() {
 fn rejected_chunks_preserve_the_cursor_and_both_count_and_byte_limits() {
     use ozzy_replication::ReplicationError as Error;
     let (mut recovery, ticket, operations) = selected(97);
-    let third = operation(ticket.scope(), operations[1].prefix(), 12);
+    let third = barrier(ticket.scope(), operations[1].prefix(), 12);
     assert_eq!(
         recovery.validate_chunk(ticket, &[]),
         Err(Error::HistoryGap.into())
@@ -633,13 +583,13 @@ fn rejected_chunks_preserve_the_cursor_and_both_count_and_byte_limits() {
             ..scope
         },
     ] {
-        let foreign = operation(foreign, Prefix::GENESIS, 10);
+        let foreign = barrier(foreign, Prefix::GENESIS, 10);
         assert_eq!(
             recovery.validate_chunk(ticket, &[foreign]),
             Err(Error::ScopeMismatch.into())
         );
     }
-    let conflict = operation(ticket.scope(), Prefix::GENESIS, 99);
+    let conflict = barrier(ticket.scope(), Prefix::GENESIS, 99);
     assert_eq!(
         recovery.validate_chunk(ticket, &[conflict]),
         Err(Error::ConflictingHistory.into())
@@ -678,20 +628,11 @@ fn recovered_history_can_exceed_the_live_pipeline_without_retaining_descriptors(
     let mut operations = Vec::new();
     let mut previous = Prefix::GENESIS;
     for value in 1..=40 {
-        let next = operation(scope, previous, value);
+        let next = barrier(scope, previous, value);
         previous = next.prefix();
         operations.push(next);
     }
-    let mut primary = NormalReplica::bootstrap(
-        configuration(),
-        node(0),
-        JournalGeneration(1),
-        PipelineLimits {
-            max_operations: 40,
-            max_body_bytes: 640,
-        },
-    )
-    .unwrap();
+    let mut primary = replica(0, 40, 640);
     let Admission::Write { ticket, .. } = primary.prepare(node(0), scope, &operations).unwrap()
     else {
         panic!("fresh history");
@@ -893,7 +834,7 @@ fn a_newcomer_recovers_on_the_word_of_the_expansion_primary_alone() {
         view: 1,
         ..configuration().scope()
     };
-    let base = operation(scope, Prefix::GENESIS, 70);
+    let base = barrier(scope, Prefix::GENESIS, 70);
     let nonce = RequestId::from_bytes([71; 16]);
     let response = RecoveryResponse {
         scope,

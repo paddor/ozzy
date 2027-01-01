@@ -1,17 +1,7 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
 use ozzy_config::{Deployment, DeploymentIdentity};
 use uuid::Uuid;
 
-const SINGLE: &str = include_str!("fixtures/single.toml");
+use crate::SINGLE;
 
 fn enabled() -> Deployment {
     Deployment::parse(&format!(

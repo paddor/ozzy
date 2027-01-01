@@ -1,5 +1,4 @@
 //! The console against a real broker on inproc and memory storage.
-#![allow(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use ozzy::admin::Address;
 use ozzy_config::DeploymentMode;

@@ -1,18 +1,10 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    reason = "test code"
-)]
-
 use ozzy_config::{
     CATALOG_TOPIC, CatalogEntry, Deployment, LogClass, RecordedTopic, RetentionChange,
     TopicRetention, catalog_topic_id,
 };
 use uuid::Uuid;
 
-const SINGLE: &str = include_str!("fixtures/single.toml");
+use crate::SINGLE;
 
 fn enabled() -> Deployment {
     Deployment::parse(&format!("{SINGLE}\n[logs]\nmax_logs = 8\n")).unwrap()

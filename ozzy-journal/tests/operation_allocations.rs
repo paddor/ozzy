@@ -1,13 +1,4 @@
 //! Allocation regressions for the canonical journal codec.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
 
 use std::hint::black_box;
 

@@ -2,21 +2,13 @@
 //! Disks use either atomic actions or production byte storage with explicit faults.
 //! The adapter is not the Tokio actor: actual transport/worker tests remain separate.
 
-#[path = "lifecycle/cluster.rs"]
 mod cluster;
-#[path = "lifecycle/disk.rs"]
 mod disk;
-#[path = "lifecycle/flow.rs"]
 mod flow;
-#[path = "lifecycle/recovery.rs"]
 mod recovery;
-#[path = "lifecycle/replica.rs"]
 mod replica;
-#[path = "lifecycle/storage.rs"]
 mod storage;
-#[path = "lifecycle/wire.rs"]
 mod wire;
-#[path = "lifecycle/workload.rs"]
 mod workload;
 
 use std::time::Duration;

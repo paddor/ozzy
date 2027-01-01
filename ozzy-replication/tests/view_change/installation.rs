@@ -1,16 +1,14 @@
+use crate::fixture::{barrier, replica};
+
 use super::{
-    config, durable, local_report, lookup, node, normal, operations, promised, remote_report,
-};
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationLimits, canonical_body_digest,
-    encode_operation_body,
+    configuration, durable, local_report, lookup, node, normal, operations, promised, remote_report,
 };
 use ozzy_journal::progress::ProgressError;
-use ozzy_proto::{GroupId, OperationId};
+use ozzy_proto::GroupId;
 use ozzy_replication::{
     Admission, Commit, Digest, HistoryEvidence, InstallOutcome, InstallingView, JournalGeneration,
-    NormalReplica, OpNumber, PipelineLimits, Prefix, PreparedOperation, ReceivedStart,
-    ReplicationError, Scope, StartView, Status, ViewChange, ViewChangeError as Error,
+    NormalReplica, OpNumber, Prefix, ReceivedStart, ReplicationError, Scope, StartView, Status,
+    ViewChange, ViewChangeError as Error,
 };
 
 fn selected(count: u8) -> ViewChange {
@@ -108,25 +106,6 @@ fn backup(start: StartView, count: u8) -> InstallingView {
         .unwrap()
 }
 
-pub(super) fn next(scope: Scope, previous: Prefix, value: u8) -> PreparedOperation {
-    let body = OperationBody::Barrier(Barrier {
-        operation_id: OperationId::from_bytes([value; 16]),
-    });
-    let bytes = encode_operation_body(&body, OperationLimits::default()).unwrap();
-    PreparedOperation::from_verified(
-        &CanonicalOperation {
-            group_id: scope.group_id,
-            configuration_epoch: scope.configuration_epoch,
-            original_view: scope.view,
-            op_number: previous.op.0 + 1,
-            previous_digest: previous.digest,
-            kind: body.kind(),
-            body: &bytes,
-        },
-        canonical_body_digest(&bytes),
-    )
-}
-
 #[test]
 fn selected_tail_requires_new_view_quorum_and_application_before_fresh_work() {
     let mut pending = installing(4, 100);
@@ -139,7 +118,7 @@ fn selected_tail_requires_new_view_quorum_and_application_before_fresh_work() {
     assert!(!primary.snapshot().ready_for_appends);
     let start = primary.start_view().unwrap().unwrap();
     assert_eq!(start.generation, JournalGeneration(100));
-    let fresh = next(start.scope, start.accepted, 5);
+    let fresh = barrier(start.scope, start.accepted, 5);
     assert_eq!(
         primary.prepare(node(1), start.scope, &[fresh]),
         Err(ReplicationError::ActivationPending)
@@ -178,7 +157,7 @@ fn selected_tail_requires_new_view_quorum_and_application_before_fresh_work() {
 fn old_view_ack_and_old_writer_callbacks_cannot_activate_the_new_primary() {
     let mut old = normal(1);
     let Admission::Write { ticket: write, .. } = old
-        .prepare(node(0), config().scope(), &operations(2))
+        .prepare(node(0), configuration().scope(), &operations(2))
         .unwrap()
     else {
         panic!("new write");
@@ -248,7 +227,7 @@ fn already_committed_selected_tail_still_needs_a_new_view_backup_vote() {
     old.receive_commit(
         node(0),
         Commit {
-            scope: config().scope(),
+            scope: configuration().scope(),
             committed,
         },
     )
@@ -467,10 +446,10 @@ fn installation_rejects_missing_wrong_or_new_view_tail_and_capacity_overruns() {
             .map_err(|error| error.error()),
         Err(Error::Replication(ReplicationError::HistoryGap))
     ));
-    let current_view_operation = next(
+    let current_view_operation = barrier(
         Scope {
             view: 1,
-            ..config().scope()
+            ..configuration().scope()
         },
         Prefix::GENESIS,
         1,
@@ -484,7 +463,7 @@ fn installation_rejects_missing_wrong_or_new_view_tail_and_capacity_overruns() {
     let start = StartView {
         scope: Scope {
             view: 1,
-            ..config().scope()
+            ..configuration().scope()
         },
         generation: JournalGeneration(100),
         accepted: operations(33)[32].prefix(),
@@ -504,18 +483,7 @@ fn installation_rejects_missing_wrong_or_new_view_tail_and_capacity_overruns() {
             .map_err(|error| error.error()),
         Err(Error::Replication(ReplicationError::Capacity))
     ));
-    let mut small = NormalReplica::bootstrap(
-        config(),
-        node(2),
-        JournalGeneration(3),
-        PipelineLimits {
-            max_operations: 8,
-            max_body_bytes: 16,
-        },
-    )
-    .unwrap()
-    .into_view_change(1)
-    .unwrap();
+    let mut small = replica(2, 8, 16).into_view_change(1).unwrap();
     let ticket = small.begin_promise().unwrap();
     small.complete_promise(ticket).unwrap();
     assert!(matches!(
@@ -575,7 +543,7 @@ fn backup_rejects_wrong_primary_or_view_and_conflicting_protected_history() {
     old.receive_commit(
         node(0),
         Commit {
-            scope: config().scope(),
+            scope: configuration().scope(),
             committed: operations(2)[1].prefix(),
         },
     )
@@ -605,7 +573,7 @@ fn empty_selected_view_can_accept_new_work_after_installation() {
     assert!(primary.snapshot().ready_for_appends);
     let scope = primary.snapshot().scope;
     assert!(matches!(
-        primary.prepare(node(1), scope, &[next(scope, Prefix::GENESIS, 1)]),
+        primary.prepare(node(1), scope, &[barrier(scope, Prefix::GENESIS, 1)]),
         Ok(Admission::Write { .. })
     ));
     assert!(normal(0).start_view().unwrap().is_none());
@@ -634,7 +602,7 @@ fn rejected_installation_returns_fenced_ownership_for_missing_data_and_stale_ret
     old.receive_commit(
         node(0),
         Commit {
-            scope: config().scope(),
+            scope: configuration().scope(),
             committed: operations(2)[1].prefix(),
         },
     )
@@ -658,7 +626,7 @@ fn rejected_installation_returns_fenced_ownership_for_missing_data_and_stale_ret
     let election = error.into_view_change();
     assert_eq!(election.normal_snapshot(), before);
     let stale = StartView {
-        scope: config().scope(),
+        scope: configuration().scope(),
         ..start
     };
     let error = election
@@ -711,7 +679,7 @@ fn streamed_backup_installation_leaves_its_commit_to_the_stream() {
         old.receive_commit(
             node(0),
             Commit {
-                scope: config().scope(),
+                scope: configuration().scope(),
                 committed,
             },
         )

@@ -175,6 +175,9 @@ What a layer does not prove:
   between live brokers, as a network partition would. Client links stay up,
   and a cut outlasts restarts.
 - Test under bounded load first.
+- A crate's tests are one program, `tests/main.rs`, with a module per subject
+  and the fixtures they share. Add a second program only for tests that need
+  other features, another build (Loom), or a process of their own.
 - Run builds, heavy checks, benchmarks, and profiling serially.
 
 ## Loom
@@ -557,8 +560,8 @@ Seeded storage and recovery schedules over the core simulation.
 ```sh
 OZZY_CHURN_SECONDS=3600 OZZY_CHURN_SEED=1 \
 OZZY_CHURN_RESULTS=$HOME/.cache/ozzy/core-churn.jsonl \
-  scripts/ozzy_cargo test -p ozzy-sim --test ozzy_lifecycle \
-  churn::long_running_accelerated_fault_churn -- --ignored --exact --nocapture
+  scripts/ozzy_cargo test -p ozzy-sim --test ozzy_protocol_simulation \
+  lifecycle::churn::long_running_accelerated_fault_churn -- --ignored --exact --nocapture
 ```
 
 ### Single-broker disk soak

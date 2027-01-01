@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "ozzy-config"
 version.workspace = true
 edition.workspace = true
@@ -26,17 +27,5 @@ xxhash-rust.workspace = true
 workspace = true
 
 [[test]]
-name = "ozzy_config"
-path = "tests/config.rs"
-
-[[test]]
-name = "ozzy_dedup_config"
-path = "tests/dedup.rs"
-
-[[test]]
-name = "ozzy_delay_config"
-path = "tests/delay.rs"
-
-[[test]]
-name = "ozzy_logs_config"
-path = "tests/logs.rs"
+name = "ozzy_config_tests"
+path = "tests/main.rs"

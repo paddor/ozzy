@@ -1,5 +1,4 @@
 //! `ozzy-admin` commands against real brokers over inproc.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use bytes::Bytes;
 use clap::Parser;

@@ -1,11 +1,5 @@
 //! Cover and rest: an adapter's own liveness proof stands in for a voter's
 //! heartbeats and votes.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "test code"
-)]
 
 use std::time::Duration;
 
@@ -14,9 +8,7 @@ use ozzy_replication::driver::{Action, ReplicaDriver};
 use ozzy_replication::wire::Control;
 use ozzy_replication::{BeatSource, Scope, StartViewChange};
 
-#[path = "support/driver_fixture.rs"]
-mod fixture;
-use fixture::{configuration, node};
+use crate::fixture::{self, configuration, node};
 
 /// Voter `index` in its first view.
 fn driver(index: u8) -> ReplicaDriver {

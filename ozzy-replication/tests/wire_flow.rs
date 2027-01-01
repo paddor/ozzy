@@ -1,43 +1,14 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "test code"
-)]
-
-use ozzy_journal::operation::{
-    Barrier, CanonicalOperation, OperationBody, OperationKind, OperationLimits,
-    canonical_body_digest, encode_operation_body,
-};
-use ozzy_proto::{GroupId, LinkSessionId, NodeId, OperationId, RequestId};
+use ozzy_journal::operation::{CanonicalOperation, OperationKind, canonical_body_digest};
+use ozzy_proto::RequestId;
 use ozzy_replication::flow::{Channel, FlowError, ReceiveEpoch, Receiver};
 use ozzy_replication::wire::{
     self, FlowMessage, FlowProbe, FlowState, Operation, PeerBinding, Prepare, ReplicaMessage,
     WireError, WireLimits,
 };
-use ozzy_replication::{Configuration, Digest, PipelineLimits, Prefix};
+use ozzy_replication::{Digest, PipelineLimits, Prefix};
 
-fn node(index: u8) -> NodeId {
-    NodeId::from_bytes([index + 1; 16])
-}
-fn configuration() -> Configuration {
-    Configuration::new(
-        GroupId::from_bytes([7; 16]),
-        1,
-        Digest::from_bytes([8; 32]),
-        [node(0), node(1), node(2)],
-    )
-    .unwrap()
-}
-fn session() -> LinkSessionId {
-    LinkSessionId::from_bytes([9; 16])
-}
-fn epoch() -> ReceiveEpoch {
-    ReceiveEpoch::new(20).unwrap()
-}
+use crate::fixture::{barrier_body, configuration, epoch, node, session};
+
 fn binding(peer: u8) -> PeerBinding {
     PeerBinding::new(configuration(), node(peer), session()).unwrap()
 }
@@ -176,17 +147,7 @@ fn only_the_matching_live_probe_can_authorize_opening_a_reported_epoch() {
 }
 
 fn bodies() -> Vec<Vec<u8>> {
-    [12, 13]
-        .map(|value| {
-            encode_operation_body(
-                &OperationBody::Barrier(Barrier {
-                    operation_id: OperationId::from_bytes([value; 16]),
-                }),
-                OperationLimits::default(),
-            )
-            .unwrap()
-        })
-        .into()
+    [12, 13].map(barrier_body).into()
 }
 fn operations(bodies: &[Vec<u8>]) -> Vec<Operation<'_>> {
     let mut previous = Prefix::GENESIS;
