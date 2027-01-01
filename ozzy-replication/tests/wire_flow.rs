@@ -211,18 +211,22 @@ fn operations(bodies: &[Vec<u8>]) -> Vec<Operation<'_>> {
         .collect()
 }
 
-#[test]
-fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
-    let bodies = bodies();
-    let ops = operations(&bodies);
-    let prepare = Prepare {
+/// A PREPARE of these operations, with nothing committed.
+fn prepare<'a>(operations: &'a [wire::Operation<'a>]) -> Prepare<'a> {
+    Prepare {
         scope: configuration().scope(),
         committed: Prefix::GENESIS,
-        operations: &ops,
-    };
-    let mut metadata = [0xff; 512];
-    let mut payload = [0xff; 64];
-    let encoded = wire::encode_flow_prepare(
+        operations,
+    }
+}
+
+/// Encodes a PREPARE of broker 0 for the receive epoch.
+fn encode(
+    prepare: Prepare<'_>,
+    metadata: &mut [u8],
+    payload: &mut [u8],
+) -> Result<wire::Encoded, WireError> {
+    wire::encode_flow_prepare(
         wire::EncodeContext {
             sender: node(0),
             session: session(),
@@ -230,10 +234,18 @@ fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
         },
         epoch(),
         prepare,
-        &mut metadata,
-        &mut payload,
+        metadata,
+        payload,
     )
-    .unwrap();
+}
+
+#[test]
+fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
+    let bodies = bodies();
+    let ops = operations(&bodies);
+    let mut metadata = [0xff; 512];
+    let mut payload = [0xff; 64];
+    let encoded = encode(prepare(&ops), &mut metadata, &mut payload).unwrap();
     assert_eq!(encoded.header[5], 0x51);
     assert_eq!(encoded.metadata_bytes, 180 + 2 * 86);
     assert_eq!(&metadata[80..96], &epoch().get().to_be_bytes());
@@ -266,25 +278,9 @@ fn credited_prepare_reuses_canonical_bytes_and_adds_one_epoch_per_batch() {
 fn wrong_epoch_is_rejected_before_body_hashing() {
     let bodies = bodies();
     let ops = operations(&bodies);
-    let prepare = Prepare {
-        scope: configuration().scope(),
-        committed: Prefix::GENESIS,
-        operations: &ops,
-    };
     let mut metadata = [0xff; 512];
     let mut payload = [0xff; 64];
-    let encoded = wire::encode_flow_prepare(
-        wire::EncodeContext {
-            sender: node(0),
-            session: session(),
-            limits: WireLimits::default(),
-        },
-        epoch(),
-        prepare,
-        &mut metadata,
-        &mut payload,
-    )
-    .unwrap();
+    let encoded = encode(prepare(&ops), &mut metadata, &mut payload).unwrap();
     payload[0] ^= 1;
     for peer in [
         binding(0),
@@ -491,25 +487,9 @@ fn flow_report_rejects_impossible_credit_receipt_and_epoch_fields() {
 fn credited_prepare_rejects_truncated_extended_and_empty_batches_atomically() {
     let bodies = bodies();
     let ops = operations(&bodies);
-    let prepare = Prepare {
-        scope: configuration().scope(),
-        committed: Prefix::GENESIS,
-        operations: &ops,
-    };
     let mut metadata = [0xff; 512];
     let mut payload = [0xff; 64];
-    let encoded = wire::encode_flow_prepare(
-        wire::EncodeContext {
-            sender: node(0),
-            session: session(),
-            limits: WireLimits::default(),
-        },
-        epoch(),
-        prepare,
-        &mut metadata,
-        &mut payload,
-    )
-    .unwrap();
+    let encoded = encode(prepare(&ops), &mut metadata, &mut payload).unwrap();
     for length in 0..=encoded.metadata_bytes + 1 {
         if length == encoded.metadata_bytes {
             continue;
@@ -529,38 +509,9 @@ fn credited_prepare_rejects_truncated_extended_and_empty_batches_atomically() {
         );
     }
     let before = (metadata, payload);
-    assert!(
-        wire::encode_flow_prepare(
-            wire::EncodeContext {
-                sender: node(0),
-                session: session(),
-                limits: WireLimits::default()
-            },
-            epoch(),
-            Prepare {
-                operations: &[],
-                ..prepare
-            },
-            &mut metadata,
-            &mut payload
-        )
-        .is_err()
-    );
+    assert!(encode(prepare(&[]), &mut metadata, &mut payload).is_err());
     assert_eq!((metadata, payload), before);
-    assert!(
-        wire::encode_flow_prepare(
-            wire::EncodeContext {
-                sender: node(0),
-                session: session(),
-                limits: WireLimits::default()
-            },
-            epoch(),
-            prepare,
-            &mut metadata[..100],
-            &mut payload
-        )
-        .is_err()
-    );
+    assert!(encode(prepare(&ops), &mut metadata[..100], &mut payload).is_err());
     assert_eq!((metadata, payload), before);
 }
 

@@ -73,15 +73,9 @@ fn create(actor: &ReplicaActor) -> crate::replica_journal::ProposalBuffer {
     buffer
 }
 
-fn cluster(controller: &mut Controller, io: &Local) -> (Vec<Actor>, NativeIntake, PendingProposal) {
-    cluster_with_window(controller, io, 1)
-}
-
-fn cluster_with_window(
-    controller: &mut Controller,
-    io: &Local,
-    window: usize,
-) -> (Vec<Actor>, NativeIntake, PendingProposal) {
+/// Three copies whose partition is created, and the intake of their leader. Its
+/// writer may have `window` requests on the way.
+fn cluster(controller: &mut Controller, io: &Local, window: usize) -> (Vec<Actor>, NativeIntake) {
     let mut actors = Vec::new();
     let mut intake = None;
     let mut creation = None;
@@ -115,7 +109,28 @@ fn cluster_with_window(
         }
         actors.push(Actor::new(actor));
     }
-    (actors, intake.unwrap(), creation.unwrap())
+    let mut intake = intake.unwrap();
+    let mut creation = std::pin::pin!(creation.unwrap());
+    let mut output = Vec::new();
+    for _ in 0..10000 {
+        progress(&mut actors, &mut intake, &mut output, None);
+        settle(controller, &[]);
+        if let Poll::Ready(reply) = poll(creation.as_mut()) {
+            assert!(matches!(
+                reply.unwrap().outcome,
+                ProposalOutcome::Committed { .. }
+            ));
+            assert_eq!(output.len(), 0);
+            return (actors, intake);
+        }
+    }
+    panic!("the partition was not created");
+}
+
+/// Hands the leader's intake a request that it must accept.
+fn receive(intake: &mut NativeIntake, request: &Message, leader: &Actor) {
+    let received = intake.receive(request, link(), leader.authority_hint());
+    assert_eq!(received.unwrap(), NativeReceive::Accepted);
 }
 
 fn progress(
@@ -174,33 +189,9 @@ fn producer_open(actor: &Actor) -> Message {
 #[test]
 fn native_producer_open_and_append_require_group_confirmation() {
     let (mut controller, io) = setup();
-    let (mut actors, mut intake, creation) = cluster(&mut controller, &io);
-    let mut creation = std::pin::pin!(creation);
+    let (mut actors, mut intake) = cluster(&mut controller, &io, 1);
     let mut output = Vec::new();
-    let mut created = false;
-    for _ in 0..10000 {
-        progress(&mut actors, &mut intake, &mut output, None);
-        settle(&mut controller, &[]);
-        if let Poll::Ready(reply) = poll(creation.as_mut()) {
-            assert!(matches!(
-                reply.unwrap().outcome,
-                ProposalOutcome::Committed { .. }
-            ));
-            created = true;
-            break;
-        }
-    }
-    assert!(created);
-    assert_eq!(
-        intake
-            .receive(
-                &producer_open(&actors[0]),
-                link(),
-                actors[0].authority_hint()
-            )
-            .unwrap(),
-        NativeReceive::Accepted
-    );
+    receive(&mut intake, &producer_open(&actors[0]), &actors[0]);
     let mut held = Vec::new();
     for _ in 0..100 {
         progress(&mut actors, &mut intake, &mut output, Some(&mut held));
@@ -226,12 +217,7 @@ fn native_producer_open_and_append_require_group_confirmation() {
     assert_eq!(opened.epoch, 1);
     assert_eq!(opened.policy, append::Policy::QuorumDurable);
     let message = append_request(&actors[0]);
-    assert_eq!(
-        intake
-            .receive(&message, link(), actors[0].authority_hint())
-            .unwrap(),
-        NativeReceive::Accepted
-    );
+    receive(&mut intake, &message, &actors[0]);
     drain(&mut controller, &mut actors, &mut intake, &mut output);
     let message = output.pop().unwrap();
     let frames = std::array::from_fn::<_, 3, _>(|index| message.part_slice(index + 1).unwrap());
@@ -257,45 +243,16 @@ fn native_producer_open_and_append_require_group_confirmation() {
 #[test]
 fn three_pipelined_appends_settle_in_sequence() {
     let (mut controller, io) = setup();
-    let (mut actors, mut intake, creation) = cluster_with_window(&mut controller, &io, 3);
-    let mut creation = std::pin::pin!(creation);
+    let (mut actors, mut intake) = cluster(&mut controller, &io, 3);
     let mut output = Vec::new();
-    let mut created = false;
-    for _ in 0..10000 {
-        progress(&mut actors, &mut intake, &mut output, None);
-        settle(&mut controller, &[]);
-        if let Poll::Ready(reply) = poll(creation.as_mut()) {
-            assert!(matches!(
-                reply.unwrap().outcome,
-                ProposalOutcome::Committed { .. }
-            ));
-            created = true;
-            break;
-        }
-    }
-    assert!(created);
-    assert_eq!(
-        intake
-            .receive(
-                &producer_open(&actors[0]),
-                link(),
-                actors[0].authority_hint()
-            )
-            .unwrap(),
-        NativeReceive::Accepted
-    );
+    receive(&mut intake, &producer_open(&actors[0]), &actors[0]);
     drain(&mut controller, &mut actors, &mut intake, &mut output);
     output.clear();
     for sequence in 0..3 {
-        assert_eq!(
-            intake
-                .receive(
-                    &append_request_at(&actors[0], sequence),
-                    link(),
-                    actors[0].authority_hint(),
-                )
-                .unwrap(),
-            NativeReceive::Accepted
+        receive(
+            &mut intake,
+            &append_request_at(&actors[0], sequence),
+            &actors[0],
         );
     }
     drain(&mut controller, &mut actors, &mut intake, &mut output);
@@ -388,33 +345,9 @@ fn append_request_at(actor: &Actor, sequence: u8) -> Message {
 )]
 fn validated_follower_batch_waits_for_physical_write_capacity() {
     let (mut controller, io) = setup();
-    let (mut actors, mut intake, creation) = cluster_with_window(&mut controller, &io, 3);
-    let mut creation = std::pin::pin!(creation);
+    let (mut actors, mut intake) = cluster(&mut controller, &io, 3);
     let mut output = Vec::new();
-    let mut created = false;
-    for _ in 0..10000 {
-        progress(&mut actors, &mut intake, &mut output, None);
-        settle(&mut controller, &[]);
-        if let Poll::Ready(reply) = poll(creation.as_mut()) {
-            assert!(matches!(
-                reply.unwrap().outcome,
-                ProposalOutcome::Committed { .. }
-            ));
-            created = true;
-            break;
-        }
-    }
-    assert!(created);
-    assert_eq!(
-        intake
-            .receive(
-                &producer_open(&actors[0]),
-                link(),
-                actors[0].authority_hint()
-            )
-            .unwrap(),
-        NativeReceive::Accepted
-    );
+    receive(&mut intake, &producer_open(&actors[0]), &actors[0]);
     drain(&mut controller, &mut actors, &mut intake, &mut output);
     output.clear();
     let memory = payload_owner(32768);
@@ -448,16 +381,7 @@ fn validated_follower_batch_waits_for_physical_write_capacity() {
                 )
                 .unwrap();
         };
-    assert_eq!(
-        intake
-            .receive(
-                &append_request_at(&actors[0], 0),
-                link(),
-                actors[0].authority_hint()
-            )
-            .unwrap(),
-        NativeReceive::Accepted
-    );
+    receive(&mut intake, &append_request_at(&actors[0], 0), &actors[0]);
     let mut writes = Vec::new();
     for _ in 0..10000 {
         network(&mut actors, &mut intake, &mut output);
@@ -477,16 +401,7 @@ fn validated_follower_batch_waits_for_physical_write_capacity() {
         }
     }
     assert_eq!(writes.len(), 3);
-    assert_eq!(
-        intake
-            .receive(
-                &append_request_at(&actors[0], 1),
-                link(),
-                actors[0].authority_hint()
-            )
-            .unwrap(),
-        NativeReceive::Accepted
-    );
+    receive(&mut intake, &append_request_at(&actors[0], 1), &actors[0]);
     for _ in 0..100 {
         network(&mut actors, &mut intake, &mut output);
         settle(&mut controller, &writes);

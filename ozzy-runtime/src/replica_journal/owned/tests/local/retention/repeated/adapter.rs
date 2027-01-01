@@ -2,9 +2,8 @@ use super::*;
 use crate::replica_journal::ShardJournalConfig;
 use std::path::Path;
 
-#[test]
-fn local_retention_drains_eligible_debt_at_fixed_time_and_confirms_foreground_work() {
-    use crate::replica_actor::{LocalActor, LocalActorConfig, PartitionActor, PartitionActors};
+/// The seeded journal, whose partition may keep 32 KiB from now on.
+fn bounded() -> (Controller, OwnedJournal, Driver) {
     let (mut controller, io) = setup();
     let (mut journal, mut driver) = seed(&mut controller, io, local_config());
     let body = OperationBody::PartitionPolicy(PartitionPolicy {
@@ -25,6 +24,13 @@ fn local_retention_drains_eligible_debt_at_fixed_time_and_confirms_foreground_wo
         )
         .unwrap();
     commit(&mut controller, &mut journal, &mut driver, buffer);
+    (controller, journal, driver)
+}
+
+#[test]
+fn local_retention_drains_eligible_debt_at_fixed_time_and_confirms_foreground_work() {
+    use crate::replica_actor::{LocalActor, LocalActorConfig, PartitionActor, PartitionActors};
+    let (mut controller, journal, driver) = bounded();
     let before = driver.snapshot().applied;
     let mut actor = LocalActor::new(
         journal,
@@ -84,26 +90,7 @@ fn local_retention_drains_eligible_debt_at_fixed_time_and_confirms_foreground_wo
 
 #[test]
 fn automatic_retention_reuses_a_checkpoint_without_an_intervening_append() {
-    let (mut controller, io) = setup();
-    let (mut journal, mut driver) = seed(&mut controller, io, local_config());
-    let body = OperationBody::PartitionPolicy(PartitionPolicy {
-        partition: partition(),
-        expected_revision: 1,
-        new_revision: 2,
-        retention: RetentionPolicy {
-            max_age_millis: None,
-            max_bytes: NonZeroU64::new(32768),
-        },
-        operation_id: OperationId::from_bytes([97; 16]),
-    });
-    let mut buffer = journal.lease_proposal_buffer().unwrap();
-    buffer
-        .push(
-            body.kind(),
-            &encode_operation_body(&body, journal.limits.operations).unwrap(),
-        )
-        .unwrap();
-    commit(&mut controller, &mut journal, &mut driver, buffer);
+    let (mut controller, mut journal, driver) = bounded();
     let ticket = driver.begin_validation().unwrap();
     let selected = retire(&mut controller, &mut journal, ticket, 92, &[1]);
     let mut adapter = journal
