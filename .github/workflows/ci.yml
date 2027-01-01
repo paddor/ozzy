@@ -59,16 +59,26 @@ jobs:
         with:
           path: ozzy
       - uses: ./ozzy/.github/actions/setup
-      - if: matrix.part == 1
-        run: ./scripts/ozzy_cargo build --workspace --locked
       - run: ./scripts/test-all.sh tests ${{ matrix.part }}/3
         env:
           NEXTEST_FINAL_STATUS_LEVEL: pass
 
+  docs:
+    needs: lint
+    if: needs.lint.outputs.only_docs != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ozzy
+      - uses: ./ozzy/.github/actions/setup
+      - run: ./scripts/ozzy_cargo build --workspace --locked
+      - run: ./scripts/test-all.sh docs
+
   # The check that main requires. GitHub takes a skipped job for a passed one, so
-  # this one always runs, and fails unless every part passed.
+  # this one always runs, and fails unless the jobs before it passed.
   test:
-    needs: [lint, test-part]
+    needs: [lint, test-part, docs]
     if: always()
     runs-on: ubuntu-latest
     defaults:
@@ -78,11 +88,14 @@ jobs:
       LINT: ${{ needs.lint.result }}
       ONLY_DOCS: ${{ needs.lint.outputs.only_docs }}
       PARTS: ${{ needs.test-part.result }}
+      DOCS: ${{ needs.docs.result }}
     steps:
       - run: |
-          echo "lint: $LINT, only documentation: ${ONLY_DOCS:-false}, tests: $PARTS"
+          echo "lint: $LINT, only documentation: ${ONLY_DOCS:-false}, tests: $PARTS, docs: $DOCS"
           test "$LINT" = success
-          test "$PARTS" = success || test "$ONLY_DOCS" = true -a "$PARTS" = skipped
+          for result in "$PARTS" "$DOCS"; do
+            test "$result" = success || test "$ONLY_DOCS" = true -a "$result" = skipped
+          done
 
   msrv:
     needs: lint

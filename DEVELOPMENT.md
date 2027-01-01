@@ -19,7 +19,8 @@ in [RELEASING.md](RELEASING.md); benchmark rules live in
 ```sh
 ./scripts/test-all.sh          # full gate: every check below
 ./scripts/test-all.sh lint     # format, file shape, Clippy
-./scripts/test-all.sh tests    # Nextest, doctests, API docs; in parts with `tests 2/3`
+./scripts/test-all.sh tests    # Nextest; in parts with `tests 2/3`
+./scripts/test-all.sh docs     # doctests, API docs
 
 # The same checks one at a time:
 source scripts/ozzy_tools.sh   # artifact paths, see below
@@ -87,7 +88,7 @@ Clippy and `scripts/check-shape.sh` enforce these:
 
 | Workflow | Runs on | Jobs |
 | --- | --- | --- |
-| `ci.yml` | Pull requests, pushes to `main`, manual | `test-all.sh lint`, then build plus `test-all.sh tests` in three parts, MSRV `cargo check` on Rust 1.93, `cargo publish --dry-run`, and the Python and Java checks. A pull request that changes only Markdown which no crate includes gets the lint alone |
+| `ci.yml` | Pull requests, pushes to `main`, manual | `test-all.sh lint`, then `test-all.sh tests` in three parts, build plus `test-all.sh docs`, MSRV `cargo check` on Rust 1.93, `cargo publish --dry-run`, and the Python and Java checks. A pull request that changes only Markdown which no crate includes gets the lint alone |
 | `extended.yml` | Sundays 03:00 UTC, manual | `test-all.sh lint`, then the `extended` profile with 6 campaign seeds and `scripts/test.sh loom` |
 | `release-plz.yml` | After a green `main` CI run | Release PRs and publishing, see [RELEASING.md](RELEASING.md) |
 
