@@ -77,6 +77,92 @@ async fn full_inbox() {
     harness.shutdown().await;
 }
 
+/// The reader learns of a loss while it still cancels its last replay. The
+/// next one is due once that is done, also if a publication comes just then.
+#[tokio::test(flavor = "current_thread")]
+async fn a_publication_after_a_loss_does_not_put_off_the_replay() {
+    tokio::time::timeout(Duration::from_secs(10), Box::pin(loss_while_canceling()))
+        .await
+        .unwrap();
+}
+
+async fn loss_while_canceling() {
+    let (mut harness, links, clock, authority) = setup_shared_profile(&[], 1, Some((1, 4))).await;
+    harness.publish = false;
+    harness.readers.hold_records = true;
+    let mut writer = open_writer(&mut harness, &links).await;
+    let mut reader = harness
+        .drive(
+            TopicReader::open(links.clone(), "orders", TopicReaderConfig::default()),
+            true,
+        )
+        .await
+        .unwrap();
+    for n in 0..4 {
+        pressure::append(&mut harness, &mut writer, n).await;
+    }
+    let source = reader::Source {
+        authority: Authority {
+            group_id: harness.groups[0],
+            ..authority.authority
+        },
+        partition: multiple::incarnation(0),
+        owner_epoch: 1,
+    };
+    let broker = authority.primary;
+    let record = |n: u8, wire| publication(broker, source, n.into(), &[(50 + n, n)], wire);
+    wait_for_request(&mut harness, &mut reader, Opcode::Subscribe).await;
+    let first = record(0, harness.wire);
+    links.inject_reader_publication(broker, &first).await;
+    assert_eq!(
+        harness.drive(reader.next(), true).await.unwrap().offset,
+        Offset::ZERO
+    );
+    repeat_publication(&links, &mut reader, broker, &first).await;
+    harness.readers.hold_records = false;
+
+    // The broker has not seen the UNSUBSCRIBE. There is room for one of these.
+    for _ in 0..2 {
+        let message = record(1, harness.wire);
+        links.inject_reader_publication(broker, &message).await;
+    }
+    assert_eq!(reader.try_next().unwrap().unwrap().offset, Offset::new(1));
+    assert!(reader.try_next().unwrap().is_none());
+    for () in rounds() {
+        harness.pump(true);
+        let mut requests = harness.readers.requests.iter();
+        if requests.any(|(opcode, _)| *opcode == Opcode::Unsubscribe) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let message = record(2, harness.wire);
+    for _ in 0..100 {
+        harness.pump(true);
+        tokio::task::yield_now().await;
+    }
+    links.inject_reader_publication(broker, &message).await;
+    for n in 2..4_u8 {
+        let mut next = pin!(reader.next());
+        let mut delivered = None;
+        for () in rounds() {
+            if let Poll::Ready(record) = futures::poll!(next.as_mut()) {
+                delivered = Some(record.unwrap());
+                break;
+            }
+            harness.pump(true);
+            tokio::task::yield_now().await;
+        }
+        let delivered = delivered.expect("the replay must not wait for its turn again");
+        assert_eq!(delivered.offset, Offset::new(n.into()));
+    }
+    assert_eq!(clock.now(), Duration::ZERO);
+    harness.drive(reader.close(), true).await.unwrap();
+    harness.drive(writer.close(), true).await.unwrap();
+    harness.drive(links.shutdown(), true).await.unwrap();
+    harness.shutdown().await;
+}
+
 /// The data connection takes the last record with it. The broker knows nothing
 /// of it, and no later record shows the gap.
 #[tokio::test(flavor = "current_thread")]
