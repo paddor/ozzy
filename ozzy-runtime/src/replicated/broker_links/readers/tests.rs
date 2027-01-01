@@ -575,6 +575,17 @@ fn publications_validate_broker_and_prefix_before_copying_opaque_payloads() {
         EnvelopeLimits::default(),
     );
     assert!(input.publication().is_none());
+    input.lost_publication();
+    let small = EnvelopeLimits {
+        max_payload_bytes: message.part_slice(3).unwrap().len() - 1,
+        ..EnvelopeLimits::default()
+    };
+    (readers.registry).publication(NodeId::from_bytes([2; 16]), &message, small);
+    assert!(input.publication().is_none());
+    assert!(
+        input.lost_publication(),
+        "the reader hears of one that is too large"
+    );
     readers.registry.publication(
         NodeId::from_bytes([2; 16]),
         &message,

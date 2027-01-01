@@ -287,7 +287,8 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   both paths. To cancel the replay for each record, and to open another after
   the silence, took more messages.
 - A publication that finds the reader's own inbox full returns it to replay
-  at once. Any other lost publication shows as a gap when the next one comes,
+  at once, and so does one with more records or bytes than the client's receive
+  limits. Any other lost publication shows as a gap when the next one comes,
   or as the silence after it.
 - Going live cancels only the replay stream, so the grant and the SUBSCRIBE
   stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,

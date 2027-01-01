@@ -373,6 +373,83 @@ async fn stays_live() {
     }
 }
 
+/// A writer's APPEND may hold more than a reader takes at a time. The reader
+/// has to fetch those records at once, not when it checks for a lost one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_live_reader_fetches_publications_that_are_too_large_for_it() {
+    let limits = limits();
+    let fewer_records = DataLimits {
+        max_records: 2,
+        max_parts: 2,
+        ..limits
+    };
+    let mut smaller_frames = limits;
+    smaller_frames.envelope.max_payload_bytes = limits.max_record_bytes;
+    for reader in [fewer_records, smaller_frames] {
+        tokio::time::timeout(Duration::from_secs(20), fetches_too_large(reader))
+            .await
+            .unwrap();
+    }
+}
+
+async fn fetches_too_large(takes: DataLimits) {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = WriterRuntime::new().unwrap();
+    let deployment = deployment(root.path(), DeploymentMode::Single, 1);
+    let writing = links(&runtime, &deployment[0].0).await;
+    let reading =
+        role_links_with_limits(&runtime, &deployment[0].0, handshake::CONSUMER, takes).await;
+    let brokers = start_brokers(&runtime, deployment).await;
+    let config = SharedTopicWriterConfig::new(limits());
+    let open = SharedTopicWriter::open(&writing, "orders", config, RetryPolicy::default());
+    let mut writer = live_many(&brokers, "open writer", open).await.unwrap();
+    // The check for a lost record comes long after this test.
+    let config = TopicReaderConfig {
+        refresh: Duration::from_secs(60),
+        ..TopicReaderConfig::default()
+    };
+    let open = TopicReader::open(reading.clone(), "orders", config);
+    let mut reader = live_many(&brokers, "open reader", open).await.unwrap();
+    // Bytes that no compression makes fit.
+    let mut seed = 1_u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed.to_be_bytes()[0]
+    };
+    for wave in 0..10 {
+        // Single records bring the reader back to live delivery.
+        for count in [1; 10].into_iter().chain([8]) {
+            let mut pending = Vec::new();
+            for _ in 0..count {
+                let id = MessageId::from_bytes(*Uuid::now_v7().as_bytes());
+                let body: Vec<u8> = (0..600).map(|_| noise()).collect();
+                let record = RecordInput::copy_from_slice(id, &body);
+                pending.push((id, writer.send(record, None).await.unwrap()));
+            }
+            for (id, pending) in pending {
+                let stage = format!("read in wave {wave}: {:?}", reader.stats());
+                let record = live_many(&brokers, &stage, reader.next()).await.unwrap();
+                assert_eq!(record.message_id, id);
+                pending.confirmed().await.unwrap();
+            }
+        }
+    }
+    let stats = reader.stats();
+    assert!(stats.live_records > 0 && stats.live_gaps > 0, "{stats:?}");
+    live_many(&brokers, "close reader", reader.close())
+        .await
+        .unwrap();
+    live_many(&brokers, "close writer", writer.close())
+        .await
+        .unwrap();
+    for sdk in [reading, writing] {
+        sdk.shutdown().await.unwrap();
+    }
+    for broker in brokers {
+        broker.shutdown().await.unwrap();
+    }
+}
+
 /// The leader of the topic's first partition, and what its publications name.
 async fn live_source(
     sdk: &BrokerLinks,

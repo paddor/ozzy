@@ -128,7 +128,8 @@ pub(in crate::replicated) struct Inbox {
     rejection: ArcSwapOption<Rejection>,
     /// The driver installed the inbox, so records of a SUBSCRIBE find it.
     installed: OnceLock<()>,
-    /// A publication found no room since the cursor last asked.
+    /// A publication found no room, or was too large, since the cursor last
+    /// asked.
     lost: AtomicBool,
     /// Driver: publications came in that the cursor has not heard of.
     published: AtomicBool,
@@ -188,12 +189,12 @@ impl Lane {
         placed
     }
 
-    /// Queue a copy of a publication. Without room it drops, and the cursor
-    /// repairs. The inbox if its cursor still has to hear of this from
-    /// [`Inbox::announce`].
-    pub(super) fn publish(&mut self, message: &Message) -> Option<Arc<Inbox>> {
+    /// Queue a copy of a publication. Without room it drops, as does one that
+    /// this client cannot take, `None`, and the cursor repairs. The inbox if its
+    /// cursor still has to hear of this from [`Inbox::announce`].
+    pub(super) fn publish(&mut self, message: Option<&Message>) -> Option<Arc<Inbox>> {
         let inbox = self.inbox()?;
-        if !self.place(&inbox, message) {
+        if !message.is_some_and(|message| self.place(&inbox, message)) {
             inbox.lost.store(true, Ordering::Release);
         }
         let first = !inbox.published.swap(true, Ordering::Relaxed);

@@ -159,6 +159,8 @@ impl Cursor {
         }
         let Ok(delivery) = reader::decode_publication(packet, &frames[1], &frames[2], limits)
         else {
+            // It may hold more records than this reader takes at a time.
+            self.lost_publication(now);
             return Ok(());
         };
         let live = self.live.replay().is_none();

@@ -51,7 +51,7 @@ pub struct TopicReaderStats {
     pub live_records: u64,
     /// Records delivered through authoritative PEER replay.
     pub replayed_records: u64,
-    /// Live publications that arrived past a gap and switched to replay.
+    /// Times live delivery missed a publication and replay brought its records.
     pub live_gaps: u64,
 }
 

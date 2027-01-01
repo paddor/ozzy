@@ -197,34 +197,17 @@ impl Registry {
         admitted
     }
 
-    /// Pass a publication to its readers. They hear of it from
-    /// [`Self::announce`], after everything else that is ready: a wake for
-    /// each one costs more than the publication.
+    /// Pass a publication to its readers, or tell them that they lost one. They
+    /// hear of it from [`Self::announce`], after everything else that is ready:
+    /// a wake for each one costs more than the publication.
     pub(super) fn publication(&self, broker: NodeId, message: &Message, limits: EnvelopeLimits) {
-        let Some((_, frames)) = message.routed_packet() else {
-            return;
-        };
-        let Ok(packet) = ozzy_proto::decode_packet(&frames, limits) else {
-            return;
-        };
-        if packet.envelope.sender != broker
-            || packet.envelope.session.is_some()
-            || packet.envelope.request_id.is_some()
-        {
-            return;
-        }
-        let Ok(source) = reader::route_publication(packet, limits) else {
-            return;
-        };
-        let prefix = reader::publication_topic(source);
-        if message.part_slice(0) != Some(prefix.as_slice()) {
-            return;
-        }
         let mut live = self.live.borrow_mut();
-        if let Some(lanes) = live.get_mut(prefix.as_slice()) {
-            let mut published = self.published.borrow_mut();
-            published.extend(lanes.values_mut().filter_map(|lane| lane.publish(message)));
-        }
+        let Some(lanes) = message.part_slice(0).and_then(|topic| live.get_mut(topic)) else {
+            return;
+        };
+        let taken = is_publication(broker, message, limits).then_some(message);
+        let mut published = self.published.borrow_mut();
+        published.extend(lanes.values_mut().filter_map(|lane| lane.publish(taken)));
     }
 
     /// Tell the readers of the publications since the last call.
@@ -358,6 +341,23 @@ impl Registry {
         drop((accepted, replay));
         self.interests.notify_changed();
     }
+}
+
+/// Whether `message` is a publication by `broker`, on the topic of its source
+/// and no larger than `limits`.
+fn is_publication(broker: NodeId, message: &Message, limits: EnvelopeLimits) -> bool {
+    let Some((_, frames)) = message.routed_packet() else {
+        return false;
+    };
+    let Ok(packet) = ozzy_proto::decode_packet(&frames, limits) else {
+        return false;
+    };
+    packet.envelope.sender == broker
+        && packet.envelope.session.is_none()
+        && packet.envelope.request_id.is_none()
+        && reader::route_publication(packet, limits).is_ok_and(|source| {
+            message.part_slice(0) == Some(reader::publication_topic(source).as_slice())
+        })
 }
 
 fn frame_slots(queue: usize) -> usize {
