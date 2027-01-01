@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2027-01-01
+
 ### Breaking
 
 - Topic lookups, routing watches, and `GROUP_JOINED` have new fields. SDKs, brokers,

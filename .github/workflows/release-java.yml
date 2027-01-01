@@ -1,7 +1,7 @@
 name: Release Java
 
-# Release-plz dispatches this on the ozzy-v<version> tag after it publishes the
-# ozzy crate. A manual dispatch on main or on such a tag retries an upload.
+# Started by hand, on the ozzy-v<version> tag of a release whose crates are out.
+# Maven Central limits how much is uploaded per month, so not every release goes there.
 on:
   workflow_dispatch:
 
