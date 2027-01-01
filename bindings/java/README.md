@@ -23,7 +23,7 @@ Releases are on Maven Central. Depend on the platform JAR:
 <dependency>
   <groupId>io.github.paddor</groupId>
   <artifactId>ozzy-java</artifactId>
-  <version>0.17.1</version>
+  <version>0.18.0</version>
   <classifier>linux-x86_64</classifier>
 </dependency>
 ```

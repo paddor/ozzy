@@ -25,8 +25,7 @@ How Ozzy crates reach crates.io. For maintainers.
 3. Write the release's [sample](ozzy-sim/samples/README.md), which later
    releases open. A test fails until it is there.
 4. Merge with all required checks green.
-5. Check the `Release-plz` and `Release Java` runs, the crates.io pages, and
-   Maven Central.
+5. Check the `Release-plz` run and the crates.io pages.
 6. To retry a failed release, dispatch `Release-plz` manually on `main` after
    a green CI run. Release-plz publishes only while the head of `main` is a
    merge from a `release-plz-` branch, so merge a fix from such a branch; the
@@ -64,13 +63,14 @@ JAR, a current-platform classifier JAR containing the native library, and
 the sources and Javadoc JARs. Test Java 22 and a newer JDK before preparing
 packages.
 
-- After release-plz publishes the `ozzy` crate, it dispatches `Release Java`
-  (`release-java.yml`) on the `ozzy-v<version>` tag.
+- No release uploads it by itself: Maven Central limits how much is uploaded per
+  month. Once the crates are out, run
+  `gh workflow run release-java.yml --ref ozzy-v<version>`, and check Maven Central.
 - That job builds the release native library, runs `scripts/check-java.sh`,
   and uploads signed JARs to Maven Central with `scripts/publish-java.sh`.
 - The upload fails when the pom version differs from the workspace version.
   Central versions are immutable.
-- To retry, dispatch `Release Java` on the tag.
+- To retry, run it again on the tag.
 - Repository secrets: `CENTRAL_USERNAME` and `CENTRAL_PASSWORD` (a Central
   Portal user token for the `io.github.paddor` namespace),
   `MAVEN_GPG_PRIVATE_KEY` (armored secret key), and `MAVEN_GPG_PASSPHRASE`.
