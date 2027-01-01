@@ -29,6 +29,7 @@ mod idle_reader;
 mod log;
 mod partition;
 mod principals;
+mod protocol;
 mod quarantine_room;
 mod replace;
 mod rest;

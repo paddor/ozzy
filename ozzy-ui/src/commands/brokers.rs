@@ -161,6 +161,7 @@ impl Brokers {
                     }
                 }
             }
+            member.facts.release = broker.admin.release();
         });
         futures::future::join_all(asked).await;
     }

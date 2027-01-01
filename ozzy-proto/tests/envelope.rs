@@ -1,4 +1,6 @@
-use ozzy_proto::{Envelope, EnvelopeError, EnvelopeLimits, Opcode, decode_packet};
+use ozzy_proto::{
+    Envelope, EnvelopeError, EnvelopeLimits, Opcode, VERSION, decode_packet, refuse_hello,
+};
 use ozzy_proto::{LinkSessionId, NodeId, RequestId};
 
 fn notification() -> Envelope {
@@ -193,6 +195,43 @@ fn bad_magic_unsupported_versions_reserved_flags_and_zero_sender_are_rejected() 
         decode_packet(&[&bad, &[], &[]], limits),
         Err(EnvelopeError::Session)
     );
+}
+
+#[test]
+fn a_hello_of_another_version_is_answered_with_this_one() {
+    let limits = EnvelopeLimits::default();
+    let local = NodeId::from_bytes([7; 16]);
+    let hello = Envelope {
+        opcode: Opcode::Hello,
+        response: false,
+        request_id: Some(RequestId::from_bytes([5; 16])),
+        sender: NodeId::from_bytes([6; 16]),
+        session: None,
+    };
+    let mut header = hello.encode_header(3, 0, limits).unwrap();
+    assert_eq!(refuse_hello(&[&header, &[1, 2, 3], &[]], local), None);
+    // Nothing behind the header has to make sense to this version.
+    header[4] = VERSION + 1;
+    header[40..].fill(0xff);
+    let (version, answer) = refuse_hello(&[&header, &[], &[9]], local).unwrap();
+    assert_eq!(version, VERSION + 1);
+    assert_eq!(answer[4], VERSION);
+    assert_eq!(answer[5], Opcode::Nack as u8);
+    assert_eq!(answer[8..24], [5; 16]);
+    assert_eq!(answer[24..40], [7; 16]);
+    // The other side only has to see the version, and never answers.
+    let mut seen = answer;
+    seen[4] = VERSION + 1;
+    let refused = decode_packet(&[&seen, &[], &[]], limits);
+    assert_eq!(refused, Err(EnvelopeError::Major(VERSION + 1)));
+    assert_eq!(refuse_hello(&[&seen, &[], &[]], local), None);
+
+    header[5] = Opcode::Append as u8;
+    assert_eq!(refuse_hello(&[&header, &[], &[]], local), None);
+    header[5] = Opcode::Hello as u8;
+    header[0] = 0;
+    assert_eq!(refuse_hello(&[&header, &[], &[]], local), None);
+    assert_eq!(refuse_hello(&[&header[..63], &[], &[]], local), None);
 }
 
 #[test]

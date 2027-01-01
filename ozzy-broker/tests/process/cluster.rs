@@ -18,6 +18,8 @@ pub(super) struct Cluster {
     local: [PathBuf; 3],
     roots: [PathBuf; 3],
     cpus: Option<[u32; 3]>,
+    /// The `ozzy` program to run from now on, if not the one of this tree.
+    pub(super) program: Option<PathBuf>,
     /// The brokers' secret keys, each also in a file.
     keys: Option<[SecretKey; 3]>,
 }
@@ -220,12 +222,13 @@ impl Cluster {
             config,
             roots,
             cpus: None,
+            program: None,
             keys: None,
         }
     }
 
     pub(super) fn command(&self, index: usize, operation: &str) -> Command {
-        let mut command = command(&self.config);
+        let mut command = self.program();
         command
             .arg(operation)
             .arg("--broker")
@@ -237,9 +240,18 @@ impl Cluster {
         command
     }
 
+    fn program(&self) -> Command {
+        let Some(program) = &self.program else {
+            return command(&self.config);
+        };
+        let mut command = Command::new(program);
+        command.arg("--config").arg(&self.config);
+        command
+    }
+
     pub(super) fn provision(&self) {
         fixture::success(
-            command(&self.config)
+            self.program()
                 .arg("init")
                 .arg("--identity")
                 .arg(&self.shared),

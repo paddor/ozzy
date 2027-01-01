@@ -64,6 +64,48 @@ async fn links_survive_an_owner_stall_during_reconnects() {
     .expect("links stalled after an owner stall");
 }
 
+/// Answer every HELLO to `address` as a broker of protocol `version` does.
+async fn refuse(context: &omq_tokio::Context, address: &BrokerAddress, version: u8) {
+    use ozzy_proto::{Opcode, VERSION, refuse_hello};
+    let identity = crate::transport::peer_identity(address.node);
+    let options = omq_tokio::Options::default().identity(identity);
+    let socket = context.socket(omq_tokio::SocketType::Peer, options);
+    socket.bind(address.endpoint.clone()).await.unwrap();
+    let socket = socket.identity_routing().unwrap();
+    let node = address.node;
+    tokio::spawn(async move {
+        while let Ok((peer, message)) = socket.recv_from().await {
+            let mut hello: [u8; 64] = message.part_slice(0).unwrap().try_into().unwrap();
+            assert_eq!((hello[4], hello[5]), (VERSION, Opcode::Hello as u8));
+            hello[4] = version;
+            let (_, mut answer) = refuse_hello(&[&hello, &[], &[]], node).unwrap();
+            answer[4] = version;
+            let frames = [Bytes::copy_from_slice(&answer), Bytes::new(), Bytes::new()];
+            let _ = socket.try_send_to(&peer, omq_tokio::Message::multipart(frames));
+        }
+    });
+}
+
+/// A client of another protocol version learns that, and what each side speaks.
+#[tokio::test]
+async fn brokers_of_another_protocol_version_end_the_links_and_say_why() {
+    let runtime = WriterRuntime::new().unwrap();
+    let mut config = unanswered();
+    config.request_timeout = Duration::from_secs(10);
+    // The third broker is down.
+    for address in &config.brokers[..2] {
+        refuse(runtime.context(), address, 9).await;
+    }
+    let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+    let started = std::time::Instant::now();
+    let failed = links.topic("orders").await.unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(5), "{failed}");
+    let expected = "the broker speaks protocol version 9 and this program version 1";
+    assert!(failed.to_string().contains(expected), "{failed}");
+    let ended = links.shutdown().await.unwrap_err();
+    assert!(ended.to_string().contains(expected), "{ended}");
+}
+
 fn open_request() -> producer::Open {
     producer::Open {
         authority: ozzy_proto::append::Authority {

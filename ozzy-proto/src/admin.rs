@@ -58,6 +58,7 @@ const MOVE_LEADER: u8 = 16;
 const SET_RETENTION: u8 = 17;
 const RESET_GROUP: u8 = 18;
 const ADD_PARTITIONS: u8 = 19;
+const VERSION: u8 = 20;
 const REFUSED: u8 = 0xff;
 
 /// What a client asks for.
@@ -149,6 +150,9 @@ pub enum Request {
         /// How many it has from then on, which is no fewer than it has.
         partitions: u32,
     },
+    /// What the broker runs. Anyone may ask. No later protocol version changes
+    /// this request or its reply. Releases up to 0.18.0 refuse it.
+    Version,
 }
 
 impl Request {
@@ -174,6 +178,7 @@ impl Request {
             Self::SetRetention { .. } => SET_RETENTION,
             Self::ResetGroup { .. } => RESET_GROUP,
             Self::AddPartitions { .. } => ADD_PARTITIONS,
+            Self::Version => VERSION,
         }
     }
 }
@@ -233,6 +238,13 @@ pub enum Reply {
     /// Answers [`Request::AddPartitions`], once the answering broker serves
     /// them. The other brokers follow.
     PartitionsAdded,
+    /// Answers [`Request::Version`].
+    Version {
+        /// The broker's [`VERSION`](crate::VERSION).
+        protocol: u8,
+        /// Its Ozzy release, for people.
+        release: String,
+    },
     /// The broker did not do it, for example because it does not know the
     /// request.
     Refused(Refusal),
@@ -245,6 +257,14 @@ impl Reply {
             kind,
             message: why.to_string(),
         })
+    }
+
+    /// What a broker of this release answers to [`Request::Version`].
+    pub fn version() -> Self {
+        Self::Version {
+            protocol: crate::VERSION,
+            release: crate::RELEASE.into(),
+        }
     }
 }
 
@@ -357,6 +377,7 @@ pub fn decode_request(input: &[u8]) -> Result<(u64, Request), CodecError> {
             topic: TopicId::from_bytes(reader.array()?),
             partitions: reader.u32()?,
         },
+        VERSION => Request::Version,
         _ => return Err(CodecError::Command),
     };
     reader.finish()?;
@@ -393,6 +414,7 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::RetentionSet => SET_RETENTION,
         Reply::GroupReset(_) => RESET_GROUP,
         Reply::PartitionsAdded => ADD_PARTITIONS,
+        Reply::Version { .. } => VERSION,
         Reply::Refused(_) => REFUSED,
     };
     out.push(kind);
@@ -416,6 +438,10 @@ pub fn encode_reply(id: u64, reply: &Reply) -> Result<Vec<u8>, CodecError> {
         Reply::TopicCreated(id) => out.extend_from_slice(id.as_bytes()),
         Reply::Principals(rows) => principals::encode(&mut out, rows)?,
         Reply::TopicDeleted { live } => out.push(u8::from(*live)),
+        Reply::Version { protocol, release } => {
+            out.push(*protocol);
+            text(&mut out, release)?;
+        }
         Reply::PrincipalSet
         | Reply::PrincipalRemoved
         | Reply::PrincipalsReset
@@ -458,6 +484,10 @@ pub fn decode_reply(input: &[u8]) -> Result<(u64, Reply), CodecError> {
         SET_RETENTION => Reply::RetentionSet,
         RESET_GROUP => Reply::GroupReset(groups::decode_reset(&mut reader)?),
         ADD_PARTITIONS => Reply::PartitionsAdded,
+        VERSION => Reply::Version {
+            protocol: reader.u8()?,
+            release: read_text(&mut reader)?,
+        },
         REFUSED => Reply::Refused(refusal::decode(&mut reader)?),
         _ => return Err(CodecError::Command),
     };

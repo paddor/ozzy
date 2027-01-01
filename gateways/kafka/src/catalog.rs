@@ -484,6 +484,7 @@ fn failed(error: Error) -> Refusal {
 
 fn unanswered_code(unanswered: Unanswered) -> Refusal {
     let message = match unanswered {
+        Unanswered::Version(_) => return (error::UNKNOWN_SERVER_ERROR, unanswered.to_string()),
         Unanswered::Unreachable => "the gateway's broker is not reachable",
         Unanswered::Busy => "the gateway has too many admin requests waiting",
         Unanswered::TimedOut => "no answer from the broker in time; it may still finish",

@@ -40,6 +40,7 @@ use ozzy_runtime::SecretKey;
 #[derive(Debug, Parser)]
 #[command(
     name = "ozzy",
+    version = ozzy_proto::version_text(),
     about = "Ozzy broker serving and explicit deployment provisioning"
 )]
 struct Args {

@@ -94,6 +94,10 @@ fn facts_of(member: &Member) -> Vec<(&'static str, String)> {
     pairs.extend([
         ("ID", broker.id.to_string()),
         ("PID", broker.pid.to_string()),
+        (
+            "Release",
+            facts.release.clone().unwrap_or_else(|| "unknown".into()),
+        ),
         ("Uptime", format::uptime(facts.uptime_ms())),
         ("Access", access.to_owned()),
         ("Shards", broker.shards.to_string()),

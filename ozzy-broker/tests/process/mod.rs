@@ -11,6 +11,7 @@ mod silent;
 mod soak;
 mod stalled;
 mod topics;
+mod upgrade;
 mod workloads;
 
 use fixture::Fixture;
@@ -184,6 +185,17 @@ async fn cli_tcp_both_ends_leave_a_connection_that_went_silent() {
     tokio::time::timeout(Duration::from_secs(90), Box::pin(scenario))
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs the program of the release before, see scripts/check-upgrade.sh"]
+async fn upgrades_from_the_release_before() {
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        upgrade::upgrades_from_the_release_before(),
+    )
+    .await
+    .unwrap();
 }
 
 #[test]

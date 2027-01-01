@@ -11,6 +11,7 @@ use std::process::ExitCode;
 #[derive(Debug, Parser)]
 #[command(
     name = "ozzy-admin",
+    version = ozzy_proto::version_text(),
     about = "Check a running deployment, and list and change its topics, consumer groups, and principals"
 )]
 struct Args {

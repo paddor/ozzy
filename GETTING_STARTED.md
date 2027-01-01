@@ -388,6 +388,33 @@ to `podman logs`. `ozzy-tui` shows the last 64 messages of every broker.
 
 Keys, screens, and commands: [ozzy-ui](ozzy-ui/README.md).
 
+## Upgrade
+
+`ozzy --version` prints the release and its protocol version, for example
+`ozzy 1.2.3 (protocol 1)`. So do `ozzy-tui`, `ozzy-admin`, and `ozzy-kafka`. The
+[changelog](CHANGELOG.md) says when a release has a new protocol version.
+
+With the same protocol version, upgrade while clients write and read:
+
+1. Replace the brokers one at a time, as for
+   [maintenance](ozzy-ui/README.md#stop-a-broker-for-maintenance): drain it, stop
+   it, start the new program with the same files, and wait until nothing is wrong.
+2. Replace clients, gateways, and consoles when you like, also before the brokers.
+
+`ozzy-admin status` shows the release of each broker.
+
+With another protocol version, old and new programs do not understand each other:
+
+1. Stop the clients and the gateways, then all brokers.
+2. Start the new programs with the same files. They find every record.
+
+A program that is left behind says so: brokers log it, and clients end with an error
+that names both protocol versions. Releases up to 0.18.0 do not. Their clients wait,
+or fail with another error.
+
+There is no way back: an older release may refuse what a newer one wrote. Copy the
+stores of a stopped deployment first if you may need it.
+
 ## Replace a broker or a disk
 
 When one of three brokers lost a disk, all disks, or its host, the other two keep

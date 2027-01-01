@@ -403,6 +403,7 @@ pub(super) fn brokers(cluster: &Cluster) -> Listing {
         [
             Cell::text(member.name()),
             Cell::text(link),
+            Cell::maybe(facts.release.as_deref(), Cell::text),
             Cell::maybe(member.id(), |id| {
                 Cell::Count(Cluster::leads(&rows, id) as u64)
             }),
@@ -418,6 +419,7 @@ pub(super) fn brokers(cluster: &Cluster) -> Listing {
     let columns = [
         ("BROKER", "broker"),
         ("LINK", "link"),
+        ("RELEASE", "release"),
         ("LEADS", "leads"),
         ("READY", "ready"),
         ("PARTITIONS", "partitions"),

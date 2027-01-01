@@ -14,6 +14,8 @@ use ozzy_runtime::replicated::{
 };
 use std::collections::BTreeSet;
 
+mod messages;
+
 /// The last release without a sample. Nothing needs to open its stores.
 const LAST_WITHOUT: &str = "0.16.2";
 /// Names the release whose samples the tests write.

@@ -130,12 +130,14 @@ system tests in that slice.
 | Core simulation | Replayable protocol fault schedules with gated time, messages, and file jobs | `ozzy-sim/tests/` | `default`; `stress` in `extended` |
 | Seeded actor cluster | Production partition shards of three brokers, each with two partitions on one device, on one thread from one seed: link, disk, client, and clock faults, scripted leader loss, slow links, a permanent outsider, power loss and restart, lost and distrusted stores, clean stops, per-tick history checks, record, release, dedup, idle expiry, and read checks, convergence, missed wakeups | `ozzy-sim/tests/actor_cluster/` | `default`; seed campaign in `extended` |
 | Seeded partition copies | The production actors of one partition's three copies, from one seed: crashes, clean stops, lost links and messages, a full device, retirement, view changes; checkpoints and hand-overs between copies that fell behind | `healthy_pair/chaos.rs` in `ozzy-runtime` | `default`; many seeds in `extended` |
+| Messages | No message changed without a new [protocol version](doc/PROTOCOL.md#versions) | `ozzy-sim/tests/broker/samples/messages.rs` | `default` |
 | Inproc integration | Real SDKs and brokers over OMQ inproc and memory file jobs; owner lifecycle | `ozzy-broker/tests/journals/serving/`, `ozzy-sim/tests/broker/` | `default`; `stress` in `extended` |
 | Samples | The stores each release left still open, with everything in them | `ozzy-sim/tests/broker/samples.rs`, [`ozzy-sim/samples/`](ozzy-sim/samples/README.md) | `default` |
 | Full-product simulator | Sustained workload and fault churn over real owners, SDKs, and brokers | `ozzy-sim` `ozzy_sim` binary | Short gate in `default`; long runs manual |
 | Backend conformance | The same owned file operations on the pool and AIO backends | `ozzy-io-pool/tests/`, `ozzy-io-aio/tests/` | `default` |
 | File-model power cuts | Dirty and durable bytes, file lengths, namespace barriers | `ozzy-io` `simulation` backend; crash-cut tests in `ozzy-journal-segment` and `ozzy-sim` | `default`; exhaustive cuts in `extended` |
 | TCP and process | Framing, pressure, reconnect, SIGKILL and restart | `ozzy-broker/tests/process/` | `extended` |
+| Upgrade | Three brokers of the latest release get this tree's program, one at a time if the protocol version is the same, and lose nothing | `ozzy-broker/tests/process/upgrade.rs` | None; `scripts/check-upgrade.sh`, weekly CI |
 | Disk lifecycle | Broker startup, format, and recovery over real device pools | `ozzy-broker/tests/journals/startup.rs` | `extended` |
 | Loom | Shared counters and wakeup protocols | `tests/loom.rs` in `ozzy-io`, `ozzy-runtime`, `ozzy-broker` | None; `scripts/test.sh loom` |
 | Soaks | Hours of churn over processes or memory-only brokers | Ignored tests, see [Soaks](#soaks-and-simulator-runs) | None; manual |

@@ -63,7 +63,7 @@ Full commands have three frames after OMQ routing frames:
 | Offset | Width | Envelope field |
 | ---: | ---: | --- |
 | 0 | 4 | Magic `OZY` followed by zero |
-| 4 | 1 | Version, `1` |
+| 4 | 1 | [Protocol version](#versions), `1` |
 | 5 | 1 | Opcode |
 | 6 | 2 | Flags; bit 0 response, others zero |
 | 8 | 16 | Request ID; zero only for uncorrelated notifications |
@@ -79,10 +79,56 @@ Full commands have three frames after OMQ routing frames:
 - All lengths are bounded before decoding or allocation. Unsupported versions,
   flags, tags, opcodes, overflow, malformed lengths, and trailing bytes fail.
 - Sender is nonzero. A response needs a request ID. Only HELLO, PREPARE_PUB,
-  and RECORDS_PUB omit the session; the two publications also omit the
-  request ID.
+  and RECORDS_PUB omit the session, and a broker's answer to another
+  [version](#versions); the two publications also omit the request ID.
 - OMQ routing label: a node ID with a leading zero byte uses `0x01 || node_id`
   (17 bytes); others use their 16 bytes. Only canonical labels are accepted.
+
+## Versions
+
+The protocol version is a number of its own, `ozzy_proto::VERSION`. It changes only
+when programs of two releases could misread each other, so most releases keep it.
+
+| Protocol version | Releases |
+| ---: | --- |
+| 1 | 0.18.0 and later |
+
+0.17.1 and older say 1 too, but have other layouts. Never mix them with later ones.
+
+Brokers, clients, gateways, and consoles of one protocol version work together,
+whatever their releases are. Nothing speaks two versions: with a new one, everything
+changes at once ([upgrade](../GETTING_STARTED.md#upgrade)).
+
+It covers everything one program writes and another one reads:
+
+- every message in this document, and who may send it when;
+- the operations in the logs, which brokers copy from each other;
+- the state of a partition in a checkpoint, which a broker may take from another one;
+- the entries of the catalog;
+- the Kafka gateway's own records ([Kafka](KAFKA.md)).
+
+Raise it, once per release, when a program of an earlier release with the same
+version could not read something, or would take it for something else. What a program
+never gets unasked needs no new version, such as a new admin request.
+
+- `samples::messages` fails when the bytes of a message differ from those of a
+  release with the same version, or when there is a new one. It cannot see a new
+  meaning of the same bytes, or the gateway's records.
+- The files that one broker keeps to itself have versions of their own. The
+  [samples](../ozzy-sim/samples/README.md) show that a release opens the stores of
+  earlier ones, whatever their protocol version.
+
+Programs of two versions tell each other, and this part stays as it is in every
+version: a HELLO has three frames, and its envelope has the magic, the version, the
+opcode, the request ID, and the sender where they are today. A broker answers a HELLO
+of another version with the envelope of a NACK in its own version: same request ID,
+no session, no metadata, and no payload. It logs that once a minute and counts each
+as `version_refusal`.
+
+- A client whose brokers all answer that ends with an error that names both
+  versions.
+- A broker goes on without the other one, and both log it.
+- The admin console asks for the [version](#admin-console) first.
 
 ## Handshake and sessions
 
@@ -781,6 +827,7 @@ UTF-8; a list is a `u32` count plus items.
 | 17 | Set retention: topic ID, then the seconds and the bytes to keep, each a `u8` and, when it is 1, a `u64`: 0 for no limit. A limit without a value stays as it is | empty |
 | 18 | Reset group: topic, name, one partition `u8`, its number `u32` or 0 for all, start selector | found `u8`, then the partitions reset (number `u32`, offset `u64`) when 1 |
 | 19 | Add partitions: topic ID, then the partition count `u32` it has from then on | empty |
+| 20 | Version | protocol version `u8`, release as a string |
 | 255 | none | [refusal](#refusals): kind `u8`, message |
 
 A principal is:
@@ -852,6 +899,10 @@ A topic row:
   Reset group moves a group without members, like `BrokerLinks::reset_group`.
   The reply comes when the change ends, after other replies; another change
   of a group meanwhile is refused as busy.
+- Anyone who can connect may ask for the version. The SDK's client does so first on
+  each connection, and sends nothing else to a broker of another
+  [protocol version](#versions). This request and its reply never change. 0.18.0
+  does not know it, and refuses it as invalid.
 - An unknown kind is refused as invalid, with the request's ID.
 - A reply the client cannot take is dropped; the client times out.
 - The last thread in a counters reply, `exited`, combines ended threads.

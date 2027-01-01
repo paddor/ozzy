@@ -252,6 +252,11 @@ impl Findings {
             let hint = "their key is unknown or another's; the log names it and says why";
             self.add((Severity::Warning, Screen::Logs), name, what, hint);
         }
+        if rate("version_refusal").is_some() {
+            let what = "refuses programs of another protocol version".to_owned();
+            let hint = "the log says which; run releases of one protocol version";
+            self.add((Severity::Critical, Screen::Logs), name, what, hint);
+        }
         if let Some(rate) = rate("native_admission_refusal") {
             let what = format!("refuses {} appends a second", format::rate(rate));
             let hint = "it is at a limit, or a partition is moving; producers retry";

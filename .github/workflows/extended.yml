@@ -73,6 +73,17 @@ jobs:
           cache-dependency-path: ozzy/gateways/kafka/clients/java/pom.xml
       - run: ./scripts/check-kafka.sh
 
+  upgrade:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ozzy
+      - uses: ./ozzy/.github/actions/setup
+      - run: ./scripts/check-upgrade.sh
+
   loom:
     needs: lint
     runs-on: ubuntu-latest

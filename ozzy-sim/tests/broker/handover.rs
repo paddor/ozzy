@@ -7,7 +7,7 @@ use ozzy_proto::{GroupId, NodeId};
 use ozzy_runtime::profiling::{Event, totals};
 
 /// Three brokers with admin endpoints.
-async fn cluster() -> broker::Cluster {
+pub(super) async fn cluster() -> broker::Cluster {
     let cluster = broker::Cluster::configured(DeploymentMode::Three, None, |config| {
         for (name, broker) in &mut config.brokers {
             broker.endpoints.admin = Some(format!("inproc://admin-{name}"));

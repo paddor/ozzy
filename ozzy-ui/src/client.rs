@@ -246,7 +246,12 @@ impl Clients {
             updates.map(|(index, client)| Box::pin(async move { (index, client.update().await) }));
         let ((index, update), ..) = futures::future::select_all(updates).await;
         match update {
-            Update::Reply(reply) => app.reply(index, reply),
+            Update::Reply(reply) => {
+                if let Some(member) = app.cluster.members.get_mut(index) {
+                    member.facts.release = self.brokers[index].admin.release();
+                }
+                app.reply(index, reply);
+            }
             Update::Unlisted(reason) => app.unlisted(reason),
             Update::Failed(message) => app.failed(index, message),
             Update::Command(reply) => {

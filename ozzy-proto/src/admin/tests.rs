@@ -353,6 +353,7 @@ fn requests_round_trip_and_unknown_kinds_keep_their_id() {
             topic: TopicId::from_bytes([9; 16]),
             partitions: 12,
         },
+        Request::Version,
         reset_group(None, Start::Earliest),
         reset_group(Some(3), Start::Offset(Offset::new(9))),
     ] {

@@ -38,7 +38,18 @@ mod wire;
 
 pub use envelope::{
     ENVELOPE_BYTES, Envelope, EnvelopeError, EnvelopeLimits, Frames, Opcode, Packet, VERSION,
-    decode_packet,
+    decode_packet, refuse_hello,
 };
 pub use types::*;
 pub use utc::utc;
+
+/// What a program of this release prints for `--version`: the release, which is
+/// [`RELEASE`], and the protocol [`VERSION`].
+pub fn version_text() -> &'static str {
+    static TEXT: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{RELEASE} (protocol {VERSION})"));
+    &TEXT
+}
+
+/// The Ozzy release. All its crates have the same number.
+pub const RELEASE: &str = env!("CARGO_PKG_VERSION");

@@ -156,6 +156,28 @@ async fn brokers(state: State, watched: &[NodeId]) -> (Arc<Mutex<State>>, Broker
     (state, brokers)
 }
 
+/// Only the first request goes to a broker of another protocol version.
+#[tokio::test(start_paused = true)]
+async fn a_broker_of_another_protocol_version_is_asked_nothing_else() {
+    let context = ozzy::Context::current();
+    let endpoint = "inproc://ozzy-pretended-later";
+    let later = ozzy_proto::VERSION + 1;
+    let says = move |request| {
+        assert_eq!(request, Request::Version);
+        Some(Reply::Version {
+            protocol: later,
+            release: "9.9.9".into(),
+        })
+    };
+    pretend(&context, endpoint, says).await;
+    let named = vec![("broker-a".to_owned(), endpoint.into())];
+    let brokers = Brokers::connect(&context, named).await.unwrap();
+    let refused = run(&brokers, Command::Partitions).await.unwrap_err();
+    let expected = format!("broker-a: the broker speaks protocol version {later} and this program");
+    assert!(refused.starts_with(&expected), "{refused}");
+    brokers.close().await;
+}
+
 /// Change `state` a second from now.
 fn soon(state: &Arc<Mutex<State>>, change: impl FnOnce(&mut State) + Send + 'static) {
     let state = Arc::clone(state);
@@ -350,6 +372,7 @@ async fn a_command_leaves_a_broker_that_hangs_alone() {
     let works = "inproc://ozzy-pretended-working";
     pretend(&context, hangs, |_| None).await;
     pretend(&context, works, |request| match request {
+        Request::Version => Some(Reply::version()),
         Request::Topics => Some(Reply::refused(RefusalKind::NotAllowed, "not allowed")),
         Request::DeleteGroup { .. } => Some(Reply::GroupDeleted(Some(WORKERS))),
         other => panic!("{other:?}"),

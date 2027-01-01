@@ -2,7 +2,11 @@
 
 use crate::{LinkSessionId, NodeId, RequestId, layout::Fixed};
 
-/// Current wire version. This pre-release protocol has no compatibility decoder.
+/// The protocol version: what brokers, clients, gateways, and consoles send each
+/// other, and what brokers read in each other's logs. It is no release number and
+/// changes only when a program of the last release could not read something any
+/// more. A program speaks one version and refuses the others. See "Versions" in
+/// `doc/PROTOCOL.md`.
 pub const VERSION: u8 = 1;
 
 /// Exact size of the native envelope, excluding OMQ routing metadata.
@@ -273,6 +277,36 @@ pub fn decode_packet<'a>(
     })
 }
 
+/// Refuse a HELLO of another protocol version: that version, and the header of the
+/// answer from `local`, which has no metadata and no payload. `None` for anything
+/// else.
+///
+/// Every version reads the HELLO and the answer as far as this: three frames, and
+/// in the header the magic, the version, the opcode, the request ID, and the
+/// sender. The answer carries [`VERSION`], so its receiver finds
+/// [`EnvelopeError::Major`].
+pub fn refuse_hello(frames: &[&[u8]], local: NodeId) -> Option<(u8, [u8; ENVELOPE_BYTES])> {
+    let [header, _, _] = frames else {
+        return None;
+    };
+    let header: &[u8; ENVELOPE_BYTES] = (*header).try_into().ok()?;
+    let version = header.u8_at::<4>();
+    if header.array::<0, 4>() != *b"OZY\0"
+        || version == VERSION
+        || header.u8_at::<5>() != Opcode::Hello as u8
+    {
+        return None;
+    }
+    let mut answer = [0; ENVELOPE_BYTES];
+    answer[..4].copy_from_slice(b"OZY\0");
+    answer[4] = VERSION;
+    answer[5] = Opcode::Nack as u8;
+    answer[7] = 1;
+    answer[8..24].copy_from_slice(&header[8..24]);
+    answer[24..40].copy_from_slice(local.as_bytes());
+    Some((version, answer))
+}
+
 fn validate_lengths(
     metadata: usize,
     payload: usize,
@@ -296,8 +330,11 @@ pub enum EnvelopeError {
     /// Magic does not identify Ozzy.
     #[error("invalid Ozzy magic")]
     Magic,
-    /// No implicit legacy fallback or future-major interpretation.
-    #[error("unsupported Ozzy major {0}")]
+    /// The sender speaks this protocol version and no other.
+    #[error(
+        "the broker speaks protocol version {0} and this program version {VERSION}: \
+         run releases of one protocol version"
+    )]
     Major(u8),
     /// Unallocated command number.
     #[error("unknown Ozzy opcode {0}")]

@@ -7,7 +7,7 @@ use crate::frontend::Arrivals;
 use connections::Connections;
 use futures::{StreamExt, stream::FuturesUnordered};
 use omq_tokio::{IdentitySocket, Message, ReceiveLane, ReceiveReceipt};
-use ozzy_proto::{NodeId, Opcode};
+use ozzy_proto::{NodeId, Opcode, VERSION, refuse_hello};
 use ozzy_runtime::frontend::{
     BufferError, DataPressure, ReceiveBuffers, ReceiveError, Rejection, Room, Service,
 };
@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
+    time::{Duration, Instant},
 };
 
 /// What a paused source waits for.
@@ -23,6 +24,8 @@ type Lane = Room;
 type LaneWake = Pin<Box<dyn Future<Output = Lane>>>;
 pub(super) const TURN_MESSAGES: usize = 16;
 pub(super) const TURN_BYTES: usize = 2 * 1024 * 1024;
+/// How often the log tells of refused protocol versions.
+const TELL_REFUSALS: Duration = Duration::from_mins(1);
 
 /// Who connects to a PEER socket, and what may come over it.
 #[derive(Clone, Copy)]
@@ -58,6 +61,8 @@ pub(super) struct Ingress<'a> {
     connections: Connections,
     /// Where to record this socket's connections.
     pub(super) arrivals: Option<&'a Arrivals>,
+    /// When the log last told of a refused protocol version.
+    told: Option<Instant>,
     pub(super) paused: PausedSources,
 }
 
@@ -76,6 +81,7 @@ impl<'a> Ingress<'a> {
             seen: None,
             connections: Connections::default(),
             arrivals: None,
+            told: None,
             paused: PausedSources::default(),
         }
     }
@@ -204,6 +210,10 @@ impl<'a> Ingress<'a> {
         else {
             return Ok(None);
         };
+        if let Some((version, answer)) = self.foreign_hello(&body) {
+            self.refuse_version(version, Message::with_prefix(identity, answer));
+            return Ok(None);
+        }
         let message = Message::with_prefix(identity, body.clone());
         // Only the tracked connection of a peer is admitted, so an old body
         // cannot cross client retirement into a reused slot. Admission itself
@@ -251,6 +261,35 @@ impl<'a> Ingress<'a> {
             }
             Ok(_) => Ok(None),
         }
+    }
+
+    /// The protocol version of a HELLO that this broker does not speak, and the
+    /// answer that says so.
+    fn foreign_hello(&self, body: &Message) -> Option<(u8, Message)> {
+        let [header, metadata, payload] = body.frames()?;
+        let (version, header) = refuse_hello(&[header, metadata, payload], self.context.local)?;
+        let empty = bytes::Bytes::new;
+        let header = bytes::Bytes::copy_from_slice(&header);
+        Some((version, Message::multipart([header, empty(), empty()])))
+    }
+
+    /// Send `answer`, if there is room, to a peer of protocol `version`, and log
+    /// that once a minute: the peer asks again all the time.
+    fn refuse_version(&mut self, version: u8, answer: Message) {
+        ozzy_runtime::profiling::event(ozzy_runtime::profiling::Event::VersionRefusal);
+        let _ = ozzy_runtime::transport::try_send_peer(self.socket, answer);
+        if self.told.is_some_and(|told| told.elapsed() < TELL_REFUSALS) {
+            return;
+        }
+        self.told = Some(Instant::now());
+        let who = match self.source {
+            Source::Control | Source::Bulk => "clients",
+            Source::Brokers(_) => "another broker",
+        };
+        let message = format!(
+            "refuses {who} of protocol version {version}: this broker speaks version {VERSION}"
+        );
+        ozzy_runtime::profiling::log(ozzy_runtime::profiling::Level::Warn, &message);
     }
 
     /// Return a refused body to its source, which stays paused until `lane`

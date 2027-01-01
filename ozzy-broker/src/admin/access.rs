@@ -45,6 +45,10 @@ impl Caller {
     /// request names by an ID; one this broker does not know is for admins
     /// to ask about.
     pub(super) fn may(&self, request: &Request, topic: impl FnOnce() -> Option<String>) -> bool {
+        // A client asks this first, whatever it may do afterwards.
+        if *request == Request::Version {
+            return true;
+        }
         let subject = match self {
             Self::Trusted => return true,
             Self::Unknown => return false,
@@ -52,6 +56,7 @@ impl Caller {
         };
         let manages = |topic: &str| subject.allows(TopicRight::Manage, topic);
         match request {
+            Request::Version => true,
             Request::Broker
             | Request::Counters
             | Request::Partitions
