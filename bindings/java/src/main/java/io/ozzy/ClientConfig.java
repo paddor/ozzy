@@ -63,9 +63,9 @@ public record ClientConfig(
      * @param packetBytes maximum payload of one APPEND sent or frame received; a record has to fit
      * @param recordBytes maximum bytes of one record, all parts together. A larger one is refused
      *     with an {@link IllegalArgumentException}
-     * @param records maximum records in one APPEND, of which at most 2048 are used. Raise it for
-     *     small records, which otherwise fill a batch by count long before {@link
-     *     Batching#targetBytes()}
+     * @param records maximum records in one APPEND, of which at most 2048 are used. Small records
+     *     fill a batch by count before {@link Batching#targetBytes()} if it is low, which costs
+     *     throughput
      * @param parts maximum parts in one APPEND, and so also in one record
      * @param readerRecords maximum records in a received frame. It does not depend on {@code
      *     records}: brokers may put records of several APPENDs into one frame
@@ -78,9 +78,9 @@ public record ClientConfig(
             int parts,
             int readerRecords,
             int readerParts) {
-        /** Use 1 MiB packets, 64 KiB records, 64/256 outbound and 2048/2048 inbound bounds. */
+        /** Use 1 MiB packets, 64 KiB records, 1024/2048 outbound and 2048/2048 inbound bounds. */
         public Limits() {
-            this(1048576, 65536, 64, 256, 2048, 2048);
+            this(1048576, 65536, 1024, 2048, 2048, 2048);
         }
 
         /**
@@ -143,8 +143,8 @@ public record ClientConfig(
      * all its partitions: {@code send} waits for confirmations beyond it, so a saturated client
      * holds a short queue instead of a long one.
      *
-     * <p>For throughput, raise the target and the APPENDs in flight, and {@link Limits#records()}
-     * with them if records are small.
+     * <p>For throughput, raise the target and the APPENDs in flight, and with a higher target
+     * {@link Limits#records()} if records are small.
      *
      * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
      * @param inflightAppends APPENDs awaiting confirmation per partition, 1 to 64

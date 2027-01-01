@@ -39,6 +39,9 @@
   longer twice with an allocation for each part. With both changes, one Kafka gateway
   thread writes a third more records of 100 bytes per second, and a fifth more of
   1,000 bytes. `RecordInput::multipart` copies the parts at once, not at admission.
+- Python and Java producers put up to 1,024 records and 2,048 parts into one batch
+  by default, where it was 64 and 256. Python writes records of 100 bytes nearly three
+  times as fast. Memory use and the latency of single records stay the same.
 
 ### Fixed
 
