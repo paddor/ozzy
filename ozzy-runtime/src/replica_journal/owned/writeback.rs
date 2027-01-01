@@ -333,9 +333,9 @@ impl OwnedJournal {
         self.active(validation)?;
         let images = self.images()?;
         if validation.accepted() != self.accepted()
-            || validation.applied().op > self.applied.op
+            || validation.applied().op > self.tail.applied().op
             || images.speculative().revision() != self.accepted().op.0
-            || images.committed().revision() != self.applied.op.0
+            || images.committed().revision() != self.tail.applied().op.0
             || ticket.generation() != validation.generation()
             || Some(ticket.first().0) != validation.accepted().op.0.checked_add(1)
             || validated
@@ -358,14 +358,14 @@ impl OwnedJournal {
             records = canonical::retained_records(&append, self.limits.operations)?;
         }
         self.faulted = true;
-        self.images
-            .as_mut()
+        self.standing
+            .images_mut()
             .ok_or(JournalError::AppendMismatch)?
             .install_prepared_group(plan)?;
         self.dedup.install(dedup)?;
         self.admit_held(&append)?;
-        self.pending
-            .extend(append.prepared.iter().map(|op| op.prefix()));
+        self.tail
+            .accept(append.prepared.iter().map(|op| op.prefix()));
         self.writeback.operations += append.prepared.len();
         self.writeback.bytes += append.retained_bytes();
         let (done, receiver) = completion::channel();
@@ -432,19 +432,12 @@ impl OwnedJournal {
             return Err(JournalError::CompletionMismatch);
         }
         self.faulted = true;
-        self.images
-            .as_mut()
+        self.standing
+            .images_mut()
             .ok_or(JournalError::AppendMismatch)?
             .commit_through(through.op.0)?;
         self.dedup.commit_through(through.op.0)?;
-        while self
-            .pending
-            .front()
-            .is_some_and(|prefix| prefix.op <= through.op)
-        {
-            self.pending.pop_front();
-        }
-        self.applied = through;
+        self.tail.apply(through);
         self.faulted = false;
         Ok(ticket)
     }

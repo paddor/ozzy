@@ -92,7 +92,7 @@ impl OwnedJournal {
     /// What the committed policy and floor, and the segments this store has,
     /// ask of the retention turns.
     pub(in crate::replica_journal) fn retention_needs(&self) -> Option<RetentionNeeds> {
-        let (_, state) = self.images.as_ref()?.committed().partitions().next()?;
+        let (_, state) = self.standing.images()?.committed().partitions().next()?;
         Some(RetentionNeeds {
             limited: limited(state.retention),
             trimmed: owner_trimmed(state),
@@ -113,8 +113,8 @@ impl OwnedJournal {
         self.retention
             .retain_segments(|id| references.iter().any(|entry| entry.segment_id == id));
         let active_time = self
-            .reader
-            .as_ref()
+            .standing
+            .reader()
             .and_then(|reader| reader.newest_active_append_millis(retained.partition));
         let mut segments = Vec::with_capacity(references.len());
         let mut record_end = retained.floor;

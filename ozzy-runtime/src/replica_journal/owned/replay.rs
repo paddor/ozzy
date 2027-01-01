@@ -161,7 +161,7 @@ impl OwnedJournal {
         let max_body_bytes =
             u32::try_from(limits.max_body_bytes).map_err(|_| JournalError::AppendCapacity)?;
         let journal = self.journal.readable()?;
-        let indexed = indexed::capture(journal, self.reader.as_ref(), predecessor, limits);
+        let indexed = indexed::capture(journal, self.standing.reader(), predecessor, limits);
         let (source, origin) = if let Some((run, origin)) = indexed {
             (Source::Indexed(run), origin)
         } else {
@@ -233,7 +233,7 @@ impl OwnedJournal {
     ) -> Result<ReplicationPositions, JournalError> {
         self.primary_history(ticket)?;
         let journal = self.journal.readable()?;
-        let indexed = indexed::positions(journal, self.reader.as_mut(), requested).await;
+        let indexed = indexed::positions(journal, self.standing.reader_mut(), requested).await;
         if let Some(result) = indexed {
             self.faulted |= result.as_ref().err().is_some_and(read_fault);
             let (retained_predecessor, positions) = result?;

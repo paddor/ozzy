@@ -21,7 +21,7 @@ impl OwnedJournal {
         let journal = self.journal.ready_mut()?;
         let accepted = journal.accepted_position()?.op_number;
         let (mut image, first) =
-            Image::restore_base(journal, self.applied.op.0, limits, self.recovery).await?;
+            Image::restore_base(journal, self.tail.applied().op.0, limits, self.recovery).await?;
         if first <= accepted {
             let snapshot = journal
                 .build_index_snapshot(JournalIndexBoundary::Accepted, self.recovery.index)
@@ -47,7 +47,7 @@ impl OwnedJournal {
                         first_offset: row.first,
                         ids: &row.ids,
                     }],
-                    self.applied.op.0,
+                    self.tail.applied().op.0,
                 )?;
                 image.index.install(prepared)?;
                 image.partition = partition;
@@ -58,7 +58,7 @@ impl OwnedJournal {
                     .checked_add(row.ids.len() as u64)
                     .map(Offset::new)
                     .ok_or(JournalError::AppendCapacity)?;
-                if number <= self.applied.op.0 {
+                if number <= self.tail.applied().op.0 {
                     image.index.commit_through(number)?;
                     image.index.expire(limits.batch_records, limits.bytes);
                 }
@@ -75,7 +75,7 @@ impl OwnedJournal {
 
     /// Without identity limits, no recovered partition may enable a window.
     fn refuse_dedup_windows(&self) -> Result<(), JournalError> {
-        if self.images.as_ref().is_some_and(|images| {
+        if self.standing.images().is_some_and(|images| {
             images
                 .speculative()
                 .partitions()
@@ -93,11 +93,11 @@ impl OwnedJournal {
         limits: ozzy_core::dedup::Limits,
     ) -> Result<(), JournalError> {
         let core = self
-            .images
-            .as_ref()
+            .standing
+            .images()
             .ok_or(JournalError::InstallationMismatch)?;
         if core.speculative().revision() != accepted
-            || core.committed().revision() != self.applied.op.0
+            || core.committed().revision() != self.tail.applied().op.0
             || core.speculative().partitions().len() != usize::from(image.partition.is_some())
             || image.partition.is_some_and(|partition| {
                 core.speculative().partition(partition).is_none_or(|state| {

@@ -49,7 +49,7 @@ impl OwnedJournal {
     ) -> Result<PartitionReadCursor, JournalError> {
         self.active(ticket)
             .map_err(|_| PartitionReadError::Fenced)?;
-        if ticket.applied().op > self.applied.op {
+        if ticket.applied().op > self.tail.applied().op {
             return Err(PartitionReadError::Unavailable.into());
         }
         let state = self
@@ -65,7 +65,7 @@ impl OwnedJournal {
             partition,
             owner_epoch: state.owner_epoch,
             next: from,
-            observed: self.applied,
+            observed: self.tail.applied(),
             end: state.next_offset,
             retained_from: state.retained_from,
         })
@@ -103,7 +103,7 @@ impl OwnedJournal {
             .ok_or(PartitionReadError::Partition)?;
         cursor.end = state.next_offset;
         cursor.retained_from = state.retained_from;
-        cursor.observed = self.applied;
+        cursor.observed = self.tail.applied();
         let source = self.read_source(&cursor, limits)?;
         Ok(PreparedRead {
             key: self.read_key.clone(),
@@ -131,8 +131,8 @@ impl OwnedJournal {
             ));
         }
         let read = self
-            .reader
-            .as_ref()
+            .standing
+            .reader()
             .ok_or(PartitionReadError::Unavailable)?
             .prepare_read(
                 self.journal.readable()?,
@@ -140,7 +140,7 @@ impl OwnedJournal {
                     partition: cursor.partition,
                     start: cursor.next,
                     end: memory_first.map_or(cursor.end, |first| cursor.end.min(first)),
-                    through: self.applied.op.0,
+                    through: self.tail.applied().op.0,
                 },
                 // One reply's worth: cold loads past it are read again.
                 ozzy_journal::ReadLimits {
@@ -177,7 +177,7 @@ impl OwnedJournal {
             .committed()
             .partition(cursor.partition)
             .ok_or(PartitionReadError::Partition)?;
-        if state.owner_epoch != cursor.owner_epoch || cursor.observed.op > self.applied.op {
+        if state.owner_epoch != cursor.owner_epoch || cursor.observed.op > self.tail.applied().op {
             return Err(PartitionReadError::Fenced.into());
         }
         check_position(cursor.next, state.retained_from, state.next_offset)?;

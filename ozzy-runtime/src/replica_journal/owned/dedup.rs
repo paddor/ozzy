@@ -237,7 +237,7 @@ impl OwnedJournal {
         self.dedup
             .apply_wait
             .get()
-            .is_none_or(|applied| self.applied.op.0 > applied)
+            .is_none_or(|applied| self.tail.applied().op.0 > applied)
     }
 
     pub(in crate::replica_journal) fn validation_memory_ready(&self) -> bool {

@@ -48,7 +48,7 @@ impl OwnedJournal {
         let (pending, work) = self.journal.take_ready()?.begin_owned_roll(
             capacity,
             max_probes,
-            position(self.applied),
+            position(self.tail.applied()),
         )?;
         self.journal = JournalOwner::Rolling(Box::new(pending));
         self.faulted = false;
@@ -83,7 +83,10 @@ impl OwnedJournal {
         }
         // The new segment took the spare's file.
         self.space.spare.rolled();
-        let reader = self.reader.as_mut().ok_or(JournalError::AppendMismatch)?;
+        let reader = self
+            .standing
+            .reader_mut()
+            .ok_or(JournalError::AppendMismatch)?;
         reader.rolled(self.journal.readable()?)?;
         // The sealed segment's read index already holds its record ends.
         if let Some(proof) = reader.sealed_retirement_proof(self.journal.readable()?)? {

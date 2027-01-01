@@ -27,8 +27,8 @@ impl OwnedJournal {
         let window = self.held_window();
         // Activation holds the owner faulted until it completes.
         let Some((partition, floors)) = self
-            .images
-            .as_ref()
+            .standing
+            .images()
             .ok_or(JournalError::InstallationMismatch)?
             .speculative()
             .partitions()
@@ -63,8 +63,8 @@ impl OwnedJournal {
             let window = self.held_window();
             // Admission holds the owner faulted until it completes.
             let Some(partition) = self
-                .images
-                .as_ref()
+                .standing
+                .images()
                 .ok_or(JournalError::AppendMismatch)?
                 .speculative()
                 .partitions()
@@ -161,8 +161,8 @@ impl OwnedJournal {
         #[cfg(debug_assertions)]
         if let Some(held) = &self.held {
             let delay = self
-                .images
-                .as_ref()
+                .standing
+                .images()
                 .ok_or(JournalError::AppendMismatch)?
                 .speculative()
                 .partition(held.partition())

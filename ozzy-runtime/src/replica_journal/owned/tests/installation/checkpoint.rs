@@ -171,7 +171,7 @@ impl Serving {
                 None => Vec::new(),
             },
             held: journal.release_wait(|| 200.into()),
-            reader: journal.reader.is_some(),
+            reader: journal.standing.serving().is_some(),
         }
     }
 }
@@ -483,7 +483,7 @@ impl Lagging {
         let journal = &mut self.copy.journal;
         assert_eq!(installed.applied(), offer.committed);
         assert!(journal.images().is_err());
-        let rebuilt = journal.selected.as_ref().unwrap().committed();
+        let rebuilt = journal.standing.selected().unwrap().committed();
         assert_eq!(*rebuilt, offer.states[0]);
         self.copy
             .driver
