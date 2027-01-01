@@ -144,6 +144,10 @@ impl Codec {
         Ok(())
     }
 
+    /// Encode one producer batch the way it is stored: without the duplicates,
+    /// but with the outcome of every record, so that a repeated APPEND gets the
+    /// same answer. Each duplicate leaves its fingerprint, which proves a retry.
+    /// If nothing new is left, only the outcomes are stored.
     fn encode(
         &mut self,
         source: &AppendBatchView<'_>,
@@ -182,6 +186,7 @@ impl Codec {
             ..batch
         };
         self.bytes.clear();
+        // The body may exceed its limit until it is packed.
         let expanded = OperationLimits {
             max_body_bytes: limits
                 .max_body_bytes

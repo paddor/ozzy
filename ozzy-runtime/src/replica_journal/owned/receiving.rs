@@ -63,7 +63,9 @@ pub struct RecoveringJournal {
     generations: RecoveryGenerations,
     state: State,
     checkpoint: Option<ReceivingCheckpoint>,
+    /// The one attempt that this owner makes.
     attempt: Option<RecoveryTicket>,
+    /// Its history is selected on disk. Only its adoption is left.
     published: Option<PublishedRecovery>,
     /// What an earlier attempt had no room for.
     pub(in crate::replica_journal) lacked: Option<Lacked>,

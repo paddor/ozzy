@@ -395,6 +395,8 @@ impl RecoveryActor {
         Ok(None)
     }
 
+    /// Take in what the journal finished. Returns how the attempt ended, if it
+    /// did. Everything but giving up what was staged counts as progress.
     fn complete(
         &mut self,
         completed: Completed,

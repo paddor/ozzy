@@ -27,11 +27,16 @@ enum Phase {
 pub struct ScheduledRecovery {
     phase: Phase,
     seat: Seat,
+    /// The current links by voter slot. They may change while an attempt
+    /// hands over to the next one, which then starts with these.
     sessions: [LinkSessionId; 3],
     status: SharedStatus,
+    /// What transfer buffers are charged to, for each new attempt.
     owner: Option<crate::memory::Owner>,
     now: Duration,
+    /// When the attempt began. Its own time counts from there.
     origin: Option<Duration>,
+    /// Cleared by a shutdown.
     active: bool,
 }
 

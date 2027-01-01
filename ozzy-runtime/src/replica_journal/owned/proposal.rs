@@ -161,6 +161,9 @@ impl OwnedJournal {
         })
     }
 
+    /// Check a proposal and give it its place after the accepted log, or find
+    /// that all of it was stored before. Admits nothing: until then, dropping
+    /// the result leaves the journal as it was.
     async fn prepare_proposal(
         &mut self,
         ticket: ValidationTicket,
@@ -207,6 +210,7 @@ impl OwnedJournal {
         self.check_room(buffer)?;
         if buffer.is_producer() && self.dedup.limits.is_some() {
             let rewrite = self.resolve_producer_ids(ticket, buffer, clock.monotonic)?;
+            // Without `commit`, the buffer gets its duplicates back.
             let mut staged = buffer.stage_dedup(rewrite);
             let (plan, records) = self.prepare_append(ticket, staged.buffer(), true).await?;
             self.prepare_held(staged.buffer()).await?;

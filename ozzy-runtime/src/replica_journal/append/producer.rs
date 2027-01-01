@@ -95,6 +95,8 @@ impl AppendBuffer {
         Ok(())
     }
 
+    /// Copy a client's APPEND into the arena as one operation. Its number, view,
+    /// offset, and time stay empty until the proposal gets its place in the log.
     pub(in crate::replica_journal) fn prepare_wire_producer_batch(
         &mut self,
         request: ozzy_proto::append::ValidatedAppend<'_>,
@@ -104,6 +106,7 @@ impl AppendBuffer {
         };
         self.check_producer_entry()?;
         let room = self.room();
+        // A record's descriptor takes at least 20 bytes, and each part 4.
         let limits = OperationLimits {
             max_body_bytes: room,
             max_payload_bytes: room,

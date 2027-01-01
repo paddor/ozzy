@@ -14,6 +14,7 @@ use ozzy_replication::PipelineLimits;
 #[cfg(test)]
 mod tests;
 
+/// One batch that was sent, with its packets, in case a backup asks again.
 #[derive(Debug)]
 pub(super) struct Entry {
     pub scope: Scope,
@@ -23,6 +24,7 @@ pub(super) struct Entry {
     pub operations: usize,
     pub retained_bytes: usize,
     pub control: bool,
+    /// By voter slot, `None` for this copy's own.
     pub packets: [Option<Message>; 3],
     /// Its part of what the shard may keep.
     pub kept: Option<Kept>,

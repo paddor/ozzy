@@ -78,6 +78,9 @@ impl OwnedJournal {
         Ok(resolved.then_some(ticket.accepted()))
     }
 
+    /// The producer's epoch, next sequence, and retry floor after `request`, and
+    /// whether the log has them already, so that nothing is to store. A repeated
+    /// request gets the epoch of its first time, unless a later one fenced it.
     async fn resolve_producer_open(
         &mut self,
         request: ozzy_proto::producer::Open,

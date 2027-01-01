@@ -208,6 +208,8 @@ impl OwnedJournal {
         Ok(pin)
     }
 
+    /// Sync what is written and freeze the log that `pin` offers, with the
+    /// checkpoint before it. The returned pin also names that checkpoint.
     async fn capture_donor(&mut self, pin: &PinnedRecovery) -> Result<Source, JournalError> {
         let mut pin = *pin;
         match &mut self.journal {

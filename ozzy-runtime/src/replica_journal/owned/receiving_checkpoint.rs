@@ -110,7 +110,9 @@ pub(super) struct ReceivingCheckpoint {
     anchor: CheckpointAnchor,
     limits: ImageLimits,
     inbox: CheckpointInbox,
+    /// Decodes the image as it arrives, until all of it is here.
     parser: Option<Restoring>,
+    /// The decoded state of the complete image, and its memory.
     state: Option<CanonicalState>,
     _metadata: Option<Charge>,
     core_charge: Option<Charge>,

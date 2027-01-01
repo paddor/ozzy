@@ -22,16 +22,24 @@ use crate::replica_actor::{ActorConfig, wire};
 #[derive(Debug)]
 pub(in crate::replica_actor) struct Flow {
     key: Option<(Scope, JournalGeneration)>,
+    /// Primary: the framed publication that the shard has not taken yet.
     pub(in crate::replica_actor) publication: Option<Message>,
+    /// What each other voter has received and may still be sent.
     pub(in crate::replica_actor) peers: [Option<Transmitter>; 3],
+    /// Positions and sizes of the newest accepted operations, without a gap.
     history: VecDeque<ozzy_replication::flow::Operation>,
     history_limit: usize,
+    /// The operations of the packet in work.
     pub(super) scratch: Vec<ozzy_replication::flow::Operation>,
     published: Option<Report>,
     /// Primary: the channel each backup reported over its current session.
     reported: [Option<ozzy_replication::flow::Channel>; 3],
+    /// Backup: whether publications still arrive, or repair has to help.
     receive_progress: ozzy_core::live::LiveProgress,
+    /// Backup: the end of what it knows it lacks.
     missing: Option<ozzy_replication::OpNumber>,
+    /// Backup: the end of a publication that the shard holds until there is
+    /// room for it. Repair waits, as it could not make that room.
     pub(in crate::replica_actor) pending_publication: Option<ozzy_replication::OpNumber>,
     /// Primary: since when each backup trails `accepted` without durable
     /// progress, and its durable cursor then. A probe waits `commit_wait`.

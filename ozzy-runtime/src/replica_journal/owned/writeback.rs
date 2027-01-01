@@ -18,22 +18,32 @@ use ozzy_journal_segment::{PreencodedJournalGroup, PreparedOperationRecords};
 use ozzy_replication::{SyncTicket, WriteTicket, driver::ValidationTicket};
 use std::{cell::Cell, collections::VecDeque, ops::Range, rc::Rc, sync::Arc};
 
+/// Admitted appends on their way to the active segment, in log order.
 #[derive(Debug)]
 pub(super) struct Writeback {
     pub(super) limits: PipelineLimits,
+    /// Size that a write group may have.
     pub(super) group_bytes: usize,
     queue: VecDeque<Entry>,
+    /// What `queue` holds, against `limits`.
     operations: usize,
     bytes: usize,
+    /// A write group that is ready, but waits for the next segment.
     encoded: Option<Encoded>,
+    /// Set when a write was dropped before its end was seen. The file may hold
+    /// any part of it, so the journal is faulted from then on.
     abandoned: Rc<Cell<bool>>,
 }
 
+/// One admitted append. Several may share a write group, and a large one may
+/// take several groups.
 #[derive(Debug)]
 struct Entry {
     ticket: WriteTicket,
     append: Arc<RetainedAppend>,
     records: Vec<PreparedOperationRecords>,
+    /// How many of its operations are in a write group, and how many of these
+    /// are written.
     prepared: usize,
     written: usize,
     done: completion::Sender<Result<WriteTicket, JournalError>>,
@@ -321,6 +331,8 @@ impl OwnedJournal {
         result
     }
 
+    /// Check everything first. Once the images change, a failure leaves the
+    /// journal faulted, as they and the queue no longer agree.
     fn admit_inner(
         &mut self,
         ticket: WriteTicket,

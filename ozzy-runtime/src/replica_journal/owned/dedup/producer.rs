@@ -55,6 +55,9 @@ impl Clock {
 }
 
 impl OwnedJournal {
+    /// Look the batch's message IDs up and encode it without the records that
+    /// are stored already. Claims none of them yet. Fails with the operation to
+    /// wait for if an original is not committed.
     pub(in crate::replica_journal::owned) fn resolve_producer_ids(
         &mut self,
         ticket: ValidationTicket,
@@ -62,6 +65,7 @@ impl OwnedJournal {
         now: Duration,
     ) -> Result<Rewrite, JournalError> {
         let limits = self.dedup.limits.ok_or(JournalError::Configuration)?;
+        // What the tables below may take, charged before they are built.
         let record_bound = limits
             .batch_records
             .checked_mul(buffer.len())

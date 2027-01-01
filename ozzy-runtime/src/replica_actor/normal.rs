@@ -22,6 +22,7 @@ use super::{
     Message, NodeId, PendingIo, Prefix, ProposalOutcome, ReplicaActor, Scope, SendClass,
 };
 
+/// Operations that the core admitted and the journal still writes or applies.
 #[derive(Debug)]
 pub(super) struct Live {
     pub(super) retry: bool,
@@ -30,8 +31,11 @@ pub(super) struct Live {
     pub(super) generation: JournalGeneration,
     pub(super) predecessor: Prefix,
     pub(super) end: Prefix,
+    /// The arena, once the journal keeps the bodies on its own.
     pub(super) buffer: Option<AppendBuffer>,
+    /// Whoever proposed them. It answers once they are applied.
     pub(super) reply: Reply,
+    /// What goes to each other voter, by slot.
     pub(super) packets: [Option<Message>; 3],
 }
 

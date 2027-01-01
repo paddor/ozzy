@@ -20,14 +20,20 @@ struct Suffix {
     bytes: usize,
 }
 
+/// What a backup received and its core has not admitted yet: one suffix that
+/// the journal validates, and the one after it that still grows.
 #[derive(Debug)]
 pub(in crate::replica_actor) struct Receive {
     pub(in crate::replica_actor) queued: AppendBuffer,
+    /// Where `queued` ends, `None` while it is empty.
     end: Option<Prefix>,
+    /// The suffix in validation.
     flight: Option<Suffix>,
+    /// That suffix, back from a validation that has to be tried again.
     retry: Option<AppendBuffer>,
     /// The rest of a split suffix, validated once its head is admitted.
     tail: Option<AppendBuffer>,
+    /// What this copy reports as received, and its room for more.
     pub(in crate::replica_actor) ledger: Receiver,
     operations: Vec<Operation>,
     pub(in crate::replica_actor) allocator: Option<crate::memory::Allocator>,

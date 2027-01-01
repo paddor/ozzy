@@ -29,11 +29,15 @@ const KEY_BYTES: usize = 16;
 /// A carry step's detached work.
 #[derive(Debug)]
 pub(super) struct Carrying {
+    /// The held rows from `from` to the target.
     between: Between,
+    /// Where the source operations are stored.
     stored: JournalIndexSnapshot,
     partition: PartitionIncarnation,
     owner_epoch: OwnerEpoch,
+    /// How far earlier steps carried.
     from: HeldPosition,
+    /// Held rows of operations before this one are to be carried.
     end: u64,
     /// Held record bytes above which a byte target waits instead.
     guard: Option<u64>,

@@ -122,6 +122,7 @@ impl LocalActor {
         }
     }
 
+    /// Take in the running command's result. `true` if it had finished.
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Result<bool, ActorError> {
         let Some(mut pending) = self.pending.take() else {
             return Ok(false);
@@ -182,6 +183,8 @@ impl LocalActor {
         Ok(changed)
     }
 
+    /// The journal keeps the bodies of the proposal admitted last, so its arena
+    /// is free again. What is left is its write.
     fn complete_admission(&mut self, admitted: AdmittedAppend) -> Result<(), ActorError> {
         crate::profiling::finish(
             crate::profiling::Stage::LocalAdmit,
@@ -203,6 +206,8 @@ impl LocalActor {
         Ok(())
     }
 
+    /// Act on a validated proposal: admit it, answer it, or have it wait for what
+    /// it lacks.
     fn complete_proposal(&mut self, proposal: ProposalValidation) -> Result<(), ActorError> {
         let reply = self
             .proposals
