@@ -31,7 +31,7 @@ use crate::{
 /// new identity then
 /// takes the place of the old one. Copy it to the other two brokers; they
 /// provision as newcomers. A single identity derived from `cluster.id`
-/// expands into the derived one, which [`crate::provision`] derives on the
+/// expands into the derived one, which [`crate::provision()`] derives on the
 /// other brokers. A call on a finished expansion checks the identities
 /// only. Returns the number of configured partitions.
 ///
