@@ -11,6 +11,8 @@ const TURN_ROWS: usize = 1024;
 /// A decoded unit's share of a turn, in rows.
 const UNIT_ROWS: usize = TURN_ROWS / 64;
 
+/// Work done since the last yield. A long loop charges what it does, and yields
+/// to the shard's other tasks after each turn.
 #[derive(Default, Debug)]
 pub(crate) struct Budget {
     bytes: usize,

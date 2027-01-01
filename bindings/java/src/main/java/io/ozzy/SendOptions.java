@@ -4,11 +4,15 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Immutable routing, optional application identity, and optional due time. Reuse options across
- * records.
+ * Where a record goes, and optionally its message ID and due time. Immutable, so one value may
+ * serve many records, except that a message ID belongs to one.
  */
 public final class SendOptions {
-    /** Rust SDK automatic routing and generated UUIDv7 identity. */
+    /**
+     * Let the SDK pick the partition and generate a UUIDv7 message ID. It stays on one partition
+     * for about a batch before it moves on, so consecutive records may land on different
+     * partitions, in no order between them.
+     */
     public static final SendOptions AUTOMATIC = new SendOptions(null, null, null);
 
     /** No due time: the record is stored at once. */
@@ -20,12 +24,13 @@ public final class SendOptions {
     final long due;
 
     /**
-     * Choose at most one of key and partition. Reuse a nonzero ID for the same event after an
-     * unknown outcome; broker deduplication is optional.
+     * Options without a due time. With neither key nor partition, the SDK picks the partition.
      *
-     * @param key stable routing key, copied; or null
+     * @param key {@linkplain #key(byte[]) routing key}, copied; or null
      * @param partition exact numeric partition, or null
-     * @param id nonzero event UUID, or null for a generated UUIDv7
+     * @param id {@linkplain #withId nonzero message ID}, or null for a generated UUIDv7
+     * @throws IllegalArgumentException if both key and partition are given, the partition is
+     *     negative, or the ID is zero
      */
     public SendOptions(byte[] key, Integer partition, UUID id) {
         this(key, partition, id, IMMEDIATE);
@@ -45,9 +50,10 @@ public final class SendOptions {
     }
 
     /**
-     * Route to an exact numeric partition.
+     * Send to one partition. Partitions count from 0 to {@link Producer#partitionCount()} - 1; the
+     * send fails if there is none with this number.
      *
-     * @param partition numeric partition
+     * @param partition partition number, not negative
      * @return options routing to that partition
      */
     public static SendOptions partition(int partition) {
@@ -55,9 +61,11 @@ public final class SendOptions {
     }
 
     /**
-     * Use Rust SDK stable key routing, snapshotting the key.
+     * Send to the partition that a key's hash selects, so that records with the same key keep their
+     * order. The key is not stored with the record. When the topic gets more partitions, a key may
+     * lead to another one.
      *
-     * @param key routing key
+     * @param key routing key, copied
      * @return options routing by that key
      */
     public static SendOptions key(byte[] key) {
@@ -65,22 +73,27 @@ public final class SendOptions {
     }
 
     /**
-     * Return a copy with a caller-selected nonzero event UUID.
+     * Return a copy with a message ID of your own, one per event. Give the same ID when you send an
+     * event again after an unknown outcome: a topic with deduplication then stores it once, if the
+     * copies come within its window and go to the same partition. Other topics store both.
      *
-     * @param id nonzero event UUID
+     * @param id nonzero message ID
      * @return the updated copy
+     * @throws IllegalArgumentException if the ID is zero
      */
     public SendOptions withId(UUID id) {
         return new SendOptions(key, partition, Objects.requireNonNull(id), due);
     }
 
     /**
-     * Return a copy that holds the record until an absolute Unix time, on a topic with delay. Its
-     * receipt then reports {@link Receipt.Disposition#SCHEDULED}; a due time past the topic's
-     * maximum delay fails.
+     * Return a copy that holds the record back from consumers until a point in time. Its receipt
+     * then reports {@link Receipt.Disposition#SCHEDULED}. The send fails if the topic has no delay
+     * configured, or the time is past its maximum delay. A time already past releases at once.
      *
-     * @param dueMillis absolute Unix time in milliseconds, not negative
+     * @param dueMillis absolute Unix time in milliseconds, not negative; compared with the broker's
+     *     clock
      * @return the updated copy
+     * @throws IllegalArgumentException if the time is negative
      */
     public SendOptions withDueMillis(long dueMillis) {
         if (dueMillis < 0) throw new IllegalArgumentException("negative due time");

@@ -67,14 +67,14 @@ impl OwnedJournal {
     }
 
     pub(in crate::replica_journal) fn identity_refresh_ready(&self) -> bool {
-        self.images.is_some()
-            && self.pending.is_empty()
+        self.standing.serving().is_some()
+            && self.tail.is_settled()
             && self.writeback.require_idle().is_ok()
             && self.journal.ready().is_ok_and(|journal| {
                 journal.manifest().promised_view == journal.manifest().last_normal_view
                     && journal
                         .written_position()
-                        .is_ok_and(|written| prefix(written) == self.applied)
+                        .is_ok_and(|written| prefix(written) == self.tail.applied())
             })
     }
 
@@ -88,8 +88,8 @@ impl OwnedJournal {
         }
         self.faulted = true;
         let images = self
-            .images
-            .as_mut()
+            .standing
+            .images_mut()
             .ok_or(JournalError::CompletionMismatch)?;
         let identities = images.committed_identities();
         let sealed = ozzy_journal_segment::capture_sealed(
@@ -99,7 +99,7 @@ impl OwnedJournal {
         )
         .await?;
         let replacement = identities.handoff(sealed).await?;
-        images.replace_settled_identity_index(self.applied.op.0, replacement)?;
+        images.replace_settled_identity_index(self.tail.applied().op.0, replacement)?;
         self.faulted = false;
         Ok(())
     }

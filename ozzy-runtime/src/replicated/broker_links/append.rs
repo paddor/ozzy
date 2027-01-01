@@ -25,15 +25,23 @@ use registry::{Request, Stream};
 /// Bytes include owned frame backing and reserved worst-case confirmation queues.
 /// Writer intake has local count/byte bounds; its declared storage and idle
 /// packing capacity are also reserved here before a logical writer opens.
+///
+/// A writer that exceeds `writers` or `bytes` fails to open. Once open, one
+/// without room for its next request waits for it. A
+/// [`SharedWriterReservation`] says how many bytes a writer and a request take.
+///
+/// [`SharedWriterReservation`]: crate::replicated::SharedWriterReservation
 #[derive(Clone, Copy, Debug)]
 pub struct AppendLinkLimits {
-    /// Logical writers, independent of partition count or physical links.
+    /// Logical writers, independent of physical links: one for each partition
+    /// of each open topic writer. Clones of a topic writer share theirs.
     pub writers: usize,
     /// Aggregate requests with correlations or retained transport aliases.
     pub requests: usize,
     /// Aggregate transmitted records, including retained old-session frames.
     pub records: usize,
-    /// Aggregate reply-lane storage and request/reply backing reservations.
+    /// Aggregate reply-lane storage and request/reply backing reservations, at
+    /// least 16 KiB.
     pub bytes: usize,
 }
 
@@ -80,6 +88,7 @@ fn configuration(reason: &'static str) -> TrySendError {
     TrySendError::Error(omq_tokio::Error::Config(reason.into()))
 }
 
+/// Why the last `try_send` was refused, and so what to wait for.
 #[derive(Clone, Copy, Debug)]
 enum Blocked {
     Budget(Cost),
@@ -92,7 +101,10 @@ pub(in crate::replicated) struct Connection {
     links: BrokerLinks,
     registry: Owner,
     stream: Arc<Stream>,
+    /// Replies that `stream` carries. Only this writer takes them.
     incoming: mpsc::Receiver<Message>,
+    /// The selected leader. `refresh_session` sets it with the next two, which
+    /// `invalidate_session` clears.
     broker: Option<NodeId>,
     session: Option<LinkSessionId>,
     parameters: Option<Parameters>,
@@ -100,6 +112,9 @@ pub(in crate::replicated) struct Connection {
 }
 
 impl Connection {
+    /// Reserve a writer with room for `reply_slots` replies and
+    /// `writer_bytes` of storage, whose requests take up to `progress_bytes`.
+    /// On the links' SDK owner only.
     pub(in crate::replicated) fn new(
         links: BrokerLinks,
         reply_slots: usize,
@@ -229,6 +244,8 @@ impl Connection {
             .checked_add(8192)
     }
 
+    /// Forget the session with its requests and unread replies, so that none
+    /// of them reaches the next one.
     pub(in crate::replicated) fn invalidate_session(&mut self) {
         self.registry.forget(self.stream.id, None);
         while self.incoming.try_recv().is_ok() {}
@@ -238,6 +255,8 @@ impl Connection {
         self.blocked = None;
     }
 
+    /// Select `broker` and wait until there is a live link to it, without a
+    /// timeout.
     pub(in crate::replicated) async fn refresh_session(
         &mut self,
         broker: NodeId,
@@ -421,6 +440,8 @@ impl Connection {
         }
     }
 
+    /// Wait until the refused `message` may get through, or until its session
+    /// is gone. Try it again either way.
     pub(in crate::replicated) async fn wait_send_progress_for(&self, message: &Message) {
         let registry = &self.links.0.shared.appends;
         loop {
@@ -457,6 +478,8 @@ impl Drop for Connection {
     }
 }
 
+/// Frame bytes that hold their reservation until the last alias drops, in the
+/// transport or in a reply that the writer has yet to read.
 struct Tracked {
     payload: Payload,
     _lease: Arc<Lease>,
@@ -469,6 +492,9 @@ impl AsRef<[u8]> for Tracked {
     }
 }
 
+/// `message` with its frames holding `lease` and `memory`. With `compact`,
+/// the frames are copied first, so a short reply does not keep the whole
+/// receive buffer.
 fn track(
     message: &Message,
     lease: &Arc<Lease>,

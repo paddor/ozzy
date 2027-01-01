@@ -10,7 +10,8 @@ impl ReplicaActor {
         message: &Message,
         now: Duration,
     ) -> Result<bool, ActorError> {
-        let Some((voter, binding, frames)) = self.link.route(self.configuration, message) else {
+        let Some((voter, binding, frames)) = self.link.route(self.seat.configuration(), message)
+        else {
             return Ok(true);
         };
         let scope = self.driver.scope();
@@ -39,7 +40,7 @@ impl ReplicaActor {
             return Ok(true);
         }
         let end = batch.end().op;
-        let consumed = self.receive_prepare(self.peer(voter), batch, now)?;
+        let consumed = self.receive_prepare(self.seat.voter(voter), batch, now)?;
         if publication && !consumed {
             self.work.flow.pending_publication = Some(end);
         }
@@ -82,7 +83,7 @@ impl ReplicaActor {
         let batch = wire::decode_publication(
             &published,
             binding,
-            self.local,
+            self.seat.local(),
             *scope,
             self.link.wire_limits,
         )

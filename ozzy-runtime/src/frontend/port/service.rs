@@ -27,6 +27,7 @@ type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// other work.
 const TURN_COMMANDS: usize = 16;
 
+/// A completion that its lane had no room for.
 struct Parked {
     message: Message,
     wait: Wait,
@@ -39,12 +40,18 @@ impl std::fmt::Debug for Parked {
     }
 }
 
+/// The dispatcher's end of one shard's port.
 #[derive(Debug)]
 pub(in crate::frontend) struct Mailbox {
+    /// The data lane, then the control lane. Commands come in, and their
+    /// completions go back on the same one.
     lanes: [Inbox; 2],
+    /// By lane. No further command is taken from a lane until this one left.
     parked: [Option<Parked>; 2],
     closed: CloseSignal,
+    /// Every command of the port carries it.
     incarnation: ozzy_proto::RequestId,
+    /// The lane to look at first, so that neither starves the other.
     next_lane: usize,
     _context: omq_tokio::Context,
 }
@@ -422,6 +429,8 @@ impl Service {
     }
 }
 
+/// The sockets of one class, with a queue for every command its budgets let
+/// in. Publications go through the data lane, in order with data replies.
 fn capacity_lane(
     context: &omq_tokio::Context,
     limits: [Budget; 3],
@@ -455,6 +464,8 @@ fn capacity_lane(
     Ok(inproc::pair(context, options)?)
 }
 
+/// The budgets of data replies, control replies, and publications, in this
+/// order. What publications get is taken from the data budget.
 fn outgoing_limits(
     capacity: Budgets,
     publications: Option<Budget>,

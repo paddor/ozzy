@@ -180,7 +180,7 @@ impl OwnedJournal {
     /// partition with no stored record there is scanned once instead: its
     /// `Schedule` operations carry acceptance times the proof does not hold.
     pub(super) fn keep_retirement_proof(&mut self, proof: RetirementProof) {
-        let summary = self.images.as_ref().and_then(|images| {
+        let summary = self.standing.images().and_then(|images| {
             let (partition, state) = images.speculative().partitions().next()?;
             let summary = proof.retention_segment(partition);
             (summary.newest_append_millis.is_some() || state.delay.is_none()).then_some(summary)

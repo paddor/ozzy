@@ -57,12 +57,18 @@ pub(crate) enum Handle {
     Consumer(Consumer),
     Group(Box<Group>),
 }
+/// One asynchronous operation with its arguments, read from Java in the call
+/// that starts it. Opens carry the client's shared links and need no handle;
+/// neither do a flush and a confirmation, which wait for what they captured.
 #[derive(Debug)]
 pub(crate) enum Request {
     Connect(Box<ozzy_bindings::Config>),
+    /// Topic, identity to resume, and whether to take it over.
     Producer(Open, String, Option<ProducerIdentity>, bool),
     Consumer(Open, String, ReaderStart, Option<Vec<u32>>),
+    /// Topic and group name.
     Group(Open, String, String, Box<GroupReaderConfig>),
+    /// Record, routing key, and partition.
     Send(RecordInput, Option<Vec<u8>>, Option<u32>),
     Flush(Flush),
     Next,
@@ -79,6 +85,8 @@ pub(crate) enum Value {
     Record(TopicRecord),
 }
 
+/// Run `request`. `handle` is the one the operation has to itself, if it needs
+/// one; it stays in place when this future is dropped.
 pub(crate) async fn run(
     handle: &mut Option<Box<Handle>>,
     request: Request,

@@ -1,16 +1,13 @@
 //! Shared journal observation for external scheduling and controlled simulation.
 
 use super::super::{ActorError, ReplicaActor};
-use super::{PendingIo, present, writes::Settled};
+use super::{present, writes::Settled};
 use std::time::Duration;
 
 impl ReplicaActor {
     /// Whether any journal command or persistence is outstanding.
     pub(in crate::replica_actor) fn disk_pending(&self) -> bool {
-        self.pending.is_some()
-            || self.pending_replay.is_some()
-            || self.releases.running()
-            || self.writes.unsettled()
+        self.jobs.unsettled() || self.releases.running()
     }
 
     /// Report outstanding storage work to the driver for this round.
@@ -20,28 +17,18 @@ impl ReplicaActor {
     ) -> Result<(), ActorError> {
         // The view waits on this copy's own promise or installation I/O;
         // timing out while it runs would only discard the work.
-        if matches!(
-            self.pending,
-            Some(
-                PendingIo::Promise(_)
-                    | PendingIo::Begin(_)
-                    | PendingIo::Range(_)
-                    | PendingIo::Chunk(_)
-                    | PendingIo::Finish(_)
-            )
-        ) {
+        if self.jobs.decides_view() {
             self.driver.history_progress(now)?;
         }
         // Storage that has work and completes none of it holds the role as
         // a stalled write does, though no write was admitted. It has no work
         // for a repair or a delay step that only waits for memory.
-        let replays = self.pending_replay.as_ref();
-        let busy = self.pending.is_some()
-            || replays.is_some_and(super::PendingReplay::reads)
-            || self.releases.uses_storage()
-            || self.writes.unsettled();
-        let jobs = self.journal.completed_jobs();
-        let since = self.storage.stands_since(busy, jobs, now);
+        let busy = self.jobs.running()
+            || self.jobs.reads_replay()
+            || self.jobs.writes.unsettled()
+            || self.releases.uses_storage();
+        let completed = self.journal.completed_jobs();
+        let since = self.jobs.progress.stands_since(busy, completed, now);
         self.driver.observe_storage(since, now)?;
         Ok(())
     }
@@ -51,7 +38,7 @@ impl ReplicaActor {
             let available = self.journal.available_command_slots() != 0;
             tokio::select! {
             biased;
-            settled = self.writes.next(available), if self.writes.unsettled() => {
+            settled = self.jobs.writes.next(available), if self.jobs.writes.unsettled() => {
                 match settled? {
                     Settled::Write(ticket, body_bytes) => {
                         self.complete_persisted(ticket, body_bytes, now)?;
@@ -62,12 +49,12 @@ impl ReplicaActor {
             // Before the command beside it, whose completion may need the arena
             // that this read holds. The next read starts only after that
             // command, so the command waits for one at most.
-            result = present(self.pending_replay.as_mut().map(super::PendingReplay::wait)), if available && self.pending_replay.is_some() => {
-                self.pending_replay = None;
+            result = present(self.jobs.replay.as_mut().map(super::PendingReplay::wait)), if available && self.jobs.replays() => {
+                self.jobs.replay = None;
                 self.complete(result?, now)?;
             }
-            result = present(self.pending.as_mut().map(super::PendingIo::wait)), if available && self.pending.is_some() => {
-                self.pending = None;
+            result = present(self.jobs.command.as_mut().map(super::PendingIo::wait)), if available && self.jobs.running() => {
+                self.jobs.command = None;
                 self.complete(result?, now)?;
             }
             finished = self.releases.finished(), if available && self.releases.busy() => {
@@ -85,9 +72,9 @@ impl ReplicaActor {
             }
             () = std::future::poll_fn(|cx| self.catch_up.poll_turn(cx)) => return Ok(()),
             () = std::future::ready(()), if self.more_work => return Ok(()),
-            () = self.ingress.ready(), if self.pending.is_none() => return Ok(()),
+            () = self.ingress.ready(), if !self.jobs.running() => return Ok(()),
             }
-            self.storage.completed(now);
+            self.jobs.progress.completed(now);
             return Ok(());
         }
     }

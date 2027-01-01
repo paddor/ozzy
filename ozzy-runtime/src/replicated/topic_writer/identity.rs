@@ -5,6 +5,13 @@ use ozzy_proto::{ProducerId, TopicId, layout::Fixed};
 
 /// Stable topic incarnation and producer identity. Contains no pending records
 /// or partition epochs. Save once; broker state supplies resume coordinates.
+///
+/// A restarted process gives it to [`SharedTopicWriter::resume`] when the old
+/// one is surely gone, else to [`SharedTopicWriter::takeover`]. A process that
+/// does not need the old sequences opens a fresh producer instead.
+///
+/// [`SharedTopicWriter::resume`]: super::SharedTopicWriter::resume
+/// [`SharedTopicWriter::takeover`]: super::SharedTopicWriter::takeover
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProducerIdentity {
     /// Rejects attachment to a recreated topic with the same name.

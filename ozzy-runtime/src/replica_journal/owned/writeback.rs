@@ -18,22 +18,32 @@ use ozzy_journal_segment::{PreencodedJournalGroup, PreparedOperationRecords};
 use ozzy_replication::{SyncTicket, WriteTicket, driver::ValidationTicket};
 use std::{cell::Cell, collections::VecDeque, ops::Range, rc::Rc, sync::Arc};
 
+/// Admitted appends on their way to the active segment, in log order.
 #[derive(Debug)]
 pub(super) struct Writeback {
     pub(super) limits: PipelineLimits,
+    /// Size that a write group may have.
     pub(super) group_bytes: usize,
     queue: VecDeque<Entry>,
+    /// What `queue` holds, against `limits`.
     operations: usize,
     bytes: usize,
+    /// A write group that is ready, but waits for the next segment.
     encoded: Option<Encoded>,
+    /// Set when a write was dropped before its end was seen. The file may hold
+    /// any part of it, so the journal is faulted from then on.
     abandoned: Rc<Cell<bool>>,
 }
 
+/// One admitted append. Several may share a write group, and a large one may
+/// take several groups.
 #[derive(Debug)]
 struct Entry {
     ticket: WriteTicket,
     append: Arc<RetainedAppend>,
     records: Vec<PreparedOperationRecords>,
+    /// How many of its operations are in a write group, and how many of these
+    /// are written.
     prepared: usize,
     written: usize,
     done: completion::Sender<Result<WriteTicket, JournalError>>,
@@ -321,6 +331,8 @@ impl OwnedJournal {
         result
     }
 
+    /// Check everything first. Once the images change, a failure leaves the
+    /// journal faulted, as they and the queue no longer agree.
     fn admit_inner(
         &mut self,
         ticket: WriteTicket,
@@ -333,9 +345,9 @@ impl OwnedJournal {
         self.active(validation)?;
         let images = self.images()?;
         if validation.accepted() != self.accepted()
-            || validation.applied().op > self.applied.op
+            || validation.applied().op > self.tail.applied().op
             || images.speculative().revision() != self.accepted().op.0
-            || images.committed().revision() != self.applied.op.0
+            || images.committed().revision() != self.tail.applied().op.0
             || ticket.generation() != validation.generation()
             || Some(ticket.first().0) != validation.accepted().op.0.checked_add(1)
             || validated
@@ -358,14 +370,14 @@ impl OwnedJournal {
             records = canonical::retained_records(&append, self.limits.operations)?;
         }
         self.faulted = true;
-        self.images
-            .as_mut()
+        self.standing
+            .images_mut()
             .ok_or(JournalError::AppendMismatch)?
             .install_prepared_group(plan)?;
         self.dedup.install(dedup)?;
         self.admit_held(&append)?;
-        self.pending
-            .extend(append.prepared.iter().map(|op| op.prefix()));
+        self.tail
+            .accept(append.prepared.iter().map(|op| op.prefix()));
         self.writeback.operations += append.prepared.len();
         self.writeback.bytes += append.retained_bytes();
         let (done, receiver) = completion::channel();
@@ -432,19 +444,12 @@ impl OwnedJournal {
             return Err(JournalError::CompletionMismatch);
         }
         self.faulted = true;
-        self.images
-            .as_mut()
+        self.standing
+            .images_mut()
             .ok_or(JournalError::AppendMismatch)?
             .commit_through(through.op.0)?;
         self.dedup.commit_through(through.op.0)?;
-        while self
-            .pending
-            .front()
-            .is_some_and(|prefix| prefix.op <= through.op)
-        {
-            self.pending.pop_front();
-        }
-        self.applied = through;
+        self.tail.apply(through);
         self.faulted = false;
         Ok(ticket)
     }

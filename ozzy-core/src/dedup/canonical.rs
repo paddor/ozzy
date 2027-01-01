@@ -77,6 +77,10 @@ impl Index {
         })
     }
 
+    /// Add one operation that the log already holds. Its leader dropped the
+    /// duplicates, so an ID that repeats within the window is an error, not a
+    /// duplicate. One that repeats after the window replaces the older row,
+    /// which must be confirmed by then.
     fn prepare_stored_operation(
         &mut self,
         incoming: StoredOperation<'_>,

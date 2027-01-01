@@ -70,11 +70,11 @@ pub struct PlanError;
 
 impl Plan {
     /// Age and byte targets and the owner's trim independently expire the
-    /// oldest prefix. Newer
-    /// timestamps or protected accepted operations stop age-based retirement.
-    /// A segment holding the held operation or later stops both targets; when
-    /// one would retire it, it is the carry target. Without a trusted `now`
-    /// the age target and the age roll are off; the byte target still works.
+    /// oldest prefix. Newer timestamps or protected accepted operations stop
+    /// age-based retirement. A segment holding the held operation or later
+    /// stops both targets; when one would retire it, it is the carry target.
+    /// Without a trusted `now` the age target and the age roll are off; the
+    /// byte target still works.
     pub fn select(
         segments: &[Segment],
         policy: RetentionPolicy,

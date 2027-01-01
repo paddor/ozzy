@@ -76,6 +76,17 @@ impl Prefix {
         op: OpNumber(0),
         digest: Digest::ZERO,
     };
+
+    /// Genesis has the zero digest, and no other prefix has it.
+    pub(crate) fn well_formed(self) -> bool {
+        (self.op.0 == 0) == (self.digest == Digest::ZERO)
+    }
+
+    /// Whether a log that ends at `end` may hold this prefix: it is shorter, or
+    /// the same. Only the log's history proves that it does.
+    pub(crate) fn within(self, end: Self) -> bool {
+        self.op < end.op || self == end
+    }
 }
 
 /// Immutable identity and consensus generation carried by normal messages.

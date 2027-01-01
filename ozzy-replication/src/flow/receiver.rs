@@ -11,8 +11,11 @@ use super::{
 #[derive(Debug)]
 pub struct Receiver {
     report: Report,
+    /// Operations through here left `retained`, at or before `report.received`.
     released: Prefix,
+    /// Body bytes after `report.base` through `released`.
     released_bytes: u64,
+    /// Operations after `released` through `report.received`.
     retained: VecDeque<Operation>,
     limits: PipelineLimits,
 }
@@ -35,7 +38,6 @@ impl Receiver {
             received_bytes: 0,
         };
         report.validate_shape()?;
-        capacities(limits)?;
         Ok(Self {
             report,
             released: base,

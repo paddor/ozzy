@@ -91,8 +91,11 @@ pub struct UnselectedFiles {
     pins: Rc<PinRegistry>,
     manifest: Manifest,
     current: CurrentReference,
+    /// The newest segment at capture. Only older ones may go.
     active: u64,
     discard: bool,
+    /// The manifest that the selected checkpoint was made from, which stays.
+    /// `validate` finds it.
     source: Option<u64>,
     _slot: CleanupSlot,
 }

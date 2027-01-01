@@ -24,7 +24,8 @@ pub struct ConfiguredVoter {
 
 /// Canonical immutable configuration for three authenticated durable voters.
 ///
-/// The record fixes the native wire version and canonical operation schema 1. Endpoint addresses and local tuning are deliberately excluded.
+/// The record fixes the native wire version and canonical operation schema 1.
+/// Endpoint addresses and local tuning are deliberately excluded.
 /// Authentication still belongs to the transport adapter: loading this record
 /// does not authenticate a peer or authorize a restarted voter to enter normal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -134,6 +134,8 @@ pub struct Record<'a> {
     pub parts: &'a [&'a [u8]],
 }
 
+/// Check `records` against `limits` and return the metadata and payload bytes
+/// that they take, the record count included.
 pub(super) fn records_size(
     records: &[Record<'_>],
     first: u64,
@@ -311,6 +313,8 @@ impl From<LayoutError> for CodecError {
     }
 }
 
+/// Read one record's part count and encoding. The count's high byte is the tag
+/// of the encoding.
 fn descriptor(cursor: &mut Reader<'_>) -> Result<(usize, Encoding), CodecError> {
     let tagged = cursor.u32()?;
     let encoding = match tagged >> 24 {

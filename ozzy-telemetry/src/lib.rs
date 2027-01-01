@@ -1,5 +1,6 @@
 //! Thread-owned diagnostics. Event counters always count; stage timing and PUB
-//! snapshots are opt-in. Without them, no path reads the clock.
+//! snapshots are opt-in. Without them, the clock is read only for a log line,
+//! and when a thread records its first event and when it exits.
 //!
 //! Enable stage timing before starting clients or brokers. Thread-owned
 //! histograms cover each thread's lifetime, use bounded storage, and measure
@@ -62,17 +63,26 @@ thread_local! {
     static LOCAL: RefCell<Option<Box<Local>>> = const { RefCell::new(None) };
 }
 
+/// One thread's diagnostics. Its first record creates them, and the end of the
+/// thread publishes them a last time.
 struct Local {
     events: Arc<Values>,
     /// One per stage, allocated by the first finished stage.
     metrics: Vec<Metric>,
+    /// `None` without `OZZY_TELEMETRY_ENDPOINT`, or if it cannot be used.
     socket: Option<blocking::Socket>,
     thread: String,
     thread_name: Option<String>,
     started: Instant,
+    /// When it last published, or would have with a socket.
     published: Instant,
+    /// Operations since the clock was last read. It is read once in
+    /// `PUBLISH_CHECK_OPERATIONS`.
     unchecked: u32,
+    /// Number of the last publication.
     sequence: u64,
+    /// Last entries. Every publication repeats them, since any may be lost, and
+    /// `log_sequence` tells a repeated one from a new one.
     logs: std::collections::VecDeque<serde_json::Value>,
     log_sequence: u64,
 }
@@ -129,6 +139,8 @@ impl Local {
         }
     }
 
+    /// Send the totals since the thread began, so a lost publication costs
+    /// nothing that the next does not bring.
     fn publish(&mut self) {
         self.published = Instant::now();
         let Some(socket) = &self.socket else {

@@ -8,12 +8,16 @@ mod tests;
 /// One peer's absolute send reservations and bounded sent-but-unreceipted ledger.
 ///
 /// No payload ownership or quorum state lives here. Keep one instance per peer;
-/// a slow peer cannot consume another peer's local capacity..
+/// a slow peer cannot consume another peer's local capacity.
 #[derive(Debug)]
 pub struct Sender {
+    /// Latest receipt of the peer.
     report: Report,
+    /// Last reserved operation, at or past `report.received`.
     sent: Prefix,
+    /// Body bytes through `sent`, counted from `report.base` as the peer does.
     sent_bytes: u64,
+    /// Operations after `report.received` through `sent`.
     pending: VecDeque<Operation>,
     limits: PipelineLimits,
 }

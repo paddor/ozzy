@@ -53,6 +53,7 @@ mod shared_readers;
 pub use shared_readers::SharedReaderConfig;
 mod recovery;
 mod scheduled;
+mod seat;
 mod status;
 mod vote;
 pub use scheduled::{HandoverError, ScheduleError, ScheduledReplica};
@@ -92,6 +93,7 @@ use crate::replica_journal::{AppendBuffer, ProposalBuffer, ReplicaJournal, Submi
 use crate::replica_transport::SendClass;
 use history::{Lookup, Transfer};
 use io::{PendingIo, PendingSync};
+use seat::Seat;
 
 /// One mutable protocol owner with journal futures polled on its shard.
 #[derive(Debug)]
@@ -102,9 +104,10 @@ pub struct ReplicaActor {
     timed: bool,
     /// What the copy does about history that its primary retired.
     catch_up: catch_up::CatchUp,
+    /// What gives other brokers the history for a new copy. `None` unless
+    /// [`Self::enable_recovery`] was called.
     donors: Option<Box<donors::Donors>>,
-    configuration: Configuration,
-    local: NodeId,
+    seat: Seat,
     config: ActorConfig,
     /// Work found outside a journal observation: received input, a dropped
     /// link, or a published flow snapshot. The next observation reports it.
@@ -113,26 +116,34 @@ pub struct ReplicaActor {
     ids: ActorIds,
     journal: ReplicaJournal,
     link: link::Link,
+    /// Encode scratch for the bodies of history that a peer fetched.
     payload: Vec<u8>,
     arenas: arenas::Arenas,
-    pending: Option<PendingIo>,
-    // One primary history read replayed to a lagging peer. It starts only
-    // while `pending` is empty, and `pending` may start beside it. It holds
-    // the transfer arena until it completes.
-    pending_replay: Option<io::PendingReplay>,
-    writes: io::Writes,
-    storage: io::StorageProgress,
+    jobs: io::Jobs,
+    /// The driver waits for the journal to persist this. Until then the copy
+    /// serves no history to an election.
     promise: Option<PromiseTicket>,
     pin: election::ElectionPin,
+    /// The log that the primary of a new view selected, with its sender. A
+    /// backup installs it once it found what the two logs share.
     start: Option<(NodeId, StartView)>,
+    /// What an election found out about the logs of the voters.
     lookup: Lookup,
+    /// The one fetch of history from a voter, this one included: to find out
+    /// what two logs share, or to install a selected one.
     transfer: Option<Transfer>,
     /// A resumed primary's log whose end it would not let this backup
     /// fetch: it sends it itself. Never cleared: it matches only that exact
     /// source, and any later log is another source.
     tail_refused: Option<LogSource>,
+    /// How much of the selected log the journal staged. `None` unless an
+    /// installation began there.
     staged: Option<Prefix>,
+    /// The view that the journal persisted last, by a promise or an
+    /// installation. The driver may be in a later one already.
     journal_scope: Scope,
+    /// The view and writer that the journal published as active. The copy
+    /// serves only while this matches the driver's.
     activated: Option<(Scope, JournalGeneration)>,
     vote: vote::Vote,
     status: SharedStatus,
@@ -243,14 +254,13 @@ impl ReplicaActor {
         self.normal_round(now)?;
         self.donor_round()?;
         let copy = catch_up::Parts {
-            configuration: self.configuration,
-            local: self.local,
+            seat: self.seat,
             config: &self.config,
             driver: &self.driver,
             link: &mut self.link,
             ids: &mut self.ids,
             staged: self.staged,
-            busy: self.pending.is_some(),
+            busy: self.jobs.running(),
         };
         self.catch_up.round(copy, now)?;
         self.schedule(now)?;
@@ -287,7 +297,7 @@ impl ReplicaActor {
             Action::PersistPromise(ticket) => {
                 assert!(self.promise.is_none());
                 let source = LogSource {
-                    voter: self.local,
+                    voter: self.seat.local(),
                     generation: ticket.generation(),
                     accepted: ticket.log().accepted,
                 };
@@ -295,16 +305,14 @@ impl ReplicaActor {
                 self.promise = Some(ticket);
             }
             Action::Broadcast(Control::Commit(commit)) => {
-                for voter in 0..3 {
-                    if self.peer(voter) != self.local {
-                        self.heartbeat(voter, commit)?;
-                    }
+                for (voter, _) in self.seat.peers() {
+                    self.heartbeat(voter, commit)?;
                 }
             }
             Action::Broadcast(control) => {
                 let installed = matches!(control, Control::StartView(_));
-                for (voter, to) in (*self.configuration.voters()).into_iter().enumerate() {
-                    if to != self.local && !(installed && self.rests(voter)) {
+                for (voter, to) in self.seat.peers() {
+                    if !(installed && self.rests(voter)) {
                         self.control(to, control)?;
                     }
                 }
@@ -324,12 +332,12 @@ impl ReplicaActor {
         };
         let source = match control {
             Control::DoViewChange(report) => Some(LogSource {
-                voter: self.local,
+                voter: self.seat.local(),
                 generation: report.generation,
                 accepted: report.log.accepted,
             }),
             Control::StartView(start) => Some(LogSource {
-                voter: self.local,
+                voter: self.seat.local(),
                 generation: start.generation,
                 accepted: start.accepted,
             }),
@@ -347,36 +355,33 @@ impl ReplicaActor {
             | Control::Rest { .. } => SendClass::Progress,
             _ => SendClass::Control,
         };
-        let encoded = wire::encode_control(self.local, session, control, &mut self.link.metadata)?;
+        let encoded =
+            wire::encode_control(self.seat.local(), session, control, &mut self.link.metadata)?;
         self.link.offer_control(to, class, encoded)?;
         Ok(true)
     }
 
-    /// The voter slot of `node`, if it votes in this group.
-    fn voter_slot(&self, node: NodeId) -> Option<usize> {
-        voter_slot(self.configuration, node)
-    }
-
-    /// The broker in voter slot `voter`.
-    fn peer(&self, voter: usize) -> NodeId {
-        self.configuration.voters()[voter]
-    }
-
     /// The primary of the current view.
     fn primary(&self) -> NodeId {
-        self.configuration.primary(self.driver.scope().view)
+        self.seat.primary(self.driver.scope().view)
+    }
+
+    /// Whether this copy is the primary of the current view.
+    fn leads(&self) -> bool {
+        self.seat.leads(self.driver.scope().view)
     }
 
     fn session(&self, to: NodeId) -> Option<LinkSessionId> {
-        let index = self.voter_slot(to)?;
+        let index = self.seat.slot(to)?;
         self.link.bindings[index].map(|_| self.config.sessions[index])
     }
 
     fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
-        let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
+        let Some((index, binding, frames)) = self.link.route(self.seat.configuration(), message)
+        else {
             return Ok(());
         };
-        let from = self.peer(index);
+        let from = self.seat.voter(index);
         let Ok(decoded) = wire::decode(&frames, binding, self.link.wire_limits) else {
             return Ok(());
         };
@@ -412,12 +417,14 @@ impl ReplicaActor {
                 }
             }
             ReplicaMessage::Checkpoint(wire::CheckpointMessage::Chunk { request, bytes })
-                if self.pending.is_none()
+                if !self.jobs.running()
                     && self.staged.is_some()
                     && (from, self.driver.scope()) == (request.source.voter, request.scope) =>
             {
                 let journal = &mut self.journal;
-                self.pending = self.catch_up.receive_range(journal, request, bytes)?;
+                if let Some(range) = self.catch_up.receive_range(journal, request, bytes)? {
+                    self.jobs.start(range);
+                }
             }
             // Nothing asks for the rest.
             ReplicaMessage::HistoryPending(_)
@@ -445,12 +452,4 @@ const fn suspected(why: Suspicion) -> crate::profiling::Event {
         Suspicion::NotDurable => Event::SuspectedNotDurable,
         Suspicion::NotCommitted => Event::SuspectedNotCommitted,
     }
-}
-
-/// The voter slot of `node` in `configuration`, if it votes there.
-fn voter_slot(configuration: Configuration, node: NodeId) -> Option<usize> {
-    configuration
-        .voters()
-        .iter()
-        .position(|voter| *voter == node)
 }

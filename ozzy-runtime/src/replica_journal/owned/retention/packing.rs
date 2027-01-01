@@ -75,8 +75,7 @@ impl OwnedJournal {
         if self.faulted
             || self.packing()
             || self.retention_busy()
-            || self.images.is_none()
-            || self.selected.is_some()
+            || self.standing.serving().is_none()
             || !self.pack_due().ok()?
         {
             return None;
@@ -186,7 +185,7 @@ impl OwnedJournal {
             self.faulted = false;
             return Err(JournalError::refused(full));
         }
-        if let Some(reader) = &mut self.reader {
+        if let Some(reader) = self.standing.reader_mut() {
             reader.packed(journal, &replaced)?;
         }
         self.check.selected(&journal.manifest().segments);

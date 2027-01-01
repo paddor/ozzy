@@ -35,7 +35,18 @@ pub struct RecoveryRequest {
 
 impl RecoveryRequest {
     fn validate(self) -> Result<(), WireError> {
-        validate_exchange(self.scope, self.request_id, self.nonce)
+        validate_exchange(self.scope, self.request_id, self.nonce)?;
+        self.role().map(drop)
+    }
+
+    /// The role byte. A new copy of a group never votes before it has the log.
+    fn role(self) -> Result<u8, WireError> {
+        match (self.nonvoting, self.newcomer) {
+            (false, false) => Ok(0),
+            (true, false) => Ok(1),
+            (true, true) => Ok(2),
+            (false, true) => Err(WireError::History),
+        }
     }
 }
 
@@ -93,10 +104,7 @@ impl RecoveryState {
             }
             validate_prefix(log.accepted)?;
             validate_prefix(log.committed)?;
-            if log.generation.0 == 0
-                || log.committed.op > log.accepted.op
-                || (log.committed.op == log.accepted.op && log.committed != log.accepted)
-            {
+            if log.generation.0 == 0 || !log.committed.within(log.accepted) {
                 return Err(WireError::History);
             }
         }
@@ -185,13 +193,7 @@ pub fn encode_recovery(
     let frames = (REQUEST_BYTES, 0);
     let (header, mut writer) = open(envelope, frames, request.scope, output, limits.envelope)?;
     writer.bytes(request.nonce.as_bytes())?;
-    let role = match (request.nonvoting, request.newcomer) {
-        (false, false) => 0,
-        (true, false) => 1,
-        (true, true) => 2,
-        (false, true) => return Err(WireError::History),
-    };
-    writer.bytes(&[role])?;
+    writer.bytes(&[request.role()?])?;
     Ok(ControlEncoding {
         header,
         metadata_bytes: REQUEST_BYTES,
@@ -270,6 +272,7 @@ pub(super) fn decode_state(
         _ => return Err(WireError::History),
     };
     reader.finish()?;
+    // The primary of a view always sends its log, and no other voter does.
     if primary.is_some() != (binding.peer == binding.configuration.primary(scope.view)) {
         return Err(WireError::History);
     }

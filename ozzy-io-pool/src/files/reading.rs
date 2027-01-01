@@ -86,6 +86,8 @@ fn buffered(
     )?))
 }
 
+/// Read into the spare capacity of `bytes`, which then holds what was read. The
+/// kernel fills the memory, so it is never zeroed first.
 #[cfg(target_os = "linux")]
 fn read(file: &File, bytes: &mut Vec<u8>, offset: u64) -> io::Result<usize> {
     loop {

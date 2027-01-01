@@ -10,7 +10,7 @@ pub use selection::HistoryEvidence;
 use ozzy_proto::NodeId;
 
 use crate::{
-    Configuration, Digest, JournalGeneration, NormalReplica, OpNumber, Prefix, ReplicaSnapshot,
+    Configuration, JournalGeneration, NormalReplica, OpNumber, Prefix, ReplicaSnapshot,
     ReplicationError, Scope, Status, SyncTicket, VoterIndex, VoterSet, Voters, WriteTicket,
 };
 
@@ -167,13 +167,21 @@ impl SelectedView {
 #[derive(Debug)]
 pub struct ViewChange {
     pub(crate) normal: NormalReplica,
+    /// The view in its scope is the last one installed here.
     pub(crate) configuration: Configuration,
     pub(crate) local: VoterIndex,
+    /// The view asked for, above the installed one.
     view: u64,
     promise: Promise,
+    /// Promise that storage has yet to confirm. It may name an earlier view
+    /// than `view`, and must settle before the next is issued.
     pending: Option<PromiseTicket>,
+    /// Voters that asked for `view`. The own entry waits for the durable
+    /// promise. A later view clears this, `reports`, and `selected`.
     starts: VoterSet,
+    /// The log each voter reported for `view`.
     reports: Voters<Option<DoViewChange>>,
+    /// The chosen log. A report that comes later does not change it.
     pub(crate) selected: Option<SelectedView>,
     /// An intact restarted backup may still rejoin the view this promise
     /// names, the last it installed, until it moves toward a later one.
@@ -492,7 +500,7 @@ impl ViewChange {
 }
 
 pub(crate) fn valid_prefix(prefix: Prefix) -> bool {
-    prefix.op.0 != u64::MAX && ((prefix.op.0 == 0) == (prefix.digest == Digest::ZERO))
+    prefix.op.0 != u64::MAX && prefix.well_formed()
 }
 
 fn validate_report(report: DoViewChange) -> Result<(), ViewChangeError> {
@@ -500,8 +508,7 @@ fn validate_report(report: DoViewChange) -> Result<(), ViewChangeError> {
     if log.last_normal_view >= report.scope.view
         || !valid_prefix(log.accepted)
         || !valid_prefix(log.committed)
-        || log.committed.op > log.accepted.op
-        || (log.committed.op == log.accepted.op && log.committed != log.accepted)
+        || !log.committed.within(log.accepted)
     {
         return Err(ViewChangeError::InvalidReport);
     }

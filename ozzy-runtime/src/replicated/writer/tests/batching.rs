@@ -85,7 +85,7 @@ async fn one_k_group_cap_drains_without_waiting_for_confirmation() {
     settings.limits.max_records = RECORDS;
     settings.limits.max_parts = RECORDS;
     settings.limits.envelope.max_metadata_bytes = 1024 * 1024;
-    settings.parameters_with_local_group(false).unwrap();
+    settings.validate(false).unwrap();
     // Use the production constructor, not the small-lane test helper.
     let (mut writer, mut driver) =
         Shared::channel_with_capacity(settings.clone(), settings.lane_records());

@@ -15,16 +15,23 @@ pub struct ShardMemory {
     pub control: Owner,
 }
 
+/// The memory of each NUMA node, which the shards placed there share. `None`
+/// holds that of the shards without a node.
 pub(super) struct Domains(BTreeMap<Option<u32>, Domain>);
 
+/// What one shard may allocate, checked before its thread starts.
 pub(super) struct Plan {
     domain: Domain,
     data: Limits,
     control: Limits,
+    /// Set half of `data` aside for follower work, so that writers cannot take
+    /// all of it. Otherwise both share one owner.
     follower_progress: bool,
 }
 
 impl Domains {
+    /// Fails when a node's configured pool is smaller than the budgets of its
+    /// shards together. Shards without a node get just what they need.
     pub(super) fn new(plan: &BrokerPlan) -> Result<Self, StartupError> {
         let error = |reason: &str| StartupError::Runtime(reason.into());
         let mut required = BTreeMap::<Option<u32>, u64>::new();

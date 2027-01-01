@@ -4,7 +4,8 @@ mod staging;
 
 use super::lacked::Lacked;
 use super::receiving_checkpoint::{ImageLimits, ReceivingCheckpoint, TransferMemory};
-use super::served::{self, Selected, Stopped};
+use super::served::{self, Selected, Serving, Standing, Stopped};
+use super::tail::Tail;
 use super::{AppendBuffer, GroupJournal, JournalError, JournalOwner, OwnedJournal, prefix};
 use crate::replica_journal::{
     CheckpointProgress, InstallationConfig, InstalledChunk, InstalledJournal,
@@ -13,8 +14,8 @@ use crate::replica_journal::{
 use ozzy_core::state::CanonicalState;
 use ozzy_journal::operation::{CanonicalOperation, canonical_body_digest};
 use ozzy_journal_segment::{
-    CanonicalRecoveryLimits, NoRoom, SegmentReference, SuffixInstaller, SuffixReplacement,
-    SuffixRequest, SuffixStreamLimits,
+    CanonicalRecoveryLimits, JournalPartitionIndex, NoRoom, SegmentReference, SuffixInstaller,
+    SuffixReplacement, SuffixRequest, SuffixStreamLimits,
 };
 use ozzy_proto::{Offset, PartitionIncarnation};
 use ozzy_replication::{InstallTicket, Prefix, PreparedOperation, driver::ActivationTicket};
@@ -234,7 +235,7 @@ impl OwnedJournal {
         self.faulted = true;
         let journal = self.journal.ready()?;
         // A promise stopped the copy that installs another view.
-        let stopped = self.images.is_none() && self.selected.is_none();
+        let stopped = matches!(self.standing, Standing::Stopped(_));
         if !(stopped || anchored) || ticket.scope() != self.scope || !replaces(&ticket, journal) {
             return Err(JournalError::InstallationMismatch);
         }
@@ -434,7 +435,10 @@ impl OwnedJournal {
         // Nobody elects from the log that a checkpoint replaced. It would
         // keep its files until the next election.
         let released = ticket.anchor().and_then(|_| self.history.release());
-        let mut selected = match std::mem::take(&mut self.stopped) {
+        let Standing::Stopped(stopped) = std::mem::take(&mut self.standing) else {
+            return Err(JournalError::InstallationMismatch);
+        };
+        let mut selected = match stopped {
             Stopped::Served(served) if !replaced => {
                 self.indexing.rebind(&journal);
                 served.select(&journal, ticket.accepted())?
@@ -443,23 +447,23 @@ impl OwnedJournal {
                 self.indexing.reset();
                 // Any other installation keeps the applied prefix, so replay
                 // starts from its state instead of the checkpoint.
-                let base = stopped.committed(self.applied);
+                let base = stopped.committed(self.tail.applied());
                 let base = base.filter(|_| ticket.anchor().is_none());
-                read_selected(&mut journal, self.recovery, self.applied, base).await?
+                read_selected(&mut journal, self.recovery, self.tail.applied(), base).await?
             }
         };
         if selected.accepted() != ticket.accepted() {
             return Err(JournalError::InstallationMismatch);
         }
         selected.commit_through(ticket.committed())?;
-        self.applied = ticket.committed();
+        self.tail = Tail::applied_through(ticket.committed());
         self.installed_ends = Some(InstalledEnds::of(ticket.scope().view, selected.committed()));
-        self.selected = Some(selected);
+        self.standing = Standing::Selected(selected);
         self.journal = JournalOwner::Ready(Box::new(journal));
         self.faulted = false;
         Ok(Ok(InstalledJournal {
             ticket,
-            applied: self.applied,
+            applied: self.tail.applied(),
             released,
             replaced,
         }))
@@ -477,8 +481,8 @@ impl OwnedJournal {
         let journal = self.journal.ready()?;
         let manifest = journal.manifest();
         let selected = self
-            .selected
-            .as_ref()
+            .standing
+            .selected()
             .ok_or(JournalError::InstallationMismatch)?;
         if ticket.local() != manifest.identity.replica_node_id
             || ticket.scope() != self.scope
@@ -486,7 +490,7 @@ impl OwnedJournal {
             || ticket.scope().view != manifest.promised_view
             || ticket.generation() != journal.writer().durable_position().generation()
             || ticket.through() != selected.accepted()
-            || ticket.applied() != self.applied
+            || ticket.applied() != self.tail.applied()
         {
             return Err(JournalError::InstallationMismatch);
         }
@@ -502,26 +506,23 @@ impl OwnedJournal {
                 return Err(JournalError::refused(full));
             }
         }
-        let selected = self.selected.take();
+        let standing = std::mem::take(&mut self.standing);
         self.retention.abandon();
-        let candidate = match selected.ok_or(JournalError::InstallationMismatch)? {
-            Selected::Read(candidate) => candidate,
-            Selected::Served(served) => {
+        let candidate = match standing {
+            Standing::Selected(Selected::Read(candidate)) => candidate,
+            Standing::Selected(Selected::Served(served)) => {
                 served.resume(self, ticket.through())?;
                 self.faulted = false;
                 return Ok(ticket);
             }
+            _ => return Err(JournalError::InstallationMismatch),
         };
-        self.reader = Some(
-            ozzy_journal_segment::JournalPartitionIndex::open(
-                self.journal.ready()?,
-                self.read_limits,
-            )
-            .await?,
-        );
-        self.images = Some(candidate.activate(self.journal.ready()?)?);
-        self.applied = ticket.through();
-        self.pending.clear();
+        let journal = self.journal.ready()?;
+        self.standing = Standing::Serving(Box::new(Serving {
+            reader: JournalPartitionIndex::open(journal, self.read_limits).await?,
+            images: candidate.activate(journal)?,
+        }));
+        self.tail = Tail::applied_through(ticket.through());
         super::identities::restore_windows(self).await?;
         self.faulted = false;
         Ok(ticket)

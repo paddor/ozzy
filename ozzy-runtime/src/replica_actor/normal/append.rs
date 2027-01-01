@@ -20,7 +20,7 @@ impl ReplicaActor {
         now: Duration,
     ) -> Result<bool, ActorError> {
         // A future primary's packet may fence old authority, never bypass installation.
-        if from != self.configuration.primary(batch.scope().view) {
+        if from != self.seat.primary(batch.scope().view) {
             return Ok(true);
         }
         self.receive_control(
@@ -136,8 +136,8 @@ impl ReplicaActor {
         admitted: crate::replica_journal::AdmittedAppend,
     ) -> Result<(), ActorError> {
         let (ticket, buffer, persisted) = admitted.into_parts();
-        assert!(self.writes.queued() < self.config.pipeline.max_operations);
-        self.writes.queue(persisted, buffer.body_bytes());
+        assert!(self.jobs.writes.queued() < self.config.pipeline.max_operations);
+        self.jobs.writes.queue(persisted, buffer.body_bytes());
         self.return_admitted(ticket, buffer)
     }
 
@@ -158,7 +158,7 @@ impl ReplicaActor {
         // A write ticket spans at most one pipeline of operations.
         let operations = (ticket.through().0 - ticket.first().0 + 1) as usize;
         self.work.sync.wrote(operations, body_bytes);
-        if !self.writes.syncing()
+        if !self.jobs.writes.syncing()
             && self.journal.available_command_slots() != 0
             && self.driver.normal().is_some()
             && self.sync_due(now)
@@ -208,9 +208,7 @@ impl ReplicaActor {
         validated: crate::replica_journal::ValidatedAppend,
         now: Duration,
     ) -> Result<(), ActorError> {
-        let from = self
-            .configuration
-            .primary(validated.validation().scope().view);
+        let from = self.seat.primary(validated.validation().scope().view);
         match self
             .driver
             .prepare_validated(from, validated.validation(), validated.prepared(), now)
@@ -301,38 +299,39 @@ impl ReplicaActor {
             return Ok(());
         }
         let validation = validated.validation();
-        let ticket =
-            match self
-                .driver
-                .prepare_validated(self.local, validation, validated.prepared(), now)
-            {
-                Ok(Admission::Write {
-                    ticket,
-                    first_new: 0,
-                }) => ticket,
-                Err(DriverError::StaleValidation) => {
-                    crate::profiling::event(crate::profiling::Event::ReplicaStaleValidation);
-                    let mut buffer =
-                        crate::replica_journal::ProposalBuffer::from(validated.into_buffer());
-                    if !reply.is_maintenance()
-                        && !buffer.has_trimmed_retry()
-                        && self.application_ready()
-                        && self.driver.scope() == validation.scope()
-                    {
-                        buffer.revert_schedule()?;
-                        self.work.proposals.requeue(Submission { buffer, reply });
-                    } else {
-                        self.not_admitted(reply, buffer, now);
-                    }
-                    return Ok(());
+        let ticket = match self.driver.prepare_validated(
+            self.seat.local(),
+            validation,
+            validated.prepared(),
+            now,
+        ) {
+            Ok(Admission::Write {
+                ticket,
+                first_new: 0,
+            }) => ticket,
+            Err(DriverError::StaleValidation) => {
+                crate::profiling::event(crate::profiling::Event::ReplicaStaleValidation);
+                let mut buffer =
+                    crate::replica_journal::ProposalBuffer::from(validated.into_buffer());
+                if !reply.is_maintenance()
+                    && !buffer.has_trimmed_retry()
+                    && self.application_ready()
+                    && self.driver.scope() == validation.scope()
+                {
+                    buffer.revert_schedule()?;
+                    self.work.proposals.requeue(Submission { buffer, reply });
+                } else {
+                    self.not_admitted(reply, buffer, now);
                 }
-                Err(DriverError::Replication(ReplicationError::Capacity)) => {
-                    self.not_admitted(reply, validated.into_buffer().into(), now);
-                    return Ok(());
-                }
-                Err(error) => return Err(error.into()),
-                _ => return Err(ActorError::history(HistoryReason::ProposalWindow)),
-            };
+                return Ok(());
+            }
+            Err(DriverError::Replication(ReplicationError::Capacity)) => {
+                self.not_admitted(reply, validated.into_buffer().into(), now);
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+            _ => return Err(ActorError::history(HistoryReason::ProposalWindow)),
+        };
         self.enter_live(ticket, validated, reply)
     }
 
@@ -447,7 +446,7 @@ impl ReplicaActor {
         payload: &Bytes,
     ) -> Result<[Option<Message>; 3], ActorError> {
         let length = wire::encode_prepare_template(
-            self.local,
+            self.seat.local(),
             Prepare {
                 scope,
                 committed,
@@ -464,10 +463,7 @@ impl ReplicaActor {
             return Err(ActorError::history(HistoryReason::ProposalWindow));
         }
         let mut packets = [None, None, None];
-        for (index, to) in self.configuration.voters().iter().enumerate() {
-            if *to == self.local {
-                continue;
-            }
+        for (index, _) in self.seat.peers() {
             // An empty header marks an internal unsendable template. Bind the
             // destination's current session and receive epoch on every send.
             packets[index] = Some(Message::multipart([

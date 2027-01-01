@@ -134,6 +134,8 @@ pub(super) fn encode_progress(
     encoder.id(value.operation_id.as_bytes())
 }
 
+/// Progress of a consumer group needs an assignment, and that of a subscription
+/// must have none.
 pub(super) fn decode_progress(decoder: &mut Reader<'_>) -> Result<Progress, OperationCodecError> {
     let owner = match decoder.u8()? {
         1 => ProgressOwner::Subscription(SubscriptionId::from_bytes(decoder.id()?)),

@@ -168,7 +168,8 @@ pub(crate) enum Pane {
     Second,
 }
 
-/// A table with a selected line.
+/// A table with a selected line. [`App`] has the `lists` entry of each at its
+/// place here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Selectable {
     Problems,

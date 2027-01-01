@@ -22,6 +22,7 @@ pub use subscription::{
 
 use crate::data::{self, Authority, CodecError, DataLimits, capacity};
 use crate::layout::Reader;
+use crate::wire::nonzero;
 use crate::{
     ENVELOPE_BYTES, Envelope, EnvelopeLimits, GroupId, Opcode, Packet, PartitionIncarnation,
     SubscriptionId,
@@ -323,13 +324,6 @@ impl Source {
         v.validate()?;
         Ok(v)
     }
-}
-
-fn nonzero(id: &[u8; 16]) -> Result<(), CodecError> {
-    if id == &[0; 16] {
-        return Err(CodecError::Identity);
-    }
-    Ok(())
 }
 
 fn position(out: &mut Vec<u8>, v: Option<u64>) {

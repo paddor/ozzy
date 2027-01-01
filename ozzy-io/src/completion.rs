@@ -19,6 +19,8 @@ struct Signal {
     wake: AtomicWaker,
 }
 
+/// A result and the capacity it holds. Dropping a result that nobody took frees
+/// the capacity too.
 struct Packet {
     result: io::Result<Outcome>,
     charge: Charge,

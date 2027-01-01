@@ -133,11 +133,18 @@ impl AppendHeader {
     }
 }
 
+/// How a batch stores its records. The top bits of its record count say which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchLayout {
+    /// Descriptors, then the raw payload.
     General,
+    /// One raw part of at most 255 bytes per record: all IDs, a length byte for
+    /// each record, then the payload.
     Compact,
+    /// Descriptors, then the whole payload as one compressed block.
     Prepared,
+    /// No records. Only a resolved append without stored records and a carry
+    /// may use it.
     Empty,
 }
 

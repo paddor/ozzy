@@ -19,6 +19,7 @@ pub(crate) use capture::{CaptureLimits, CapturedReadEntries};
 mod operation_window;
 pub(crate) use operation_window::OperationWindow;
 
+/// Consecutive records of one batch: all of them, or a part in a capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActiveReadRun {
     first_offset: Offset,
@@ -71,12 +72,17 @@ impl ActiveReadRun {
 /// Record-run index updated after each successful active-segment append.
 #[derive(Debug)]
 pub(crate) struct ActiveReadIndex {
+    /// The segment prefix this covers.
     source: IndexSource,
+    /// Runs by offset, without a gap between them.
     partitions: HashMap<PartitionIncarnation, Vec<ActiveReadRun>>,
     /// Operations no run names, in number order: control operations and
     /// appends of only duplicates.
     recordless: Vec<OperationLocation>,
+    /// Control operations with an identity, counted against the index limits.
+    /// Zero in a window.
     operations: usize,
+    /// All operations, counted in the same way.
     locations: usize,
 }
 
@@ -340,6 +346,8 @@ impl ActiveReadIndex {
         &runs[first..]
     }
 
+    /// Check that `locations` are the operations between `previous` and
+    /// `source`, two ends of the same segment, with one body for each.
     fn validate_group_locations(
         previous: Option<IndexSource>,
         source: IndexSource,
@@ -384,6 +392,9 @@ impl ActiveReadIndex {
         Ok(())
     }
 
+    /// The counts of control operations and of all operations after `bodies`.
+    /// Fails if the batch, operation and location rows for them would exceed
+    /// `limits`. Filters and schedules are not counted.
     pub(crate) fn capacity_after(
         previous: Option<&Self>,
         bodies: &[impl ReadIndexBody],
@@ -434,6 +445,8 @@ impl ActiveReadIndex {
         Ok((operations, locations))
     }
 
+    /// Add the runs of `bodies`. After a failure the index may hold some of
+    /// them, and the caller must drop it.
     fn extend_bodies(
         &mut self,
         locations: &[OperationLocation],

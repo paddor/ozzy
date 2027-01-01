@@ -52,12 +52,15 @@ impl<K: Ord> Smallest<K> {
 #[derive(Debug, Clone)]
 pub(crate) struct Catalog {
     access: Access,
+    /// The `indexes` directory of the store.
     directory: PathBuf,
+    /// The sealed segments, oldest first.
     sources: Rc<[IndexSource]>,
     /// Last scheduled-record key per partition, one list per source.
     schedules: Rc<[LastSchedules]>,
     limits: IndexLimits,
     chunk: usize,
+    /// Shared by all clones.
     cache: Rc<RefCell<IndexCache>>,
 }
 
@@ -348,6 +351,8 @@ impl Catalog {
         Ok(None)
     }
 
+    /// Look for `offset` in the source at `at` only. A hit becomes the hint for
+    /// the partition's next search.
     async fn offset_in(
         &self,
         at: usize,

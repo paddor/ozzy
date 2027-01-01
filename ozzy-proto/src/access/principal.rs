@@ -31,7 +31,8 @@ pub enum TopicRight {
     Read,
     /// Append records.
     Write,
-    /// Create and delete the topic, and delete its consumer groups.
+    /// Create and delete the topic, set its retention, add partitions, move a
+    /// partition's leader, and inspect, reset, and delete its consumer groups.
     Manage,
 }
 
@@ -135,7 +136,7 @@ pub struct Principal {
     pub read: Vec<TopicPattern>,
     /// Topics it may append to.
     pub write: Vec<TopicPattern>,
-    /// Topics it may create and delete, with their consumer groups.
+    /// Topics it may create, change, and delete, see [`TopicRight::Manage`].
     pub manage: Vec<TopicPattern>,
     /// Consumer groups it may use through a gateway. Clients of the brokers
     /// use the groups of the topics they read.

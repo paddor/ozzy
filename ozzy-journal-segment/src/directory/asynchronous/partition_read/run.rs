@@ -35,6 +35,7 @@ pub struct RunLimits {
 #[derive(Debug)]
 pub struct OperationRun {
     scope: Scope,
+    /// The segment holding `limits.first`. The run ends with it.
     source: Source,
     limits: RunLimits,
     /// Resolved on the owner when the selectors are in memory.

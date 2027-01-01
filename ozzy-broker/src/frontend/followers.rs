@@ -98,6 +98,8 @@ impl FollowerRoutes {
     }
 }
 
+/// This broker's connections to the others for replication: a PEER for each
+/// repair lane, and a SUB for what each broker publishes.
 pub(super) struct Followers {
     repair: BTreeMap<(NodeId, u32), IdentitySocket>,
     subscribers: BTreeMap<NodeId, Socket>,

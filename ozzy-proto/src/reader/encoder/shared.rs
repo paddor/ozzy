@@ -230,6 +230,8 @@ impl RecordsEncoder<'_> {
         })
     }
 
+    /// Take `range` as the payload, or extend the shared one to its end. The
+    /// caller checked `continues_shared`.
     fn share(&mut self, body: &Bytes, range: Range<usize>) {
         match &mut self.shared {
             Some(previous) => previous.range.end = range.end,
@@ -242,6 +244,8 @@ impl RecordsEncoder<'_> {
         }
     }
 
+    /// Copy a shared payload into the reserved buffer, so that bytes from
+    /// elsewhere can follow it.
     pub(super) fn materialize(&mut self) -> Result<(), CodecError> {
         debug_assert!(!self.has_encoded_payload());
         if let Some(shared) = self.shared.take() {

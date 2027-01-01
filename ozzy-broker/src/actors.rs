@@ -71,6 +71,8 @@ impl StartedPartition {
     }
 }
 
+/// Write the proposal that creates the partition, with its configured policies,
+/// into `buffer`. The caller submits it.
 pub(crate) fn prepare_partition(
     buffer: &mut ProposalBuffer,
     cluster: uuid::Uuid,

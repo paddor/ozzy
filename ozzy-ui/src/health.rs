@@ -107,6 +107,8 @@ impl Findings {
         }
     }
 
+    /// A broker that does not answer has that problem alone: whatever else it
+    /// said is old.
     fn broker(&mut self, cluster: &Cluster, member: &Member) {
         let name = member.name();
         let severity = if cluster.members.len() == 1 || cluster.single() {
@@ -213,6 +215,8 @@ impl Findings {
         }
     }
 
+    /// What its counters say. A failed I/O operation stays a problem until the
+    /// broker restarts, and anything else lasts as long as it goes on.
     fn counters(&mut self, member: &Member) {
         let name = member.name();
         let counter = |event| member.facts.counter(event);

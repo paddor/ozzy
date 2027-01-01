@@ -69,14 +69,15 @@ impl ReplicaActor {
     pub(super) fn storage_moved(&self) -> Option<bool> {
         self.driver
             .storage_stalled()
-            .then(|| self.storage.moved(self.journal.completed_jobs()))
+            .then(|| self.jobs.moved(self.journal.completed_jobs()))
     }
 
     /// Probe times of the peers a primary polls for receipt status.
     fn flow_probes(&self) -> impl Iterator<Item = Duration> + '_ {
-        let primary = self.driver.normal().is_some_and(|normal| {
-            self.configuration.primary(normal.snapshot().scope.view) == self.local
-        });
+        let primary = self
+            .driver
+            .normal()
+            .is_some_and(|normal| self.seat.leads(normal.snapshot().scope.view));
         self.work
             .flow
             .peers

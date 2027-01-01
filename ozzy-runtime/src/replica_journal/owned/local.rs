@@ -1,6 +1,7 @@
 use super::{
-    CommitMode, Digest, GroupJournal, JournalError, JournalFormat, JournalGeneration, Local, Mode,
-    OwnedConfig, OwnedJournal, SegmentHeader, prefix,
+    CommitMode, Digest, GroupJournal, JournalError, JournalFormat, JournalGeneration,
+    JournalPartitionIndex, Local, Mode, OwnedConfig, OwnedJournal, SegmentHeader, Serving,
+    Standing, prefix,
 };
 use ozzy_replication::local::{Configuration, Driver};
 
@@ -99,12 +100,13 @@ impl OwnedJournal {
         if prefix(journal.accepted_position()?) != applied {
             return Err(JournalError::CompletionMismatch);
         }
-        let images = candidate.activate(&journal)?;
-        let reader =
-            ozzy_journal_segment::JournalPartitionIndex::open(&journal, config.reads).await?;
+        let standing = Standing::Serving(Box::new(Serving {
+            images: candidate.activate(&journal)?,
+            reader: JournalPartitionIndex::open(&journal, config.reads).await?,
+        }));
         let driver = Driver::recover(config.configuration, generation, applied, config.writeback)?;
         let mode = Mode::Local(config.configuration);
-        let mut owner = Self::from_open(&config, mode, journal, Some(images), Some(reader))?;
+        let mut owner = Self::from_open(&config, mode, journal, standing)?;
         super::identities::restore_windows(&mut owner).await?;
         Ok((owner, driver))
     }

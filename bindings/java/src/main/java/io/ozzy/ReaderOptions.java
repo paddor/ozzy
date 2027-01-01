@@ -5,30 +5,39 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Initial history selection. Subscription and latest-end selection resolve lazily when polled.
+ * Where a {@link Consumer} starts, and which partitions it reads.
  *
- * @param start earliest retained history or latest confirmed ends
- * @param checkpoint saved delivered progress, or null; requires EARLIEST
- * @param partitions selected numeric partitions, or null for all
+ * <p>Without a partition selection it reads the whole topic, and also partitions the topic gets
+ * later, from their first record on. A checkpoint may then lack only partitions added since it was
+ * taken. With a selection, the checkpoint has to cover exactly the selected partitions.
+ *
+ * @param start where to start without a checkpoint
+ * @param checkpoint position to resume from, or null; requires {@link Start#EARLIEST}
+ * @param partitions numbers of the partitions to read, or null for all
  */
 public record ReaderOptions(Start start, Checkpoint checkpoint, List<Integer> partitions) {
     /** Initial position when no checkpoint is supplied. */
     public enum Start {
-        /** First retained record in each selected partition. */
+        /** The first record each partition still has, then everything after it. */
         EARLIEST,
-        /** Current confirmed ends, followed by new records. */
+        /**
+         * Only records confirmed after the consumer has subscribed. It subscribes to each partition
+         * with its first receive call, not when it is opened, so records sent between the two are
+         * skipped.
+         */
         LATEST
     }
 
-    /** Read all retained history. */
+    /** Read all partitions from the earliest retained record. */
     public ReaderOptions() {
         this(Start.EARLIEST, null, null);
     }
 
     /**
-     * Resume a checkpoint using its partition selection.
+     * Resume from a checkpoint, reading the partitions it has and no others. To also read
+     * partitions that the topic got later, use the full constructor with null partitions.
      *
-     * @param checkpoint saved delivered progress
+     * @param checkpoint position to resume from
      */
     public ReaderOptions(Checkpoint checkpoint) {
         this(
@@ -37,7 +46,13 @@ public record ReaderOptions(Start start, Checkpoint checkpoint, List<Integer> pa
                 List.copyOf(checkpoint.positions().keySet()));
     }
 
-    /** Validate and snapshot filters. Rust checks topic incarnation and complete coverage. */
+    /**
+     * Copy the selection. Whether the partitions exist and the checkpoint fits is checked when the
+     * consumer opens.
+     *
+     * @throws IllegalArgumentException if a checkpoint comes with {@link Start#LATEST}, or the
+     *     selection is empty or has negative or repeated numbers
+     */
     public ReaderOptions {
         Objects.requireNonNull(start);
         if (checkpoint != null && start != Start.EARLIEST)

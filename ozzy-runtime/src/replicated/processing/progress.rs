@@ -18,10 +18,14 @@ mod once_lock;
 #[cfg(all(test, ozzy_loom))]
 use once_lock::OnceLock;
 
+/// What a window, its owner, and its observers share. The three cursors are
+/// exclusive ends.
 #[derive(Debug)]
 struct Shared {
     identity: ProcessingIdentity,
+    /// The broker has stored progress up to here.
     confirmed: AtomicU64,
+    /// Every record before it was processed, so it may be committed.
     submitted: AtomicU64,
     delivered: AtomicU64,
     /// The source is draining: commit without the pacing interval.
@@ -32,7 +36,12 @@ struct Shared {
     /// then does one ring `changed`. Observers wait for confirmations, which
     /// always ring.
     submissions: Wanted,
+    /// Why the window should end, as its caller asked. The owner then drops
+    /// what it does and sets `failure`. A commit it has already sent may still
+    /// take effect at the broker.
     closing: OnceLock<ProgressError>,
+    /// Why it ended. The owner sets it after its last confirmation, so what is
+    /// unconfirmed then stays so.
     failure: OnceLock<ProgressError>,
     changed: StateSignal,
     // A token or pending confirmation keeps this reservation until its last alias.

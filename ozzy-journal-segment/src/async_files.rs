@@ -6,9 +6,12 @@ use std::{
     cell::RefCell, collections::VecDeque, ffi::OsString, io, ops::Range, path::PathBuf, rc::Rc,
 };
 
+/// Runs the file operations of one store on its shard's I/O lane. Clones share
+/// `readers`.
 #[derive(Debug, Clone)]
 pub(crate) struct Access {
     pub(crate) io: Local,
+    /// The group lock. Each job holds it until it ends, canceled or not.
     pub(crate) protection: Option<Handle>,
     pub(crate) readers: ReadHandles,
     /// Class of chunked reads and writes. Barriers, metadata, opens and
@@ -25,6 +28,7 @@ pub(crate) struct Span {
     pub(crate) length: usize,
 }
 
+/// Open segment files for indexed reads, the one used last at the end.
 pub(crate) type ReadHandles = Rc<RefCell<VecDeque<(PathBuf, crate::IndexSource, Handle)>>>;
 
 impl Access {
@@ -106,14 +110,15 @@ impl Access {
         Ok(handle)
     }
 
-    /// Drop cached leases of segments the manifest no longer selects. A
-    /// cached lease would keep a removed segment's space allocated; reads
-    /// in flight hold their own.
+    /// Drop cached leases of files the manifest no longer selects, also of one
+    /// that a pack or repair replaced under the same segment ID. A cached lease
+    /// would keep a removed file's space allocated; reads in flight hold their
+    /// own.
     pub(crate) fn retain_read_handles(&self, selected: &[crate::SegmentReference]) {
-        self.readers.borrow_mut().retain(|(_, source, _)| {
-            selected
-                .iter()
-                .any(|reference| reference.segment_id == source.segment_id)
+        self.readers.borrow_mut().retain(|(path, source, _)| {
+            selected.iter().any(|reference| {
+                reference.segment_id == source.segment_id && path.ends_with(reference.file_name())
+            })
         });
     }
 
@@ -358,6 +363,7 @@ impl Access {
         Ok(())
     }
 
+    /// The whole file at `path`. Fails if it is longer than `limit`.
     pub(crate) async fn read_file(
         &self,
         path: PathBuf,

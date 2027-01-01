@@ -35,20 +35,16 @@ impl OwnedJournal {
     }
 
     pub(in crate::replica_journal) fn accepted(&self) -> ozzy_replication::Prefix {
-        self.pending.back().copied().unwrap_or(self.applied)
-    }
-
-    pub(super) fn contains(&self, prefix: ozzy_replication::Prefix) -> bool {
-        prefix == self.applied || self.pending.contains(&prefix)
+        self.tail.accepted()
     }
 
     /// Maintenance that rewrites settled state needs every admitted write
     /// persisted and the accepted, committed, and applied prefixes equal.
     pub(super) fn require_settled(&self, ticket: ValidationTicket) -> Result<(), JournalError> {
         self.writeback.require_idle()?;
-        if !self.pending.is_empty()
-            || ticket.accepted() != self.applied
-            || ticket.committed() != self.applied
+        if !self.tail.is_settled()
+            || ticket.accepted() != self.tail.applied()
+            || ticket.committed() != self.tail.applied()
         {
             return Err(JournalError::CompletionMismatch);
         }
@@ -59,11 +55,11 @@ impl OwnedJournal {
         self.active(ticket)?;
         let images = self.images()?;
         if ticket.accepted() != self.accepted()
-            || ticket.applied() != self.applied
+            || ticket.applied() != self.tail.applied()
             || images.speculative().revision() != ticket.accepted().op.0
-            || images.committed().revision() != self.applied.op.0
-            || ticket.committed().op < self.applied.op
-            || !self.contains(ticket.committed())
+            || images.committed().revision() != self.tail.applied().op.0
+            || ticket.committed().op < self.tail.applied().op
+            || !self.tail.contains(ticket.committed())
         {
             return Err(JournalError::AppendMismatch);
         }
@@ -145,8 +141,8 @@ impl OwnedJournal {
                 ozzy_core::dedup::Error::Capacity
                 | ozzy_core::dedup::Error::PendingCapacity
                 | ozzy_core::dedup::Error::SnapshotCapacity,
-            ) if !self.pending.is_empty() => {
-                self.dedup.apply_wait.set(Some(self.applied.op.0));
+            ) if !self.tail.is_settled() => {
+                self.dedup.apply_wait.set(Some(self.tail.applied().op.0));
                 ReceivedValidation::Deferred {
                     validation: ticket,
                     buffer,
@@ -170,7 +166,7 @@ impl OwnedJournal {
             JournalError::Dedup(ozzy_core::dedup::Error::PendingOriginal(original))
                 if original <= ticket.accepted().op.0 =>
             {
-                self.dedup.apply_wait.set(Some(self.applied.op.0));
+                self.dedup.apply_wait.set(Some(self.tail.applied().op.0));
                 ReceivedValidation::Deferred {
                     validation: ticket,
                     buffer,

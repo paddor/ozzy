@@ -27,6 +27,8 @@ struct Lease {
     reader: Bell,
 }
 
+/// What one queued message holds until the last alias of its frames drops:
+/// one of the inbox's frame permits, and the inbox's own lease.
 #[derive(Debug)]
 struct MessageLease {
     permit: Option<OwnedSemaphorePermit>,
@@ -131,8 +133,12 @@ pub(in crate::replicated) struct Inbox {
     /// Driver: publications came in that the cursor has not heard of.
     published: AtomicBool,
     lease: Arc<Lease>,
+    /// Bounds the messages whose bytes are alive: those queued, and those the
+    /// application still holds records of.
     frames: Arc<Semaphore>,
     limits: EnvelopeLimits,
+    /// The SUB drivers' signal. It rings when the cursor drops, so that they
+    /// leave a topic nobody else follows.
     interests: Arc<StateSignal>,
 }
 
@@ -396,6 +402,8 @@ impl Inbox {
         self.changed();
     }
 
+    /// Whether a record frame belongs to the selected generation and came from
+    /// where that was sent.
     pub(super) fn matches_records(
         &self,
         broker: NodeId,
@@ -411,6 +419,8 @@ impl Inbox {
         })
     }
 
+    /// The same for a reply, which carries the request ID of the SUBSCRIBE and
+    /// not the subscription.
     pub(super) fn matches_request(
         &self,
         broker: NodeId,
@@ -447,6 +457,8 @@ impl Inbox {
         self.changed();
     }
 
+    /// A copy of `message` that holds a frame permit, or `None` without one
+    /// free. The copy lets go of the transport's receive buffer.
     fn compact(&self, message: &Message) -> Option<Message> {
         let lease = Arc::new(MessageLease {
             permit: Some(self.frames.clone().try_acquire_owned().ok()?),

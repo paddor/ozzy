@@ -30,7 +30,7 @@ impl CanonicalState {
             OperationBody::OpenProducer(value) => {
                 self.prepare_open(*value, op_number, identities)?
             }
-            OperationBody::Append(value) => self.prepare_append(value)?,
+            OperationBody::Append(value) => (self.prepare_append(value)?, Vec::new()),
             OperationBody::ResolvedAppend(value) => {
                 return self.prepare_resolved_append(op_number, value);
             }
@@ -135,6 +135,9 @@ impl CanonicalState {
         ))
     }
 
+    /// Open a session or raise its epoch. `expected_epoch` is `None` exactly
+    /// when the producer has no session here. An epoch above `retired_epoch` is
+    /// the leader's choice, which this does not check.
     fn prepare_open(
         &self,
         value: OpenProducer,

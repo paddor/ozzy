@@ -43,6 +43,9 @@ pub(super) fn validate_filters(
     Ok(())
 }
 
+/// Check every row of an index image. Each step checks one row and returns its
+/// bytes, so a caller can yield in between. `section_checks` does the same for
+/// an encoded file.
 pub(super) fn image_checks(
     image: &SegmentIndexImage,
 ) -> impl Iterator<Item = Result<usize, IndexFileError>> + '_ {

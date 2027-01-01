@@ -1,6 +1,8 @@
 //! What an installation stages beside the log that stays selected.
 
-use super::{ImageLimits, Lacked, OwnedJournal, ReceivingCheckpoint, Stopped, TransferMemory};
+use super::{
+    ImageLimits, Lacked, OwnedJournal, ReceivingCheckpoint, Standing, Stopped, TransferMemory,
+};
 use crate::replica_journal::{JournalError, authority::position};
 use ozzy_journal_segment::{
     CheckpointRecovery, GroupJournal, IndexBuildLimits, NoRoom, SuffixInstaller, SuffixRequest,
@@ -35,7 +37,7 @@ impl Means {
         Self {
             whole: memory.map(|memory| (ImageLimits::of(owner), memory)),
             index: owner.recovery.index,
-            served: matches!(owner.stopped, Stopped::Served(_)),
+            served: matches!(owner.standing, Standing::Stopped(Stopped::Served(_))),
         }
     }
 }

@@ -55,7 +55,9 @@ pub(super) struct Reclaim<'a> {
     access: &'a Access,
     root: &'a Path,
     limits: Limits,
+    /// What readers and builds still need.
     pins: &'a PinRegistry,
+    /// The selection, which `current` names.
     manifest: &'a Manifest,
     current: CurrentReference,
     bounds: Bounds,

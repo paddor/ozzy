@@ -50,6 +50,10 @@ pub enum OperationCodecError {
     #[error("append record must contain at least one message part")]
     /// A record has no payload parts.
     EmptyRecordParts,
+    #[error("append record has an unknown encoding, or sizes that do not fit it")]
+    /// The record's encoding tag is unknown, or its part count or decoded size
+    /// is not valid for the encoding or over the limits.
+    InvalidRecordEncoding,
     #[error("prepared append payload is invalid or does not match its raw record view")]
     /// The prepared payload is invalid or conflicts with the raw view.
     InvalidPreparedPayload,

@@ -12,6 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// The open directory of one store. Reads and replaces metadata files by name.
 #[derive(Debug, Clone)]
 pub(super) struct Files {
     pub(super) root: PathBuf,
@@ -21,6 +22,8 @@ pub(super) struct Files {
     /// The lock is this store's own file. Otherwise it guards a whole
     /// volume and outlives the store.
     own_lock: bool,
+    /// Opened by its first use, and closed when the file is replaced or
+    /// removed.
     evidence: Option<Handle>,
     pub(super) limits: Limits,
     pub(super) readers: crate::async_files::ReadHandles,
@@ -79,6 +82,8 @@ impl Files {
         result
     }
 
+    /// Read a whole file of at most `limit` bytes, and of `exact` bytes if
+    /// given.
     pub(super) async fn read(
         &self,
         name: &str,

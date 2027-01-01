@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+/// Counts open descriptors per shard. Each shard has a fixed share of `limit`.
 #[derive(Debug)]
 pub(super) struct Budget {
     limit: usize,
@@ -50,6 +51,7 @@ impl Budget {
     }
 }
 
+/// One descriptor of a shard's share, returned on drop.
 #[derive(Debug)]
 pub(super) struct Reservation {
     budget: Arc<Budget>,

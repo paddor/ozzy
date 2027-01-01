@@ -3,8 +3,8 @@
 mod observe;
 mod progress;
 mod writes;
-pub(super) use progress::StorageProgress;
-pub(super) use writes::Writes;
+use progress::StorageProgress;
+use writes::Writes;
 
 use futures::future::LocalBoxFuture;
 use ozzy_journal_segment::NoRoom;
@@ -40,6 +40,81 @@ pub(super) enum SyncEvent {
     Installed(SyncTicket),
 }
 
+/// The storage work of one actor that has yet to complete.
+#[derive(Debug, Default)]
+pub(super) struct Jobs {
+    /// The one command that uses the journal as a whole.
+    command: Option<PendingIo>,
+    /// One primary history read replayed to a lagging peer. It starts only
+    /// while `command` is empty, and a command may start beside it. It holds
+    /// the transfer arena until it completes.
+    replay: Option<PendingReplay>,
+    /// Writes and their sync go on beside both.
+    pub(super) writes: Writes,
+    progress: StorageProgress,
+}
+
+impl Jobs {
+    /// Follow `command`. Only one runs at a time.
+    pub(super) fn start(&mut self, command: PendingIo) {
+        assert!(self.command.is_none());
+        self.command = Some(command);
+    }
+
+    /// Whether a command runs, so that no other may start.
+    pub(super) const fn running(&self) -> bool {
+        self.command.is_some()
+    }
+
+    /// Follow the read that repairs a peer. Only one runs at a time.
+    pub(super) fn start_replay(&mut self, replay: PendingReplay) {
+        assert!(self.replay.is_none());
+        self.replay = Some(replay);
+    }
+
+    /// Whether a replay has yet to complete.
+    pub(super) const fn replays(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    /// Whether a replay still reads, and does not only wait for memory.
+    pub(super) fn reads_replay(&self) -> bool {
+        self.replay.as_ref().is_some_and(PendingReplay::reads)
+    }
+
+    /// End a replay that only waits for memory, and take its arena.
+    pub(super) fn give_up_replay(&mut self) -> Option<AppendBuffer> {
+        debug_assert!(!self.reads_replay());
+        self.replay.take()?.give_up()
+    }
+
+    /// Whether any command, replay, write, or sync has yet to complete.
+    pub(super) fn unsettled(&self) -> bool {
+        self.running() || self.replays() || self.writes.unsettled()
+    }
+
+    /// Whether the command persists a promise or an installation, which the
+    /// view waits for.
+    fn decides_view(&self) -> bool {
+        matches!(
+            self.command,
+            Some(
+                PendingIo::Promise(_)
+                    | PendingIo::Begin(_)
+                    | PendingIo::Range(_)
+                    | PendingIo::Chunk(_)
+                    | PendingIo::Finish(_)
+            )
+        )
+    }
+
+    /// Whether the storage lane, with `completed` jobs by now, did any since
+    /// the last round.
+    pub(super) const fn moved(&self, completed: u64) -> bool {
+        self.progress.moved(completed)
+    }
+}
+
 /// A read that repairs the peer `to`, and then the wait for memory if there
 /// was none for what it read.
 pub(super) struct PendingReplay {
@@ -66,7 +141,7 @@ impl PendingReplay {
         }
     }
 
-    pub(super) async fn wait(&mut self) -> Result<Completed, JournalError> {
+    async fn wait(&mut self) -> Result<Completed, JournalError> {
         if self.short.is_none() {
             let fetched = (&mut self.completion).await?;
             let Some(memory) = fetched.memory_returned() else {
@@ -82,12 +157,12 @@ impl PendingReplay {
     }
 
     /// Whether the read still runs, and does not only wait for memory.
-    pub(super) const fn reads(&self) -> bool {
+    const fn reads(&self) -> bool {
         self.short.is_none()
     }
 
     /// Take the arena of a read that only waits for memory.
-    pub(super) fn give_up(&mut self) -> Option<AppendBuffer> {
+    fn give_up(mut self) -> Option<AppendBuffer> {
         self.short.take().map(|(fetched, _)| fetched.into_buffer())
     }
 }
@@ -113,7 +188,7 @@ impl super::ReplicaActor {
                     .journal
                     .finish_pipelined_sync(ready)
                     .map_err(|rejected| rejected.reason)?;
-                self.writes.sync(PendingSync::Install(install));
+                self.jobs.writes.sync(PendingSync::Install(install));
             }
             SyncEvent::Installed(ticket) => self.complete_normal(Completed::Sync(ticket), now)?,
         }

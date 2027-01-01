@@ -17,6 +17,7 @@ pub(crate) struct Groups {
     header: SegmentHeader,
     reference: SegmentReference,
     limits: Limits,
+    /// Where the walk must arrive.
     expected: End,
     walk: GroupWalk,
     /// Bytes read from the file; the unread group starts at `start`.
@@ -27,15 +28,19 @@ pub(crate) struct Groups {
     read_ahead: usize,
     configuration_epoch: u64,
     promised_view: u64,
+    /// The walk arrived there, and everything matched.
     ended: bool,
     work: crate::cooperative::Budget,
 }
 
+/// Validated end of a segment.
 #[derive(Debug, Clone, Copy)]
 struct End {
     offset: u64,
     digest: Digest,
     chain: ChainPosition,
+    /// Number after the last group. For a sealed segment it is the first one of
+    /// the next segment, which can be higher.
     group_number: u64,
 }
 
@@ -55,6 +60,7 @@ pub(crate) struct GroupScope {
     path: std::path::PathBuf,
     reference: SegmentReference,
     expected: End,
+    /// `None` for a sealed segment.
     active_header: Option<SegmentHeader>,
     group_id: ozzy_proto::GroupId,
     limits: Limits,

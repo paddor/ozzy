@@ -38,10 +38,13 @@ pub struct Snapshot {
 pub struct Driver {
     configuration: Configuration,
     journal: JournalProgress,
+    /// End of the admitted log. `applied <= committed <= accepted`.
     accepted: Prefix,
     committed: Prefix,
     applied: Prefix,
+    /// Every operation after `applied` through `accepted`.
     operations: VecDeque<PreparedOperation>,
+    /// Canonical body bytes of `operations`.
     body_bytes: usize,
     limits: PipelineLimits,
 }
@@ -66,7 +69,7 @@ impl Driver {
         recovered: Prefix,
         limits: PipelineLimits,
     ) -> Result<Self, Error> {
-        if generation.0 == 0 || (recovered.op.0 == 0) != (recovered.digest == crate::Digest::ZERO) {
+        if generation.0 == 0 || !recovered.well_formed() {
             return Err(Error::Lineage);
         }
         if limits.max_operations == 0

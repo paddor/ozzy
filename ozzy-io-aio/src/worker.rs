@@ -12,6 +12,8 @@ use std::{
     task::{Wake, Waker},
 };
 
+/// Runs direct writes through one kernel context: at most `depth` data writes,
+/// and one progress write beside them.
 pub(crate) struct Driver {
     pub(crate) depth: usize,
 }

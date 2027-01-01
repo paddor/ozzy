@@ -122,10 +122,8 @@ impl ViewChange {
         if self.promise != Promise::Prior(installed)
             || log.last_normal_view != installed
             || self.configuration.primary(installed) != self.configuration.voter(self.local)
-            || committed.op < log.committed.op
-            || committed.op > log.accepted.op
-            || (committed.op == log.committed.op && committed != log.committed)
-            || (committed.op == log.accepted.op && committed != log.accepted)
+            || !log.committed.within(committed)
+            || !committed.within(log.accepted)
         {
             return false;
         }

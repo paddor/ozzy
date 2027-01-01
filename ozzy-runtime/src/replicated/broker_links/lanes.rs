@@ -75,11 +75,18 @@ impl WriterLanes {
         Ok(())
     }
 
-    /// Close every lane and observe its teardown; report the first failure.
-    pub(super) async fn shutdown(&self) -> Result<(), BrokerLinkError> {
+    /// Have every lane close.
+    pub(super) fn stop(&self) {
+        for lane in &self.lanes {
+            lane.0.stop();
+        }
+    }
+
+    /// Once stopped, wait until every lane is closed; report the first failure.
+    pub(super) async fn torn_down(&self) -> Result<(), BrokerLinkError> {
         let mut result = Ok(());
         for lane in &self.lanes {
-            let closed = lane.shutdown_owner().await;
+            let closed = lane.torn_down().await;
             if result.is_ok() {
                 result = closed;
             }

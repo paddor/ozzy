@@ -40,6 +40,7 @@ mod room;
 mod served;
 mod space;
 mod spare;
+mod tail;
 pub(super) use identities::HeldIdentities;
 pub use replay::{CompletedReplay, PreparedReplay, ReplayRequest};
 mod receiving;
@@ -57,7 +58,8 @@ pub use writeback::{
 };
 
 use ownership::JournalOwner;
-use served::Stopped;
+use served::{Serving, Standing, Stopped};
+use tail::Tail;
 
 use super::read::capacity::ReadCapacity;
 use super::{
@@ -67,7 +69,7 @@ use ozzy_core::state::CanonicalImages;
 use ozzy_io::Local;
 use ozzy_journal_segment::{
     CanonicalRecoveryLimits, CommitMode, GroupJournal, JournalFormat, JournalHistory,
-    JournalIdentityIndex, JournalLimits, SegmentHeader,
+    JournalIdentityIndex, JournalLimits, JournalPartitionIndex, SegmentHeader,
 };
 use ozzy_replication::{
     Digest, FrozenLog, JournalGeneration, PipelineLimits, Prefix, PromiseTicket, RecoveredState,
@@ -87,30 +89,35 @@ pub struct OwnedJournal {
     journal: JournalOwner,
     configuration: Mode,
     scope: Scope,
-    images: Option<CanonicalImages<JournalIdentityIndex>>,
+    /// What this copy derived from its log, and whether it serves it.
+    standing: Standing,
     indexing: indexing::Indexing,
-    /// What an election left of the images and all else derived from the log.
-    stopped: served::Stopped,
     room: room::Room,
     space: space::Space,
     dedup: dedup::State,
+    /// Limits for a topic with delay. Without them only the bounds of the held
+    /// rows in memory apply, at their defaults.
     delay: Option<DelayLimits>,
+    /// Scheduled records that are not released yet.
     held: Option<held::Held>,
-    selected: Option<served::Selected>,
     history: history::ElectionSource,
     replay: replay::Replay,
     check: check::Check,
+    /// History kept for the copies that rebuild from this one, by voter slot.
     donors: [Option<donor::Source>; 3],
-    applied: Prefix,
-    pending: std::collections::VecDeque<Prefix>,
+    tail: Tail,
     writeback: writeback::Writeback,
-    reader: Option<ozzy_journal_segment::JournalPartitionIndex>,
     read_limits: ozzy_journal_segment::PartitionReadLimits,
+    /// Goes with every read that runs without the owner. A result with another
+    /// key is of another owner and refused.
     read_key: std::rc::Rc<()>,
+    /// Where partitions ended in the log of the last installation.
     pub(in crate::replica_journal) installed_ends: Option<install::InstalledEnds>,
     limits: JournalLimits,
     recovery: CanonicalRecoveryLimits,
     arenas: super::arenas::OwnedArenas,
+    /// A mutation failed, was dropped, or runs right now. Each sets it first
+    /// and clears it when it succeeds, so a canceled one leaves it set.
     faulted: bool,
 }
 
@@ -220,11 +227,14 @@ impl OwnedJournal {
         let accepted = prefix(journal.accepted_position()?);
         // A restarted replica holds no images until an election installs. Its
         // installation replays only after the recovered committed state.
-        let (images, stopped) = if fresh {
-            (Some(candidate.activate(&journal)?), Stopped::Nothing)
+        let standing = if fresh {
+            Standing::Serving(Box::new(Serving {
+                images: candidate.activate(&journal)?,
+                reader: JournalPartitionIndex::open(&journal, config.reads).await?,
+            }))
         } else {
             let state = candidate.committed_images().committed().clone();
-            (None, Stopped::Committed(Box::new(state)))
+            Standing::Stopped(Stopped::Committed(Box::new(state)))
         };
         let manifest = journal.manifest();
         let scope = Scope {
@@ -247,19 +257,8 @@ impl OwnedJournal {
                 },
             }),
         };
-        let reader = if fresh {
-            Some(ozzy_journal_segment::JournalPartitionIndex::open(&journal, config.reads).await?)
-        } else {
-            None
-        };
-        let mut owner = Self::from_open(
-            &config,
-            Mode::Replicated(configuration),
-            journal,
-            images,
-            reader,
-        )?;
-        owner.stopped = stopped;
+        let mode = Mode::Replicated(configuration);
+        let mut owner = Self::from_open(&config, mode, journal, standing)?;
         if fresh {
             identities::restore_windows(&mut owner).await?;
         }
@@ -270,8 +269,7 @@ impl OwnedJournal {
         config: &OwnedConfig<C>,
         configuration: Mode,
         journal: GroupJournal,
-        images: Option<CanonicalImages<JournalIdentityIndex>>,
-        reader: Option<ozzy_journal_segment::JournalPartitionIndex>,
+        standing: Standing,
     ) -> Result<Self, JournalError> {
         let scope = Scope {
             view: journal.manifest().promised_view,
@@ -284,23 +282,19 @@ impl OwnedJournal {
             journal: JournalOwner::Ready(Box::new(journal)),
             configuration,
             scope,
-            images,
-            stopped: Stopped::Nothing,
+            standing,
             room: room::Room::default(),
             space: space::Space::default(),
             indexing: indexing::Indexing::default(),
             dedup: dedup::State::new(config.deduplication),
             delay: config.delay,
             held: None,
-            selected: None,
             history: history::ElectionSource::default(),
             replay: replay::Replay::default(),
             check: check::Check::default(),
             donors: std::array::from_fn(|_| None),
-            applied,
-            pending: std::collections::VecDeque::new(),
+            tail: Tail::applied_through(applied),
             writeback: writeback::Writeback::new(config.writeback, config.write_group_bytes),
-            reader,
             read_limits: config.reads,
             read_key: std::rc::Rc::new(()),
             installed_ends: None,
@@ -349,8 +343,8 @@ impl OwnedJournal {
     /// Intact restart and election promises expose no old normal authority.
     pub fn images(&self) -> Result<&CanonicalImages<JournalIdentityIndex>, JournalError> {
         self.healthy()?;
-        self.images
-            .as_ref()
+        self.standing
+            .images()
             .ok_or(JournalError::InstallationMismatch)
     }
 
@@ -414,15 +408,12 @@ impl OwnedJournal {
             Box::pin(self.journal.give_up()).await?;
             // Release derived readers before draining directory protection.
             self.history.release();
-            self.reader = None;
             self.indexing.reset();
             self.replay.clear();
             self.check.clear();
             self.donors = std::array::from_fn(|_| None);
-            self.images = None;
             self.held = None;
-            self.stopped = Stopped::Nothing;
-            self.selected = None;
+            self.standing = Standing::default();
             self.journal.take_ready()?.close().await?;
             Ok(())
         })

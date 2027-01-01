@@ -90,26 +90,49 @@ pub struct ReplicaSnapshot {
 /// Producer success additionally requires ordered application of committed ops.
 #[derive(Debug)]
 pub struct NormalReplica {
+    /// The view in its scope is the one installed here.
     configuration: Configuration,
     local: VoterIndex,
     status: Status,
     journal: JournalProgress,
+    /// One pipeline window. A backup retains twice as much, see
+    /// `PipelineLimits::backup`.
     limits: PipelineLimits,
+    /// Every operation after `retained_base` through `accepted`, without a gap.
+    /// Empty while `journal_tail` is set.
     operations: VecDeque<PreparedOperation>,
+    /// Canonical body bytes of `operations`.
     body_bytes: usize,
+    /// End of the log here, written or not. `applied <= committed <= accepted`.
     accepted: Prefix,
+    /// Confirmed by a quorum, and never past the local durable prefix: a backup
+    /// that knows of a later commit keeps it in `known_commit`.
     committed: Prefix,
     applied: Prefix,
-    // Descriptors start after the applied prefix stored under the group policy.
+    /// The lower of the applied and the durable prefix. Operations through here
+    /// left `operations`.
     retained_base: Prefix,
+    /// Highest commit the primary of this view announced, on a backup.
+    /// `committed` follows once the operations are durable here. A primary
+    /// leaves it at the commit it installed.
     known_commit: OpNumber,
+    /// Primary only: how far each backup acknowledged in this view. The own
+    /// slot stays zero, since the own evidence is in `journal`.
     acknowledged: Voters<OpNumber>,
+    /// End of the log this view started with. A primary admits nothing new
+    /// before it applied that log and holds it durable, and a backup confirmed
+    /// it.
     activation_tail: OpNumber,
+    /// What installed this view, which the primary repeats to its backups.
+    /// `None` after bootstrap and in a role restored from disk, which is
+    /// fenced.
     installed_view: Option<crate::StartView>,
     /// How this copy came back into its view after a restart.
     pub(crate) resume: Resume,
     /// The log the primary last announced for this view, on a backup.
     announced: Option<crate::StartView>,
+    /// End of an installed or recovered log whose operations after `applied`
+    /// are only on disk. Nothing new is admitted until it is applied.
     journal_tail: Option<Prefix>,
 }
 
@@ -409,6 +432,9 @@ impl NormalReplica {
         Ok(())
     }
 
+    /// Operation `op` with its chain digest. `HistoryGap` past the accepted
+    /// prefix. `HistoryUnavailable` for what left the window, and for the
+    /// inside of a tail on disk, whose digests only the journal has.
     fn prefix_at(&self, op: OpNumber) -> Result<Prefix, ReplicationError> {
         if op == self.applied.op {
             return Ok(self.applied);
@@ -442,6 +468,7 @@ impl NormalReplica {
             .ok_or(ReplicationError::HistoryUnavailable)
     }
 
+    /// Release the operations that are both applied and durable here.
     fn reclaim(&mut self) -> Result<(), ReplicationError> {
         let through = self.applied.op.min(self.stored_through());
         if through <= self.retained_base.op {
@@ -453,6 +480,9 @@ impl NormalReplica {
         Ok(())
     }
 
+    /// Raise `committed` to what the evidence at hand proves: the own disk, and
+    /// either one backup's acknowledgment or the primary's announcement. A
+    /// fenced role commits nothing more.
     fn advance_commit(&mut self) -> Result<(), ReplicationError> {
         if self.status != Status::Normal {
             return Ok(());

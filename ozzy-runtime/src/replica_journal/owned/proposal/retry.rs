@@ -355,7 +355,10 @@ impl OwnedJournal {
             max_bytes: self.limits.operations.max_payload_bytes,
         };
         let journal = self.journal.readable()?;
-        let reader = self.reader.as_mut().ok_or(JournalError::AppendMismatch)?;
+        let reader = self
+            .standing
+            .reader_mut()
+            .ok_or(JournalError::AppendMismatch)?;
         let partition = retry.batch.partition;
         let mut recent = reader
             .read_offsets_with_positions(journal, partition, &offsets, limits)
@@ -402,8 +405,8 @@ impl OwnedJournal {
     ) -> Result<ozzy_journal_segment::DecodedOperation<'static>, JournalError> {
         let journal = self.journal.readable()?;
         let operation = self
-            .reader
-            .as_mut()
+            .standing
+            .reader_mut()
             .ok_or(JournalError::AppendMismatch)?
             .read_operation_number(journal, number)
             .await?;

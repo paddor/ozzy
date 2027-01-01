@@ -112,9 +112,9 @@ impl ReplicaActor {
 
     /// Only a normal leader releases held records.
     fn releasing(&self) -> bool {
-        self.driver.normal().is_some_and(|normal| {
-            self.configuration.primary(normal.snapshot().scope.view) == self.local
-        })
+        self.driver
+            .normal()
+            .is_some_and(|normal| self.seat.leads(normal.snapshot().scope.view))
     }
 
     /// When this normal copy's next held-row load may start.
@@ -139,8 +139,8 @@ impl ReplicaActor {
 
     fn maintenance_ready(&self, now: Duration, next: Duration) -> bool {
         now >= next
-            && self.pending.is_none()
-            && !self.writes.unsettled()
+            && !self.jobs.running()
+            && !self.jobs.writes.unsettled()
             && !self.work.sync.needed
             && self.application_ready()
             && self.journal.available_command_slots() != 0
@@ -161,7 +161,7 @@ impl ReplicaActor {
             .ok_or_else(|| ActorError::history(HistoryReason::Retention))?
             .snapshot();
         if snapshot.applied != snapshot.committed {
-            self.pending = Some(PendingIo::Apply(
+            self.jobs.start(PendingIo::Apply(
                 self.journal
                     .apply_committed(self.driver.begin_validation()?)?,
             ));
@@ -171,12 +171,12 @@ impl ReplicaActor {
             self.maintenance.foreground_due = true;
             return Ok(());
         }
-        let leader = self.configuration.primary(snapshot.scope.view) == self.local;
-        let settled = snapshot.accepted == snapshot.applied && self.pending_replay.is_none();
+        let leader = self.seat.leads(snapshot.scope.view);
+        let settled = snapshot.accepted == snapshot.applied && !self.jobs.replays();
         let step = self
             .maintenance
             .retention
-            .start(now, settled, self.pending_replay.is_none());
+            .start(now, settled, !self.jobs.replays());
         match step {
             // Identity expiry owed by the last turn runs now, between
             // foreground turns, instead of draining the core for a full turn.
@@ -184,7 +184,7 @@ impl ReplicaActor {
                 self.maintenance.foreground_due = true;
                 crate::profiling::event(crate::profiling::Event::IdentityRetention);
                 let ticket = self.driver.begin_validation()?;
-                self.pending = Some(PendingIo::IdentityRetention(
+                self.jobs.start(PendingIo::IdentityRetention(
                     self.journal.retain_identities(ticket, leader)?,
                 ));
             }
@@ -192,7 +192,7 @@ impl ReplicaActor {
                 let seed = ozzy_proto::OperationId::from_bytes(*self.ids.request()?.as_bytes());
                 crate::profiling::event(crate::profiling::Event::RetentionTurn);
                 let ticket = self.driver.begin_validation()?;
-                self.pending = Some(PendingIo::Retention(
+                self.jobs.start(PendingIo::Retention(
                     self.journal.retention_turn(ticket, seed, leader)?,
                 ));
             }

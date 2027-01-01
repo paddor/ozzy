@@ -22,8 +22,10 @@ use std::io;
 pub struct Repair {
     directory: RecoveryDirectory,
     state: State,
+    /// Repaired files, synced and not selected.
     replacements: Vec<SegmentReference>,
     generation: JournalGeneration,
+    /// Capacity of all files created so far, against the staging limit.
     staged_bytes: u64,
     faulted: bool,
 }
@@ -179,6 +181,8 @@ impl Repair {
         Ok(advanced)
     }
 
+    /// Repair one damaged segment after another until one lacks operations.
+    /// Then [`State::pending`] is what the donor must send.
     async fn advance_local(&mut self) -> Result<(), DirectoryError> {
         while let Some(range) = self.state.ranges.get(self.state.next).copied() {
             if self.state.source.is_empty() {
@@ -207,6 +211,8 @@ impl Repair {
         Ok(())
     }
 
+    /// Take what the damaged file of `range` still holds. A file that is
+    /// missing or too long holds nothing.
     async fn load_local(&mut self, range: RepairRange) -> Result<(), DirectoryError> {
         let reference = *self
             .directory
@@ -242,6 +248,9 @@ impl Repair {
         Ok(())
     }
 
+    /// Write all operations of `range` to the new file, sync it, and return its
+    /// sealed reference. Its groups need not be those of the damaged file, but
+    /// the operations must end where the next segment goes on.
     async fn fill_replacement(
         &self,
         range: RepairRange,
@@ -297,6 +306,8 @@ impl Repair {
         Ok(reference)
     }
 
+    /// Create a new file generation of selected segment `id`, with the header
+    /// that links it to the segment before.
     async fn create_replacement(
         &mut self,
         id: u64,

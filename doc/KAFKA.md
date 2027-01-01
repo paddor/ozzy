@@ -66,7 +66,8 @@ The gateways keep Kafka consumer groups in the topic `kafka-groups`.
 A record has two parts: the key, then the value. A record with only the
 key deletes it. Of the records with one key, the last in offset order
 counts. A record whose key does not start with the magic is not the
-gateway's and is skipped.
+gateway's and is skipped. One that the gateway writes [again](#retention) has a
+third part: the offset of the original as an `int64`. It counts as from there.
 
 Fields use Kafka's fixed-width encoding, big-endian:
 
@@ -80,10 +81,11 @@ Key:
 | --- | --- | --- |
 | Magic | 4 | `O`, `Z`, `K`, `G` |
 | Version | 1 | 1 |
-| Kind | 1 | 1: a group. 2: a committed offset |
+| Kind | 1 | 1: a group. 2: a committed offset. 3: an offset that waits for its transaction. 4: a transaction's outcome |
 | Group | string | The group's name |
-| Topic | string | Kind 2 only: the topic |
-| Partition | `int32` | Kind 2 only: the partition |
+| Producer ID | `int64` | Kinds 3 and 4 only: the transaction's producer |
+| Topic | string | Kinds 2 and 3 only: the topic |
+| Partition | `int32` | Kinds 2 and 3 only: the partition |
 
 Value of a group:
 
@@ -122,6 +124,18 @@ Value of a committed offset:
 | Leader epoch | `int32` | The epoch the client sent, or -1 |
 | Metadata | string | The client's metadata; empty when it sent none |
 | Commit time | `int64` | Unix milliseconds, from the gateway's clock |
+
+The value of an offset that waits for its transaction is the producer's epoch
+as an `int16`, then the same fields.
+
+Value of a transaction's outcome:
+
+| Field | Type | Content |
+| --- | --- | --- |
+| Number | `int64` | Higher for a later transaction of the producer. Only the first record with a number counts |
+| Epoch | `int16` | The producer's epoch from then on |
+| Committed | boolean | 1 if the transaction was committed, 0 if it was aborted |
+| Time | `int64` | Unix milliseconds |
 
 - An offset is stored as committed: a lower one or one past the end too.
 - Records of one key are written one at a time, so the partition holds

@@ -105,6 +105,8 @@ impl ShardJournal {
         })
     }
 
+    /// Start the next write group, or the roll that it needs. A roll starts only
+    /// with no write or sync in flight. `true` when something started or failed.
     fn start_write(&mut self) -> bool {
         if self.failed || self.writes.len() >= self.config.write_depth {
             return false;

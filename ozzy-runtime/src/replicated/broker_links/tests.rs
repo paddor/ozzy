@@ -230,6 +230,27 @@ async fn writer_lanes_run_on_their_own_owner_threads() {
     .expect("writer lanes stalled");
 }
 
+/// A dropped shutdown stops only the waiting, also for the lanes.
+#[tokio::test]
+async fn a_canceled_shutdown_still_closes_every_writer_lane() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let owners = std::num::NonZeroUsize::new(3).unwrap();
+        let runtime = WriterRuntime::with_owners(owners).unwrap();
+        let mut config = unanswered();
+        config.append = Some(AppendLinkLimits {
+            writers: 4,
+            requests: 4,
+            records: 16,
+            bytes: 1024 * 1024,
+        });
+        let links = BrokerLinks::connect(&runtime, config).await.unwrap();
+        let _ = futures::poll!(Box::pin(links.shutdown()));
+        links.0.lanes.torn_down().await.unwrap();
+    })
+    .await
+    .expect("a writer lane stayed open");
+}
+
 /// One-partition topic `id` on the first broker of `config`.
 fn topic_on(config: &BrokerLinksConfig, id: u8) -> TopicMetadata {
     use ozzy_proto::{GroupId, PartitionIncarnation, TopicId, directory};

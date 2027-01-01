@@ -58,6 +58,8 @@ impl<I: IdentityIndex> CanonicalImages<I> {
         )
     }
 
+    /// Plan every item against the effect of those before it. `read` names the
+    /// state an item depends on, `prepare` validates one item.
     fn prepare_group_with<T>(
         &self,
         items: &(impl ExactSizeIterator<Item = T> + Clone),
@@ -79,6 +81,8 @@ impl<I: IdentityIndex> CanonicalImages<I> {
         for (index, item) in items.clone().enumerate() {
             let candidate = changed.as_ref().unwrap_or(&self.speculative);
             let plan = prepare(item, candidate, &identities)?;
+            // Nothing reads the state after the last item, so that one is only
+            // checked. A group of one copies nothing.
             if index + 1 == count {
                 identities
                     .check_capacity(plan.identity_claims().len())

@@ -24,7 +24,10 @@ use once_lock::OnceLock;
 /// Contains no payloads or admission queues.
 #[derive(Debug)]
 pub(super) struct Progress {
+    /// Every sequence below it is confirmed.
     confirmed: AtomicU64,
+    /// Set before `transition` is sealed. An observer trusts it only after the
+    /// seal: a confirmation may still be on its way.
     pub(super) failure: OnceLock<WriterError>,
     // One owner publishes confirmations. Failure may seal from another thread;
     // an active publisher finishes before observers can see the terminal seal.
@@ -78,6 +81,8 @@ impl Progress {
         }
     }
 
+    /// Wait until every sequence below `target` is confirmed, or the writer
+    /// failed without that.
     pub(super) async fn wait(&self, target: u64) -> Result<(), WriterError> {
         self.changed.wait_for(|| self.observe(target)).await
     }
@@ -136,6 +141,10 @@ impl Progress {
         self.terminal.close();
     }
 
+    /// Confirm `first..end`, which may not leave a gap after the prefix.
+    /// `retire` gets the count of newly confirmed records and runs before the
+    /// prefix moves, so whoever sees a record confirmed finds its receipt. An
+    /// error when the writer failed first: then nothing is confirmed.
     pub(super) fn confirm<T>(
         &self,
         first: u64,

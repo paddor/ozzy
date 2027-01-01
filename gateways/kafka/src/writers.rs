@@ -154,6 +154,7 @@ pub struct Writers {
     open: RefCell<BTreeMap<String, Open>>,
     /// The turn to open a writer, so a topic gets one, and how many were.
     opening: Mutex<u64>,
+    /// Room for [`Producing::decoded_bytes`].
     decoded: Arc<Semaphore>,
 }
 

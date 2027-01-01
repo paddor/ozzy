@@ -13,6 +13,7 @@ use ozzy_proto::{
 use super::super::BrokerLinkError;
 use super::{Lease, track};
 
+/// A control request by its command. The same value checks the reply.
 #[derive(Debug, Clone)]
 pub(in crate::replicated) enum Body {
     Topic(directory::TopicRequest),
@@ -29,12 +30,14 @@ pub(in crate::replicated) enum Body {
     Inspect(Box<group::InspectRequest>),
     Delete(Box<group::DeleteRequest>),
     Unsubscribe {
+        /// The only session it may go to: a subscription ends with its own.
         session: LinkSessionId,
         unsubscribe: reader::Unsubscribe,
     },
 }
 
 impl Body {
+    /// The request's opcode and that of its reply.
     pub(super) fn opcodes(&self) -> (Opcode, Opcode) {
         match self {
             Self::Topic(_) => (Opcode::StateSnapshotRequest, Opcode::StateSnapshot),
@@ -82,6 +85,9 @@ impl Body {
         })
     }
 
+    /// Decode the reply and check it against this request. Topic pages,
+    /// producer openings, and ACKs stay raw with their control slot, for the
+    /// caller to check.
     pub(super) fn reply(
         &self,
         packet: Packet<'_>,
@@ -210,6 +216,8 @@ pub(super) fn decode_subscription(
     Ok(Reply::Subscribed(selected))
 }
 
+/// The typed error of a NACK. A `reader_request` has three codes whose detail
+/// says where to go on; such a code without its detail is a broken reply.
 pub(super) fn reader_rejection(
     reply: nack::Nack<'_>,
     reader_request: bool,
@@ -253,25 +261,31 @@ pub(super) fn reader_rejection(
     }
 }
 
+/// The typed error of a NACK to a group request. A fenced member and a start
+/// outside retained history are errors of their own.
 pub(super) fn group_rejection(
     reply: nack::Nack<'_>,
     hint: Option<nack::AuthorityHint>,
 ) -> BrokerLinkError {
     match reply.code {
-        6 if reply.retry == nack::RetryClass::Permanent && reply.detail.is_empty() => {
+        nack::code::FENCED
+            if reply.retry == nack::RetryClass::Permanent && reply.detail.is_empty() =>
+        {
             BrokerLinkError::Progress(super::super::super::ProgressError::Fenced)
         }
-        7 if reply.retry == nack::RetryClass::Permanent => {
+        nack::code::INVALID_POSITION if reply.retry == nack::RetryClass::Permanent => {
             match group::InitialPosition::decode(reply.detail) {
                 Ok(detail) => BrokerLinkError::InitialPosition(detail),
                 Err(_) => BrokerLinkError::Response,
             }
         }
-        6 | 7 => BrokerLinkError::Response,
+        nack::code::FENCED | nack::code::INVALID_POSITION => BrokerLinkError::Response,
         _ => reader_rejection(reply, false, hint),
     }
 }
 
+/// The typed error of a NACK to a progress commit: a fenced assignment, or a
+/// cursor that retention has passed.
 pub(super) fn progress_rejection(
     request: progress::Request,
     reply: nack::Nack<'_>,

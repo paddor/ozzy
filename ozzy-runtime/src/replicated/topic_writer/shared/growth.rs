@@ -58,7 +58,10 @@ impl Step {
             waits.extend(writers.map(|partition| partition.writer.flush()));
             step = &opened.next;
         }
-        async move { futures::future::try_join_all(waits).await.map(drop) }
+        async move {
+            let flushed = futures::future::join_all(waits).await;
+            flushed.into_iter().collect()
+        }
     }
 }
 

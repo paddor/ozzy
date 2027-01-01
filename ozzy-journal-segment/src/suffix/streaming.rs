@@ -51,7 +51,6 @@ pub(crate) fn validate_stream_request(
     validate_request(
         source,
         request.replacement,
-        &[],
         SuffixReplacementLimits {
             max_operations: limits.max_group_operations,
             max_body_bytes: limits.max_group_body_bytes,
@@ -61,6 +60,9 @@ pub(crate) fn validate_stream_request(
     validate_stream_limits(source, request)
 }
 
+/// Check the limits, and the order of the positions: protected, retained,
+/// committed, accepted. Two that have the same number must have the same
+/// digest.
 pub(crate) fn validate_stream_limits(
     source: &Source<'_>,
     request: &SuffixRequest,
@@ -118,6 +120,9 @@ pub(crate) struct Chunk {
     pub(crate) end: ChainPosition,
 }
 
+/// Check that `operations` continue the chain at `expected` and do not pass the
+/// accepted position. The one with the number of the new commit must have its
+/// digest. Leaves one digest per body in `body_digests`.
 pub(crate) fn validate_chunk(
     source: &Source<'_>,
     request: &SuffixRequest,

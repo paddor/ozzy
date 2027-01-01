@@ -118,12 +118,16 @@ pub struct ExpectedStore<'a> {
 #[derive(Debug)]
 pub struct Journal {
     directory: async_metadata::Directory,
+    /// File access under the group lock.
     access: Access,
     manifest: Manifest,
+    /// Selects `manifest`.
     current: CurrentReference,
     configuration: Option<Vec<u8>>,
     writer: SegmentWriter,
+    /// The `DURABLE` records as last written.
     evidence: evidence::Copies,
+    /// The selected checkpoint, `None` without one.
     checkpoint: Option<Checkpoint>,
     limits: Limits,
     run: RunState,
@@ -282,6 +286,8 @@ impl Journal {
             .await?)
     }
 
+    /// Check one new group against the decode limits, so that recovery can read
+    /// whatever is written.
     fn validate_append_limits(
         &self,
         operations: &[CanonicalOperation<'_>],

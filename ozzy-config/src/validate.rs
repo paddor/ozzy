@@ -17,6 +17,8 @@ use endpoints::Used;
 #[derive(Debug, Clone)]
 pub struct ValidatedDeployment {
     pub(crate) deployment: Deployment,
+    /// Each broker's shards by ID, with the one that a broker without a list
+    /// gets. Read these, not the ones in `deployment`.
     pub(crate) shards: BTreeMap<String, Vec<Shard>>,
 }
 

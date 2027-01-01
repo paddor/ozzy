@@ -40,7 +40,7 @@ impl OwnedJournal {
         let state = self.images()?.committed().clone();
         let floors =
             RetentionFloors::from_canonical_state(&state)?.protect_from(self.held_operation()?);
-        let applied = position(self.applied);
+        let applied = position(self.tail.applied());
         // Repeated bounded passes reuse only the exact selected checkpoint.
         // The scan still revalidates its files and checks the floors.
         let build = self
@@ -147,15 +147,15 @@ impl OwnedJournal {
             }
         };
         drop(files);
-        if let Some(reader) = &mut self.reader {
+        if let Some(reader) = self.standing.reader_mut() {
             reader.retired(journal, &retired.unreferenced_segment_ids)?;
         }
         // Retirement changes selected storage, never application state.
         // Narrow identity coverage to the retained history. Rebuilding it
         // would index every surviving sealed segment while nothing is admitted.
         let first = journal.manifest().segments[0];
-        self.images
-            .as_mut()
+        self.standing
+            .images_mut()
             .ok_or(JournalError::CompletionMismatch)?
             .map_identity_index(|identities| identities.retire_prefix(first))?;
         self.replay.clear();

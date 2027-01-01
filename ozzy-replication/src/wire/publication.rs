@@ -9,8 +9,6 @@ use ozzy_proto::{GroupId, NodeId, Opcode};
 
 /// One group ID is the complete subscription prefix.
 pub const PUBLICATION_TOPIC_BYTES: usize = 16;
-/// Publication prefix size; no recipient masks or per-follower credit fields.
-pub const PUBLICATION_BYTES: usize = PUBLICATION_TOPIC_BYTES;
 
 /// Common topic for every follower of this group.
 pub fn publication_topic(group: GroupId) -> [u8; PUBLICATION_TOPIC_BYTES] {
@@ -67,7 +65,7 @@ pub fn decode_publication<'a>(
         return Err(WireError::Peer);
     };
     if frames.len() != 3
-        || topic.len() != PUBLICATION_BYTES
+        || topic.len() != PUBLICATION_TOPIC_BYTES
         || binding.peer != binding.configuration.primary(scope.view)
         || binding.peer == local
         || *topic != scope.group_id.as_bytes()

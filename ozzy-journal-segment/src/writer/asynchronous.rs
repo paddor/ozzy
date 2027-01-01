@@ -114,9 +114,13 @@ impl Options {
 pub struct Writer {
     state: SegmentState,
     access: files::Access,
+    /// Takes everything but appends: headers, zeros, allocation and barriers.
     buffered: Handle,
+    /// Takes the appends. The same handle as `buffered`, unless writes are
+    /// direct or carry their own barrier.
     output: Handle,
     options: Options,
+    /// Set while a mutation runs. It stays set if that fails or is canceled.
     interrupted: bool,
 }
 

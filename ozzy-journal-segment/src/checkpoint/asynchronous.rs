@@ -29,12 +29,15 @@ pub(crate) struct Bounds {
     pub(crate) listing: (usize, usize),
 }
 
+/// One checkpoint directory, read and verified whole when it was opened. This
+/// holds only its metadata, and does not protect its files from deletion.
 #[derive(Debug, Clone)]
 pub(crate) struct Checkpoint {
     root: PathBuf,
     pub(crate) manifest: CheckpointManifest,
     pub(crate) digest: Digest,
     access: Access,
+    /// Most bytes of one file transfer. `manifest` has the chunk size.
     chunk_bytes: usize,
 }
 
@@ -43,6 +46,8 @@ impl Checkpoint {
         self.chunk_bytes
     }
 
+    /// Read up to `maximum` state bytes at `offset`, but not past the end of
+    /// their chunk. The whole chunk is read and its digest checked.
     pub(crate) async fn read_range(
         &self,
         offset: u64,
@@ -139,6 +144,8 @@ impl Checkpoint {
         Ok(bytes)
     }
 
+    /// Open the checkpoint at `root` and verify it: the manifest, the store it
+    /// belongs to, the file names, and every chunk and the state digest.
     pub(crate) async fn open(
         access: Access,
         root: PathBuf,

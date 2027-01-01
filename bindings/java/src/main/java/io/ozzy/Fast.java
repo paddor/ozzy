@@ -57,6 +57,7 @@ final class Fast {
                     FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, ADDRESS),
                     CRITICAL);
 
+    /** Send if there is room, or return null and change nothing. */
     static PendingRecord send(NativeResource owner, ByteBuffer body, SendOptions options) {
         MemorySegment data = MemorySegment.ofBuffer(body);
         MemorySegment key = key(options);
@@ -83,7 +84,7 @@ final class Fast {
         }
     }
 
-    /** Pack parts into one heap body, copied once more into native storage. */
+    /** As {@code send}. Pack parts into one heap body, copied once more into native storage. */
     static PendingRecord sendParts(
             NativeResource owner, List<ByteBuffer> parts, int total, SendOptions options) {
         byte[] body = new byte[total];
@@ -174,6 +175,7 @@ final class Fast {
         }
     }
 
+    // Copies the payload, whose native views are valid only until the next call on the handle.
     private static Record record(NativeResource owner, int status) {
         check(status, owner.scratch);
         if (status == 0) return null;
@@ -244,6 +246,7 @@ final class Fast {
         releasePending(new long[] {pointer}, 1);
     }
 
+    // A negative status is a failure, with its message's length and bytes in place of the result.
     private static void check(int status, MemorySegment result) {
         if (status < 0) {
             int length = result.get(JAVA_INT, 0);

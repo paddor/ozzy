@@ -30,13 +30,7 @@ impl ScheduledReplica {
         Option<ozzy_replication::driver::ValidationTicket>,
         &mut crate::replica_journal::ReplicaJournal,
     ) {
-        let ticket = (self.active
-            && self.actor.application_ready()
-            && self
-                .actor
-                .configuration
-                .primary(self.actor.driver.scope().view)
-                == self.actor.local)
+        let ticket = (self.active && self.actor.application_ready() && self.actor.leads())
             .then(|| self.actor.driver.begin_validation().ok())
             .flatten();
         (ticket, &mut self.actor.journal)
@@ -152,10 +146,8 @@ impl ScheduledReplica {
     ) -> Result<bool, ScheduleError> {
         let voter = self
             .actor
-            .configuration
-            .voters()
-            .iter()
-            .position(|node| *node == peer && peer != self.actor.local)
+            .seat
+            .peer_slot(peer)
             .ok_or(ScheduleError::Binding)?;
         if replacement.as_bytes() == &[0; 16] {
             return Err(ScheduleError::Binding);
@@ -168,7 +160,7 @@ impl ScheduledReplica {
         if current != expected {
             return Err(ScheduleError::Binding);
         }
-        let binding = PeerBinding::new(self.actor.configuration, peer, replacement)
+        let binding = PeerBinding::new(self.actor.seat.configuration(), peer, replacement)
             .map_err(|_| ScheduleError::Binding)?
             .with_receive_epoch(self.actor.work.receive_epoch());
         let result = self.actor.work.flow.replace_session(voter, now);
@@ -191,10 +183,8 @@ impl ScheduledReplica {
     ) -> Result<bool, ScheduleError> {
         let voter = self
             .actor
-            .configuration
-            .voters()
-            .iter()
-            .position(|node| *node == peer && peer != self.actor.local)
+            .seat
+            .peer_slot(peer)
             .ok_or(ScheduleError::Binding)?;
         self.observe(now)?;
         let current = self.actor.config.sessions[voter];
@@ -218,7 +208,7 @@ impl ScheduledReplica {
         if let Some(donors) = &mut self.actor.donors {
             donors.disconnect(voter);
         }
-        let peer = self.actor.configuration.voters()[voter];
+        let peer = self.actor.seat.voter(voter);
         self.actor.link.discard(peer);
         if peer == self.actor.primary() {
             self.actor.catch_up.relink(&self.actor.config.timing, now);
@@ -323,7 +313,7 @@ impl ScheduledReplica {
     /// Current per-partition route, including proposed leader changes. This is
     /// a routing hint. Only actor validation and activation permit admission.
     pub fn authority_hint(&self) -> ozzy_proto::nack::AuthorityHint {
-        super::response::authority_hint(self.actor.configuration, self.actor.driver.scope())
+        super::response::authority_hint(self.actor.seat.configuration(), self.actor.driver.scope())
     }
 
     pub(super) fn route_state(
@@ -335,7 +325,7 @@ impl ScheduledReplica {
             group: hint.authority.group_id,
             config_epoch: hint.authority.config_epoch,
             partition,
-            members: (*self.actor.configuration.voters()).into(),
+            members: (*self.actor.seat.configuration().voters()).into(),
             view: hint.authority.view,
             leader: self.status().application_ready.then_some(hint.primary),
         }
@@ -348,7 +338,7 @@ impl ScheduledReplica {
         let hint = self.authority_hint();
         if route.group != hint.authority.group_id
             || route.config_epoch != hint.authority.config_epoch
-            || route.members.as_ref() != self.actor.configuration.voters()
+            || route.members.as_ref() != self.actor.seat.configuration().voters()
         {
             return false;
         }
@@ -361,7 +351,10 @@ impl ScheduledReplica {
     }
 
     pub(super) fn native_identity(&self) -> (NodeId, ozzy_proto::append::Policy) {
-        (self.actor.local, ozzy_proto::append::Policy::QuorumDurable)
+        (
+            self.actor.seat.local(),
+            ozzy_proto::append::Policy::QuorumDurable,
+        )
     }
 
     /// Close intake and drain admitted journal work without adding confirmation.

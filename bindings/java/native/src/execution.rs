@@ -101,6 +101,12 @@ where
     Ok(executor()?.spawn_blocking(work))
 }
 
+/// Run `request` and deliver its result to the lease's Java future. Returns 0 if
+/// it ended within this call, else an `AbortHandle` for `Native.cancel` to free.
+///
+/// The handle is always back in Java's hands before Java hears of the end: on
+/// success and failure `restore` runs before `deliver`, and aborting the task
+/// drops the lease, which restores it first as well.
 pub(crate) fn start(mut lease: Lease, request: Request) -> Result<i64, Error> {
     let executor = match executor() {
         Ok(executor) => executor,
@@ -132,6 +138,8 @@ pub(crate) fn start(mut lease: Lease, request: Request) -> Result<i64, Error> {
         }
         lease.release();
     });
+    // Most operations are ready at once and need no task. The executor polls a
+    // pending one again with its own waker, so this poll's may do nothing.
     match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(()) => Ok(0),
         Poll::Pending => {

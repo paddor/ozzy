@@ -177,6 +177,9 @@ impl Drop for ApplicationShards {
     }
 }
 
+/// The lanes by shard, once plan, lanes, and controllers agree: each shard has
+/// one lane, which belongs to the controller that lists the shard, at the
+/// place the controller lists it.
 fn validate_lanes<B: Backend>(
     plan: &BrokerPlan,
     lanes: Vec<ShardIo<B>>,
@@ -300,6 +303,8 @@ async fn observe_readiness(
     Ok(())
 }
 
+/// The body of a shard's thread. It pins the thread before it allocates the
+/// shard's memory, so that the pages are on the NUMA node of its CPU.
 fn run<B, F, Fut>(
     assignment: Assignment<B>,
     ready: Ready<()>,

@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub struct Read {
     pub(super) scope: Scope,
     pub(super) selection: Selection,
+    /// The owner's cache, which takes the indexes that this read loads.
     pub(super) cold: Rc<RefCell<Cache>>,
     pub(super) index_limits: IndexBuildLimits,
     pub(super) range: ReadRange,

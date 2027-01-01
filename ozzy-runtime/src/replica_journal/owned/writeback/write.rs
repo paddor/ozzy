@@ -305,8 +305,8 @@ impl OwnedJournal {
             locations,
             records,
         };
-        self.reader
-            .as_mut()
+        self.standing
+            .reader_mut()
             .ok_or(JournalError::AppendMismatch)?
             .appended(pipeline.journal(), &written.locations, &written.records)?;
         self.indexing.written(

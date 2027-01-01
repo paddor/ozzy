@@ -8,9 +8,10 @@ mod scheduled;
 pub use scheduled::ScheduledRecovery;
 
 use super::fetching::{CheckpointFetch, Repeated};
+use super::seat::Seat;
 use super::{
-    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, CheckpointWait, Configuration,
-    Duration, NodeId, Prefix, ReplicaActor, Scope, SharedStatus,
+    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, CheckpointWait, Duration, NodeId,
+    Prefix, ReplicaActor, Scope, SharedStatus,
 };
 use crate::replica_journal::{
     JournalCompletion, JournalError, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk,
@@ -133,26 +134,36 @@ enum Transition {
 /// this actor never formats a missing path or overwrites an existing voter.
 #[derive(Debug)]
 pub struct RecoveryActor {
-    configuration: Configuration,
-    local: NodeId,
+    seat: Seat,
     config: ActorConfig,
     timing: RecoveryTiming,
     journal: ShardRecoveringJournal,
     ids: ActorIds,
     recovery: Recovery,
+    /// The latest view heard of. Donors answer only requests of their view.
     scope: Scope,
+    /// Who showed `scope`, if it is not the configured one. The next attempt
+    /// starts with it.
     observed: Option<(NodeId, Scope)>,
+    /// The question to each donor what it has, by voter slot.
     requests: [Repeated<RecoveryRequest>; 3],
+    /// The view of each donor's last answer.
     replies: [Option<u64>; 3],
     /// The attempt, which the journal begins when it has memory for it.
     ticket: Option<Repeated<RecoveryTicket>>,
+    /// How much of the donor's log the journal staged. `None` until it began
+    /// the attempt.
     staged: Option<Prefix>,
+    /// Whether all history comes from a donor, or only what is damaged here.
     plan: RecoveryPlan,
     fetch: Option<Repeated<FetchOps>>,
     /// The checkpoint the ticket names, until the journal has all of it.
     checkpoint: Option<CheckpointFetch>,
     pending: Option<Pending>,
+    /// The attempt ends as soon as the journal gave up what it staged. The
+    /// next one has a fresh nonce and writer.
     abandoning: bool,
+    /// The next attempt fetches all history, as no donor had the damaged part.
     full_retry: bool,
     /// The last progress. An attempt whose history does not fit ends then.
     progress_at: Duration,
@@ -206,8 +217,7 @@ impl RecoveryActor {
             Repeated::new(request, timing)
         });
         Ok(Self {
-            configuration,
-            local,
+            seat: Seat::new(configuration, local),
             config,
             timing,
             journal,
@@ -385,6 +395,8 @@ impl RecoveryActor {
         Ok(None)
     }
 
+    /// Take in what the journal finished. Returns how the attempt ended, if it
+    /// did. Everything but giving up what was staged counts as progress.
     fn complete(
         &mut self,
         completed: Completed,

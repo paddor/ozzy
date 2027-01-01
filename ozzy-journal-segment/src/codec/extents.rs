@@ -13,6 +13,8 @@ pub(crate) fn prepare_raw_group_extents<'a>(
     prepare_raw_lengths(bodies.map(<[u8]>::len), bytes)
 }
 
+/// Lay out a group whose bodies have these `lengths`, with room for the headers
+/// only. The bodies are written from where they are.
 pub(super) fn prepare_raw_lengths(
     lengths: impl Iterator<Item = usize>,
     mut bytes: Vec<u8>,

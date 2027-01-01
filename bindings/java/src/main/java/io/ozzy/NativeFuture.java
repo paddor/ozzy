@@ -14,6 +14,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
+/**
+ * One native operation. Native code ends it with two calls: {@link #completeNative} or {@link
+ * #failed} brings the result, then {@link #released} says that the handle is back. Only then does
+ * the future complete, by result, cancellation, or timeout, so whoever sees it done can use the
+ * handle again.
+ */
 final class NativeFuture<T> extends CompletableFuture<T> {
     // Completes futures and runs timeouts, sized like the common pool. Common-pool
     // workers erase thread locals after each task, so a continuation's per-thread
@@ -22,19 +28,33 @@ final class NativeFuture<T> extends CompletableFuture<T> {
     // Fires timeouts by handing them to the completion pool. A canceled native
     // operation waits for its lease, which must not stall a shared timer thread.
     private static final ScheduledThreadPoolExecutor TIMERS = timers();
+    // The handle whose lease this operation holds, or null if it holds none: opens, flushes, and
+    // confirmations return their lease, or need none, once started.
     private final NativeResource owner;
+    // Passed on to an opened client or producer; null for operations that open neither.
     private final ClientConfig config;
+    // Whether success disposes of the owner's native handle.
     private final boolean close;
+    // The consumer being closed, whose final checkpoint and counters are kept; otherwise null.
     private final Consumer consumer;
+    // The native abort token, zero before it is known and after it is used. Whoever swaps it out
+    // frees it.
     private final AtomicLong task = new AtomicLong();
+    // Set once the native side is done with the handle.
     private final AtomicBoolean returned = new AtomicBoolean();
+    // Set by the one thread that publishes the native result.
     private final AtomicBoolean finished = new AtomicBoolean();
     private final CountDownLatch released = new CountDownLatch(1);
+    // The native result, written before the latch opens and read only after that. Prepared tells a
+    // null value from none.
     private Object value;
     private Throwable error;
     private boolean prepared;
+    // A cancellation or timeout is waiting for the handle: a release without a result is expected.
     private volatile boolean aborting;
+    // A blocked caller completes this future itself, so the release leaves it alone.
     private volatile boolean blocking;
+    // The thread inside the native start call, which may complete this future inline; then null.
     private volatile Thread starter;
 
     NativeFuture(NativeResource owner, ClientConfig config, boolean close, Consumer consumer) {
@@ -142,6 +162,7 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         released();
     }
 
+    // The operation may have ended or been canceled before its token arrived.
     void install(long token) {
         if (token == 0) return;
         if (!task.compareAndSet(0, token)) {
@@ -207,6 +228,8 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         }
     }
 
+    // Ends the native operation and waits until its handle is back. Uninterruptible: a caller that
+    // left early could not use the handle.
     private void abortAndAwait() {
         aborting = true;
         clearTask();

@@ -6,8 +6,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Immutable observation of an admitted record. Dropping or canceling observers never withdraws its
- * write.
+ * A record that was sent, and the way to learn that it is stored. The SDK sends it whether anyone
+ * asks or not: dropping this object, or canceling a wait, withdraws nothing. It may be used from
+ * any thread, by several at once, and after its producer is closed.
  */
 public final class PendingRecord {
     private final long topicHi, topicLo, sequence;
@@ -35,7 +36,7 @@ public final class PendingRecord {
     }
 
     /**
-     * Topic UUID, constructed only when requested.
+     * ID of the topic, which a topic created again under the same name does not share.
      *
      * @return the topic UUID
      */
@@ -44,7 +45,7 @@ public final class PendingRecord {
     }
 
     /**
-     * Numeric destination chosen before admission.
+     * Partition the record goes to. It does not change on retries.
      *
      * @return the destination partition
      */
@@ -53,7 +54,8 @@ public final class PendingRecord {
     }
 
     /**
-     * Independent producer/partition retry sequence, represented as unsigned long bits.
+     * Number by which the brokers recognize a retry of this record. It counts per producer and
+     * partition, and is not the record's offset: that comes with the receipt.
      *
      * @return the retry sequence as unsigned long bits
      */
@@ -62,9 +64,10 @@ public final class PendingRecord {
     }
 
     /**
-     * Observe a receipt without waiting; raise SDK failures, otherwise return empty while pending.
+     * Ask for the receipt without waiting.
      *
-     * @return the receipt, or empty while pending
+     * @return the receipt, or empty while the record is not confirmed yet
+     * @throws OzzyException if the record failed for good; its outcome is unknown
      */
     public Optional<Receipt> tryConfirmed() {
         try {
@@ -75,9 +78,16 @@ public final class PendingRecord {
     }
 
     /**
-     * Wait for durable confirmation. Simultaneous observers are supported.
+     * Wait until the record is stored durably: by the only broker, or by two of three. The SDK
+     * retries through broken connections and leader changes for as long as it takes, so this waits
+     * without a limit while the brokers are away.
+     *
+     * <p>Waiting for each record before sending the next makes a batch of every record. Send
+     * several first, and then wait for them.
      *
      * @return the durable confirmation
+     * @throws OzzyException if the record failed for good, or the wait was interrupted. It may be
+     *     stored nevertheless
      */
     public Receipt confirmed() {
         Receipt ready = tryConfirmed().orElse(null);
@@ -85,9 +95,10 @@ public final class PendingRecord {
     }
 
     /**
-     * Await confirmation; cancellation affects only this observer. A failure, even one known
-     * already, completes the future exceptionally. Observers of one producer partition share a
-     * single native wait, so waiting on every record stays cheap.
+     * {@link #confirmed()} without blocking. Canceling the future, also by {@code orTimeout}, stops
+     * only this wait. A failure, even one known already, completes the future exceptionally.
+     * Observers of one producer partition share a single native wait, so waiting on every record
+     * stays cheap.
      *
      * @return a future that completes with the durable confirmation
      */

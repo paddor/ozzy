@@ -84,9 +84,13 @@ impl Eq for SharedError {}
 /// Latest committed membership as observed by the background owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct View {
+    /// Counts the memberships. Sources of an older one are fenced.
     pub(super) generation: u64,
+    /// `None` until the coordinator answered the join.
     pub(super) group: Option<ConsumerGroupId>,
+    /// What the coordinator's plan gives this member.
     pub(super) targets: Vec<Target>,
+    /// Those of the targets that the reader can read from.
     pub(super) activations: Vec<Activation>,
     pub(super) failure: Option<Failure>,
     /// When the earliest refused activation retries. Tests observe it without
@@ -166,17 +170,24 @@ pub(super) fn start(
     })
 }
 
+/// The background owner's state. A rejoin clears what belongs to one
+/// membership; `incarnation` and `routes` stay.
 struct Membership {
     routes: TopicRoutes,
     settings: Settings,
+    /// The partition that coordinates the group, by number and incarnation.
     coordinator: (u32, PartitionIncarnation),
+    /// Names this membership in every request. The coordinator fences a
+    /// heartbeat or leave that names another one than it holds.
     join: OperationId,
+    /// `Join` until the coordinator lists this member, then `Heartbeat`.
     mode: Mode,
     group: Option<ConsumerGroupId>,
     /// First incarnation this reader joined. Rejoins keep naming it, so a
     /// deleted group is reported instead of silently recreated.
     incarnation: Option<ConsumerGroupId>,
     generation: u64,
+    /// What the reader still reads, and by when it has to give it up.
     sources: Sources,
     targets: Vec<Target>,
     /// The plan has targets for this member that its routes do not know yet.
@@ -184,11 +195,15 @@ struct Membership {
     activations: BTreeMap<PartitionIncarnation, Activation>,
     /// Revisions a source already superseded; a newer plan replaces them.
     skipped: BTreeSet<(PartitionIncarnation, u64)>,
+    /// Partition and plan revision of each unanswered assign request.
     inflight: BTreeSet<(PartitionIncarnation, u64)>,
     activation_retries: BTreeMap<(PartitionIncarnation, u64), ActivationRetry>,
 }
 
 impl Membership {
+    /// Join, then report the owned sources at every heartbeat, or sooner when
+    /// they change, until the reader leaves. At most one join request is on
+    /// its way, and its answer carries the plan. `Ok` after leaving.
     async fn run(
         &mut self,
         view: &watch::Sender<View>,
@@ -280,6 +295,8 @@ impl Membership {
         ))
     }
 
+    /// Apply the outcome of a join or heartbeat. Returns when the next one is
+    /// due. A fenced member joins again at once.
     fn complete_join(
         &mut self,
         result: Result<JoinReply, BrokerLinkError>,
@@ -381,6 +398,8 @@ impl Membership {
         Ok(())
     }
 
+    /// Give up this membership, and begin another under a new operation ID.
+    /// The reader stops its sources when it sees the new generation.
     fn rejoin(&mut self) -> Result<(), Failure> {
         self.sources.fence();
         self.generation = self.generation.checked_add(1).ok_or(Failure::Response)?;
@@ -395,6 +414,8 @@ impl Membership {
         Ok(())
     }
 
+    /// Take the plan of an answer. `true` if the coordinator does not know
+    /// this member, which then has to join again.
     fn joined(&mut self, reply: JoinReply) -> Result<bool, Failure> {
         if reply.coordinator != self.coordinator.1 {
             return Err(Failure::Response);

@@ -8,6 +8,19 @@ use super::{
 impl SharedTopicWriter {
     /// Attach using broker-owned epochs and sequences. The previous process
     /// must be gone. Pending records from that process are not reconstructed.
+    ///
+    /// Two live writers of one identity would assign the same sequences twice.
+    /// If the old one may still run, use [`Self::takeover`].
+    ///
+    /// Unlike [`Self::open`], this waits for the leader of every partition, one
+    /// after the other, and keeps trying while a partition has none. It has no
+    /// timeout beyond that of the topic lookup: bound it yourself. Canceling it
+    /// is safe, and so is another attempt.
+    ///
+    /// # Errors
+    ///
+    /// [`TopicWriterError::Configuration`] when `identity` belongs to another
+    /// topic, such as a deleted one whose name `name` is.
     pub async fn resume(
         links: &BrokerLinks,
         name: &str,
@@ -26,6 +39,11 @@ impl SharedTopicWriter {
 
     /// Fence every partition before admitting records. A failed attempt may
     /// already have fenced some partitions; another takeover is safe.
+    ///
+    /// Waits like [`Self::resume`], and fails like it. Once it returns, no
+    /// partition stores another record of the old writer: its next APPEND is
+    /// refused, which ends it. Records that it never saw confirmed may have
+    /// been stored before that.
     pub async fn takeover(
         links: &BrokerLinks,
         name: &str,

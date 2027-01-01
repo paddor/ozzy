@@ -71,7 +71,8 @@ impl State {
     }
 
     /// Compare every partition's broker sessions with the links after one
-    /// changed or a partition finished recovery, sixteen per turn.
+    /// changed, sixteen per turn. A partition that recovers has its sessions
+    /// too, and keeps them.
     fn sync_sessions(
         &mut self,
         cx: &mut Context<'_>,
@@ -98,6 +99,9 @@ impl State {
         Ok(())
     }
 
+    /// Give the partition the broker sessions of the current links: replace those
+    /// that changed, and end those without a link. Does nothing for a partition
+    /// without other copies.
     pub(super) fn sync_group(
         &mut self,
         group: GroupId,
@@ -172,8 +176,6 @@ impl State {
 
     fn install_recovered(&mut self, clients: &Binding) -> Result<(), StartupError> {
         while let Some(group) = self.actors.take_recovered() {
-            // Its broker sessions were not applied while it recovered.
-            self.synced.links = None;
             let partition = self
                 .partitions
                 .of_mut(group)
@@ -287,6 +289,9 @@ impl State {
         Ok(())
     }
 
+    /// Take in up to one turn of `lane`: sixteen inputs or 2 MiB. An input that
+    /// the partition has no room for stays in `pending`, and the later ones of
+    /// the lane wait behind it, which keeps their order.
     fn receive_data(
         &mut self,
         cx: &mut Context<'_>,
@@ -318,6 +323,8 @@ impl State {
                 link.binding == input.binding
                     && self.routes.route(&input.message, input.binding).ok() == Some(input.route)
             });
+            // Its session ended or its partition left the shard while it was
+            // queued.
             if !current {
                 continue;
             }

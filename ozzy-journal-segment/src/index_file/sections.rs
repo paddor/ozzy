@@ -6,6 +6,7 @@ use super::{
     enforce_count, validate_limits,
 };
 
+/// Rows of each section.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IndexCounts {
     pub batches: usize,
@@ -16,6 +17,8 @@ pub(crate) struct IndexCounts {
     pub filters: usize,
 }
 
+/// Where each section starts in the file. Batches follow the header, and the
+/// filters end the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexLayout {
     pub operation_start: usize,
@@ -113,6 +116,8 @@ fn section_bytes(count: usize, width: usize) -> Result<usize, IndexFileError> {
         .ok_or(IndexFileError::LengthOverflow)
 }
 
+/// The layout of an index file with `counts` rows. Fails if a count or the file
+/// size exceeds `limits`.
 pub(crate) fn calculate_index_layout(
     counts: IndexCounts,
     limits: IndexLimits,

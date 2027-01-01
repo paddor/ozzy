@@ -124,7 +124,7 @@ impl ReplicaActor {
                 .as_ref()
                 .map_or(([None; 3], [None; 3]), |donors| donors.evidence());
             failure.evidence = Some(Box::new(Evidence {
-                local: self.local,
+                local: self.seat.local(),
                 scope: self.driver.scope(),
                 generation: self.journal.generation(),
                 journal_scope: self.journal_scope,

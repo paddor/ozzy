@@ -28,6 +28,8 @@ impl Reads {
         self.producer(batch.partition, batch.producer_id, spans);
     }
 
+    /// Add what preparing or applying `body` reads. `excerpt` leaves out
+    /// everything that is not named here.
     pub(super) fn operation(&mut self, body: &OperationBody<'_>) {
         match body {
             OperationBody::Append(value) => {

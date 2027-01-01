@@ -6,16 +6,21 @@ use crate::dedup::{SNAPSHOT_ROW_BYTES, SnapshotRows};
 /// a separate bounded index; publish neither image before outer verification.
 #[derive(Debug)]
 pub struct Decoder {
+    /// Size of the whole image, header included.
     expected_bytes: u64,
     maximum_core_bytes: usize,
     header: [u8; HEADER_BYTES],
+    /// How much of `header` arrived.
     header_bytes: usize,
+    /// `None` until the header is complete and checked.
     layout: Option<Layout>,
     core: Vec<u8>,
     /// Identity section and its row cursor, when the image has one.
     rows: Option<(Identities, SnapshotRows)>,
     row: [u8; SNAPSHOT_ROW_BYTES],
+    /// How much of `row`, the next identity row, arrived.
     row_bytes: usize,
+    /// An earlier fragment was refused. The decoder takes no more.
     failed: bool,
 }
 

@@ -52,9 +52,13 @@ pub struct DataSender {
     kind: Kind,
     class: Class,
     maximum_retained_bytes: usize,
+    /// Bytes and messages sent, less what the shard has returned as of the last
+    /// `try_send`.
     queued_bytes: usize,
     queued_slots: usize,
     slots: usize,
+    /// Most `queued_bytes`: the lane's budget without the message that the
+    /// shard holds after dequeuing it.
     queue_bytes: usize,
 }
 

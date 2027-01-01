@@ -30,6 +30,18 @@ pub struct BrokerAddress {
 }
 
 /// Fixed shared-link and control-resource bounds for one SDK owner.
+///
+/// The limits belong together, and [`Self::validate`] refuses a combination
+/// that cannot work. `client::Config::new` of the `ozzy` crate sizes them from
+/// a few numbers. To do it by hand, set `parameters`, `requests`, and
+/// `brokers` first, then
+///
+/// - `control_bytes` with [`Self::control_reservation_bytes`],
+/// - `routing_bytes` with [`TopicRoutes::reservation_bytes`] of each topic,
+/// - `append` with `SharedTopicWriterConfig::link_reservation`,
+/// - `reader` with [`ReaderLinkLimits::reservation_bytes`].
+///
+/// [`TopicRoutes::reservation_bytes`]: super::TopicRoutes::reservation_bytes
 #[derive(Clone, Debug)]
 pub struct BrokerLinksConfig {
     /// SDK process identity used across its broker connections. With `key`
@@ -44,6 +56,8 @@ pub struct BrokerLinksConfig {
     pub parameters: handshake::Parameters,
     /// Aggregate control-frame slots, including unread raw reply aliases.
     /// Decoded reader/processing completions use their owner reservation instead.
+    /// At least one per broker, which share them evenly, and at most 4096. A
+    /// request without a free slot waits for one.
     pub requests: usize,
     /// Aggregate control storage, including unused slots and encoding scratch.
     pub control_bytes: usize,
@@ -55,13 +69,16 @@ pub struct BrokerLinksConfig {
     pub append: Option<AppendLinkLimits>,
     /// Bounded shared reader inboxes. Absent for writer-only owners.
     pub reader: Option<ReaderLinkLimits>,
-    /// Per-broker partition bound for topic discovery. One lookup attempts
-    /// each of the one or three configured brokers within shared admission.
+    /// Most partitions this client may use, over all its topics: 1 to 65,536.
+    /// A topic that exceeds them, or gets more later, fails with
+    /// [`BrokerLinkError::Partitions`].
     pub maximum_partitions: usize,
-    /// Includes link negotiation and waiting for local control admission.
+    /// How long a topic lookup or another control request may take, including
+    /// link negotiation and waiting for local control admission. At most 24
+    /// hours. Waits for records, room, and confirmations have no timeout.
     pub request_timeout: Duration,
     /// Retry interval of link negotiation and reader control while a broker
-    /// is unavailable or asks to try later.
+    /// is unavailable or asks to try later. At most `request_timeout`.
     pub retry_interval: Duration,
     /// Production monotonic clock or an injected deterministic clock.
     pub clock: SdkClock,

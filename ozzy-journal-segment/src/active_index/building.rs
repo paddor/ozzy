@@ -8,10 +8,13 @@ use crate::{
 };
 use ozzy_journal::operation::OperationLimits;
 
+/// Index rows of consecutive operations, gathered before they are sorted.
 pub(super) struct Entries {
     selectors: IndexEntries,
+    /// First and last operation number, `None` before the first operation.
     first: Option<u64>,
     last: Option<u64>,
+    /// Of the last operation.
     digest: Digest,
     limits: IndexLimits,
 }
@@ -28,6 +31,8 @@ impl Entries {
         })
     }
 
+    /// Add the rows of the next operation. All records must belong to one
+    /// partition, as in a journal.
     pub(super) fn push(
         &mut self,
         header: &SegmentHeader,
@@ -48,6 +53,8 @@ impl Entries {
             self.limits.max_operation_entries,
             "active operation locations",
         )?;
+        // A batch row says where its filter ends in the whole section, and the
+        // derived rows count from zero.
         let before = selectors.filters.len();
         let batches: Option<Vec<_>> = (derived.batches.into_iter())
             .map(|batch| batch.with_filters_before(before))

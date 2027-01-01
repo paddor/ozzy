@@ -109,6 +109,11 @@ impl CanonicalState {
             .find(|g| g.coordinator == coordinator && g.name == name)
     }
 
+    /// Accept a plan only if it continues the group's revision and equals what
+    /// `group_targets` computes from the prior image and the new members. So a
+    /// coordinator cannot journal an assignment that another copy would compute
+    /// differently. Coordinator, name, first position, and the partitions of
+    /// the creation stay as they were.
     pub(super) fn prepare_group_plan(
         &self,
         plan: &GroupPlan<'_>,
@@ -216,6 +221,8 @@ impl CanonicalState {
     }
 }
 
+/// Every check that a plan allows without other state. A group from a snapshot
+/// has no prior image to compare with and passes only these.
 pub(super) fn validate_image(plan: &GroupPlan<'_>) -> Result<(), StateError> {
     for (kind, bytes) in [
         ("coordinator", plan.coordinator.as_bytes()),

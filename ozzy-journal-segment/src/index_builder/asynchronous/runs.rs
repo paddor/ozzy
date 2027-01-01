@@ -187,6 +187,7 @@ struct RunBounds {
 }
 
 impl PendingRuns {
+    /// Write all buffered rows to the staging files and empty the buffer.
     pub(super) async fn flush_async(
         &mut self,
         workspace: &mut Workspace,
@@ -316,6 +317,7 @@ impl OrderedRun {
     }
 }
 
+/// Sort `entries`, write them as the next run of `runs`, and empty them.
 async fn write_typed_run<T, const W: usize>(
     entries: &mut Vec<T>,
     format: RunFormat<T, W>,
@@ -517,13 +519,16 @@ fn sift_readers(heap: &mut [usize], root: usize, readers: &[Reader], key_bytes: 
     crate::cooperative::sift_down(heap, root, |left, right| key(*left) < key(*right));
 }
 
+/// Reads one run a chunk of rows at a time, for a merge.
 struct Reader {
     file: Handle,
     length: usize,
+    /// File bytes read so far.
     offset: usize,
     chunk: usize,
     width: usize,
     buffer: Vec<u8>,
+    /// Start of the head row in `buffer`.
     at: usize,
 }
 

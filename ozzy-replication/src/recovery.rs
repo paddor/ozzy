@@ -36,8 +36,7 @@ impl RecoveryLog {
         if self.generation.0 == 0
             || !crate::view_change::valid_prefix(self.accepted)
             || !crate::view_change::valid_prefix(self.committed)
-            || self.committed.op > self.accepted.op
-            || (self.committed.op == self.accepted.op && self.committed != self.accepted)
+            || !self.committed.within(self.accepted)
         {
             return Err(RecoveryError::InvalidResponse);
         }
@@ -199,23 +198,35 @@ impl RecoveryTicket {
 pub struct Recovery {
     configuration: Configuration,
     local: VoterIndex,
+    /// Writer of the replacement store.
     generation: JournalGeneration,
     nonce: RequestId,
+    /// Highest view that any response or observation showed. A transfer of a
+    /// lower one is stale.
     view: u64,
     limits: PipelineLimits,
+    /// Latest answer of each voter. The own slot stays empty.
     responses: Voters<Option<RecoveryResponse>>,
     pending: Option<Transfer>,
+    /// The evidence went into a fenced restart. Nothing more is accepted.
     completed: bool,
+    /// Conflicting answers or a storage error ended this attempt. The next one
+    /// needs a fresh nonce.
     faulted: bool,
     /// The expansion view of a newcomer's group: its primary's response
     /// alone authorizes a transfer there.
     expansion: Option<u64>,
 }
 
+/// The one transfer under way, and how much of it is validated.
 #[derive(Debug, Clone, Copy)]
 struct Transfer {
     ticket: RecoveryTicket,
+    /// End of the validated chain. It starts at genesis, or at the predecessor
+    /// of the checkpoint's position.
     through: Prefix,
+    /// No operation is validated before this. True from the start without a
+    /// checkpoint.
     checkpoint_ready: bool,
 }
 

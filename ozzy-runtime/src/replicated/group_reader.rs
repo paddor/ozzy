@@ -30,24 +30,32 @@ pub use ozzy_proto::group::Start as GroupStart;
 #[non_exhaustive]
 pub struct GroupReaderConfig {
     /// Application member identity, stable across restarts of this worker.
-    /// A newer instance with the same identity fences this one.
+    /// A newer instance with the same identity fences this one. Never give two
+    /// live workers the same one: each rejoins and fences the other in turn.
     pub member: ConsumerMemberId,
-    /// Creation selector, used only when this join creates the group.
+    /// Creation selector, used only when this join creates the group. An
+    /// existing group goes on from its own progress.
     pub start: GroupStart,
     /// Membership heartbeat interval, below the broker membership timeout.
     /// Heartbeats follow at the first backoff of `retry` while the join or a
-    /// source that another member releases is pending.
+    /// source that another member releases is pending. 1 ms to under 10 s.
     pub heartbeat: Duration,
-    /// Delivered but unconfirmed records per owned source.
+    /// Delivered but unconfirmed records per owned source, 1 to 2^24. A
+    /// partition with a full window delivers nothing until the progress of its
+    /// oldest records is confirmed, so a record that is never acknowledged
+    /// stops its partition in the end.
     pub window: usize,
-    /// Local bound for confirming a revoked source's acknowledgments.
+    /// Local bound for confirming a revoked source's acknowledgments, and for
+    /// those that [`GroupReader::close`] waits for. At most an hour.
     pub drain: Duration,
     /// Time between progress commits of one source. One commit carries every
     /// acknowledgment of the interval. A commit starts sooner once a quarter
     /// of the window waits for one, and a draining source commits at once.
-    /// Zero commits whenever the previous one confirmed.
+    /// Zero commits whenever the previous one confirmed. At most 10 s. Longer
+    /// intervals cost the brokers less, and repeat more records after a crash.
     pub commit_interval: Duration,
-    /// Reader refresh after silence or an unavailable leader.
+    /// Reader refresh after silence or an unavailable leader, as in
+    /// [`TopicReaderConfig::refresh`](super::TopicReaderConfig::refresh).
     pub refresh: Duration,
     /// Request timeout and backoff for membership, activation, and progress.
     pub retry: RetryPolicy,
@@ -97,6 +105,9 @@ pub struct GroupRecord {
 }
 
 /// Group membership or delivery failed. No error advances a group cursor.
+///
+/// From [`GroupReader::next`], each of them ends the reader and has it leave
+/// the group. Transient failures do not show here: the reader retries them.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum GroupReaderError {
@@ -106,8 +117,9 @@ pub enum GroupReaderError {
     /// Reader closed or previously failed.
     #[error("group reader closed")]
     Closed,
-    /// A stale membership instance was fenced. The background owner rejoins
-    /// automatically; tokens from the old instance remain fenced.
+    /// The group got another incarnation within one membership. A reader that
+    /// is merely fenced by another instance of its member rejoins by itself
+    /// and does not report it; only its older tokens fail.
     #[error("group membership is fenced")]
     Fenced,
     /// The group incarnation this reader joined was deleted. The reader
@@ -162,13 +174,18 @@ impl From<Failure> for GroupReaderError {
     }
 }
 
+/// One partition this member owns, from its activation until it is released.
 #[derive(Debug)]
 struct Source {
     number: u32,
     partition: PartitionIncarnation,
+    /// The coordinator's plan that assigned the partition to this member.
     plan_revision: u64,
+    /// The partition leader's assignment epoch: it fences older owners.
     epoch: u64,
     window: Window,
+    /// Ends the driver that commits the window's progress. The membership owner
+    /// closes it once the source is released.
     stop: CloseSignal,
 }
 
@@ -179,22 +196,40 @@ struct Draining {
 
 /// Consumer-group reader sharing the SDK's broker links. Each owned source
 /// has one processing window; acknowledgments confirm cumulatively.
+///
+/// Delivery is at least once: a record whose progress is not confirmed when
+/// its partition gets another owner comes again there.
+///
+/// Poll [`Self::next`] steadily: heartbeats go on without it, but the reader
+/// takes new partitions only there, and nobody else reads them meanwhile.
+/// Dropping the reader leaves the group at once, and acknowledgments not
+/// confirmed yet may be lost: [`Self::close`] waits for them.
 pub struct GroupReader {
     reader: TopicReader,
     config: GroupReaderConfig,
+    /// Bytes for the windows of all partitions, two each: see `reserve`.
     budget: Arc<Semaphore>,
     /// Partitions that `budget` has room for.
     budgeted: usize,
+    /// Membership as its background owner last published it.
     view: watch::Receiver<View>,
+    /// Tells it which sources this reader still holds.
     observations: watch::Sender<Vec<sources::Observation>>,
+    /// Rings for a new view and for each confirmation of a window.
     activity: Arc<StateSignal>,
     pending: Pending,
+    /// Has the membership owner leave the group and end.
     leave: CloseSignal,
     membership: Option<tokio::task::JoinHandle<()>>,
     group: Option<ozzy_proto::ConsumerGroupId>,
+    /// The membership that `sources` and `draining` belong to. A rejoin starts
+    /// the next one and fences them all.
     generation: u64,
+    /// Sources being delivered, by partition number.
     sources: BTreeMap<u32, Source>,
+    /// Revoked sources that still confirm submitted acknowledgments.
     draining: Vec<Draining>,
+    /// The reader ended: `next` returns `Closed`.
     failed: bool,
 }
 
@@ -212,6 +247,15 @@ impl GroupReader {
     /// records once the coordinator assigns and a source activates them. The
     /// group shares partitions that the topic gets later too, and reads them
     /// from their first record, wherever it started on the others.
+    ///
+    /// `name` has 1 to 255 bytes. This waits for the topic lookup alone: a
+    /// coordinator's refusal comes from [`Self::next`].
+    ///
+    /// # Errors
+    ///
+    /// [`BrokerLinkError::Configuration`] also when `links` were connected
+    /// without the group capabilities: see
+    /// [`Parameters::group`](ozzy_proto::handshake::Parameters::group).
     pub async fn open(
         links: BrokerLinks,
         topic: &str,
@@ -305,8 +349,13 @@ impl GroupReader {
         self.sources.keys().copied().collect()
     }
 
-    /// Wait for one record of an owned source. Cancellation retains delivery
-    /// state; a record is never returned twice by this instance.
+    /// Wait for one record of an owned source, without a timeout. Cancellation
+    /// retains delivery state. This instance returns a record again only if it
+    /// owned its partition anew in between.
+    ///
+    /// # Errors
+    ///
+    /// Each ends the reader: later calls return [`GroupReaderError::Closed`].
     pub async fn next(&mut self) -> Result<GroupRecord, GroupReaderError> {
         loop {
             if self.failed {
@@ -365,6 +414,17 @@ impl GroupReader {
 
     /// Submit one processed record. Confirmation is cumulative per source; a
     /// source that moved to another member rejects late acknowledgments.
+    ///
+    /// Waits for nothing. The group's progress moves past a record once every
+    /// earlier record of its partition is acknowledged too, and the broker
+    /// confirmed that. The result may be dropped, which takes nothing back;
+    /// await [`PendingProgress::confirmed`] to know that the record will not
+    /// come again.
+    ///
+    /// # Errors
+    ///
+    /// [`ProgressError::Fenced`]: the partition has another owner by now, which
+    /// gets the record again. The reader goes on.
     pub fn acknowledge(
         &mut self,
         token: ProcessingToken,
@@ -396,6 +456,8 @@ impl GroupReader {
 
     /// Stop delivery, let submitted acknowledgments confirm within the drain
     /// bound, then leave the group so its sources move without a timeout.
+    /// Delivered records that were not acknowledged go to the next owners.
+    /// Canceling it leaves the group at once, as dropping the reader does.
     pub async fn close(mut self) -> Result<(), GroupReaderError> {
         let numbers: Vec<u32> = self.sources.keys().copied().collect();
         for number in numbers {

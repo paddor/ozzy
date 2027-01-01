@@ -253,6 +253,8 @@ pub(super) async fn cached_operations(
     Ok((index, source.index.last_op_number))
 }
 
+/// Read all of `source` and index it, for a segment that has no index file. The
+/// bytes must be exactly the prefix that `source` names.
 pub(super) async fn scan_index(
     scope: &Scope,
     source: Source,

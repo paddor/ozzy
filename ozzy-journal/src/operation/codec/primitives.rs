@@ -2,6 +2,7 @@
 
 use crate::operation::{OperationCodecError, OperationLimits, OperationOutput};
 
+/// Check that `count` positions from `first` on fit. `count` must not be zero.
 pub(in crate::operation) fn validate_position_count(
     first: u64,
     count: usize,
@@ -84,7 +85,9 @@ pub(in crate::operation) fn encode_atomic<O: OperationOutput>(
 #[derive(Debug)]
 pub(in crate::operation) struct Encoder<'a, O: OperationOutput> {
     output: &'a mut O,
+    /// Where this body starts in `output`, which may hold others before it.
     pub(in crate::operation) start: usize,
+    /// Most bytes of this body.
     limit: usize,
 }
 

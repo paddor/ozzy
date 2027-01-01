@@ -121,6 +121,7 @@ impl Received {
     }
 }
 
+/// A SUBSCRIBE that the broker has not answered.
 pub(super) struct Opening {
     broker: NodeId,
     session: LinkSessionId,
@@ -130,18 +131,32 @@ pub(super) struct Opening {
 }
 pub(super) type Returning = Pin<Box<dyn Future<Output = Result<(), BrokerLinkError>> + Send>>;
 
+/// One partition of a topic reader: it finds the leader, replays from it until
+/// it has caught up, and follows its publications from then on. A publication
+/// that got lost makes it replay again.
 pub(super) struct Cursor {
     pub number: u32,
+    /// The offset of the next record for the caller.
     pub next: u64,
+    /// Where to start, until a broker has resolved it. Every later
+    /// subscription starts at `next`.
     selector: Option<reader::Start>,
     received: Received,
+    /// The replay that runs. `None` while live delivery needs none.
     selected: Option<Selected>,
+    /// The newest accepted subscription. It outlives its replay: the broker
+    /// publishes the live topic to this client because of it.
     accepted: Option<Selected>,
     opening: Option<Opening>,
+    /// The cancellation of a replay that live delivery took over from. No
+    /// other replay opens before it is answered.
     canceling: Option<Returning>,
     pub(super) staged: Staged,
     refresh: Duration,
+    /// When to look at the route again, and to subscribe if a replay is
+    /// needed and none runs.
     due: Duration,
+    /// Decides which offsets come from replay and which from publications.
     live: LiveCursor,
     /// The SUB may have lost the live topic, after a reset or quiet live
     /// delivery: the next acceptance renews its SUBSCRIBE.
@@ -273,6 +288,10 @@ impl Cursor {
         waits
     }
 
+    /// The next record, or what can be done without one: follow the route, open
+    /// or cancel a replay, and take one input. A pending cursor needs another
+    /// visit when its inbox or a route changes, `cx` wakes, or
+    /// [`Self::deadline`] comes, and at once if [`Self::takes_more`] says so.
     pub(super) fn poll(
         &mut self,
         routes: &TopicRoutes,
@@ -449,6 +468,8 @@ impl Cursor {
             .or_else(|| self.opening.as_ref().map(|opening| opening.subscription))
     }
 
+    /// Forget the source with everything received from it, and subscribe again
+    /// at `next`. The caller has every record before that.
     fn reset(&mut self) {
         self.seen.verified = None;
         self.opening = None;

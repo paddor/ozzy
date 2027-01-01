@@ -167,7 +167,7 @@ struct Args {
     #[arg(long, default_value_t = (ozzy_bench::native::DEFAULT_SDK_BATCH_TARGET_BYTES / 1024) as u32,
         value_parser = clap::value_parser!(u32).range(1..=16384))]
     writer_batch_target_kib: u32,
-    /// SDK APPEND payload packing: adaptive (LZ4), off, zstd (level -4), or zstd:<level>.
+    /// SDK APPEND payload packing: adaptive (LZ4), off, zstd (level -4), or `zstd:<level>`.
     #[arg(long, default_value = "adaptive")]
     payload_compression: PayloadCompression,
     /// JSON array with one {bind[, ssh, executable]} placement per broker.

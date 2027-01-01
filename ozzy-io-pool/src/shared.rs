@@ -10,18 +10,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::task::Wake;
 
+/// What the pool owner, its clients and all workers share.
 #[derive(Debug)]
 pub(super) struct Shared {
     pub(super) admission: Admission,
     pub(super) state: Mutex<State>,
+    /// Accepted jobs that have not settled, and the `CLOSED` bit. Both are in
+    /// one word so that no job can enter after the bit is set.
     pub(super) active: AtomicUsize,
+    /// Jobs in the ordinary queues, per class. A job is counted before it is
+    /// published. Direct writes have their own queues and are not counted.
     pub(super) queued: [AtomicUsize; 2],
+    /// Data jobs that run, direct writes included: at most `max_inflight`.
+    /// Progress jobs need no slot.
     pub(super) executing: AtomicUsize,
+    /// Set for good when a worker cannot go on, or panics. Jobs that start
+    /// later get `BrokenPipe`.
     pub(super) failed: AtomicBool,
+    /// Set when a file handle loses its last holder. A worker closes such files
+    /// before its next job.
     pub(super) reclaim: AtomicBool,
     pub(super) parking: Parking,
+    /// Closes once the last worker has closed all files.
     pub(super) finished: CloseSignal,
     pub(super) table: FileTable,
+    /// `None` without a direct-write worker.
     pub(super) direct: Option<Arc<direct::Shared>>,
     pub(super) max_inflight: usize,
     #[cfg(test)]
@@ -81,7 +94,9 @@ impl FileTable {
 
 #[derive(Debug, Default)]
 pub(super) struct State {
+    /// Workers that have not finished, plus one while the pool starts.
     pub(super) workers: usize,
+    /// No worker may leave before the pool has started all of them.
     pub(super) starting: bool,
 }
 

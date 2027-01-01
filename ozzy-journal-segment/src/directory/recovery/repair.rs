@@ -44,16 +44,25 @@ pub struct SealedRepairLimits {
     pub max_orphan_probes: usize,
 }
 
+/// Progress of a repair, without file access: one damaged segment at a time is
+/// put together from local fragments and donor operations.
 #[derive(Debug)]
 pub(crate) struct State {
     pub(crate) ranges: Vec<RepairRange>,
+    /// Index in `ranges` of the segment in work. All before it are repaired.
     pub(crate) next: usize,
+    /// Highest view that a donor operation may have, and the promised view of
+    /// the repaired store.
     pub(crate) view: u64,
     pub(crate) decode: DecodeLimits,
     pub(crate) operations: OperationLimits,
     pub(crate) limits: SealedRepairLimits,
+    /// One slot for each operation of the segment in work, `None` while it is
+    /// missing. Empty before the segment is loaded.
     pub(crate) source: Vec<Option<crate::DecodedOperation<'static>>>,
+    /// Body bytes in `source`.
     pub(crate) source_bytes: usize,
+    /// The first run of empty slots, up to `missing_end`.
     pub(crate) missing: usize,
     pub(crate) missing_end: usize,
 }
@@ -103,6 +112,8 @@ impl State {
             missing_end: 0,
         })
     }
+    /// The first missing run of the segment in work, between the positions of
+    /// the operations around it. `None` after the last segment.
     pub(crate) fn pending(&self) -> Option<RepairRange> {
         let mut range = self.ranges.get(self.next).copied()?;
         let first = self.missing;
@@ -125,6 +136,9 @@ impl State {
         Some(range)
     }
 
+    /// Put donor operations into the slots of [`Self::pending`], from its
+    /// start. They may end before it does; if not, they must end at its exact
+    /// position.
     pub(crate) fn append(
         &mut self,
         manifest: &crate::Manifest,
@@ -192,6 +206,8 @@ impl State {
         Ok(())
     }
 
+    /// Make an empty slot for each operation of `range`. A range that could not
+    /// have fit the segment is refused.
     pub(crate) fn prepare(
         &mut self,
         range: RepairRange,
@@ -206,6 +222,8 @@ impl State {
         Ok(())
     }
 
+    /// Fill slots with the operations that `image` still holds intact. If they
+    /// do not form one history that fits `range`, none is kept.
     pub(crate) fn load(
         &mut self,
         manifest: &Manifest,
@@ -213,6 +231,8 @@ impl State {
         reference: SegmentReference,
         image: &[u8],
     ) -> Result<(), DirectoryError> {
+        // Salvage checks entries against the group and the capacity only, so
+        // the header needs no predecessor here.
         let header = SegmentHeader::new(
             manifest.identity.group_id,
             reference.segment_id,
@@ -220,13 +240,18 @@ impl State {
             Digest::ZERO,
             reference.capacity,
         )?;
-        let entries = crate::codec::salvage_entries(
+        let salvaged = crate::codec::salvage_entries(
             &header,
             image,
             range.after.op_number + 1,
             range.through.op_number,
             self.decode,
-        )?;
+        );
+        // More than a segment may hold: copies that no order can be told from.
+        let Ok(entries) = salvaged else {
+            self.discard_local();
+            return Ok(());
+        };
         for entry in entries {
             if entry.configuration_epoch != manifest.configuration_epoch
                 || entry.original_view > manifest.promised_view
@@ -262,12 +287,15 @@ impl State {
         Ok(())
     }
 
+    /// Empty all slots, so that the donor sends the whole range.
     fn discard_local(&mut self) {
         self.source.iter_mut().for_each(|slot| *slot = None);
         self.source_bytes = 0;
     }
 }
 
+/// Check the image of selected segment `index` as recovery would: header,
+/// groups, operations, and the end that the manifest or `protected` requires.
 pub(crate) fn validate_image(
     manifest: &Manifest,
     index: usize,

@@ -45,7 +45,7 @@ impl ReplicaActor {
                     .find_map(Frames::frame_bytes::<3>)
             {
                 let encoded = wire::encode_publication(
-                    self.local,
+                    self.seat.local(),
                     (&frames[1], frames[2].len()),
                     snapshot.committed,
                     &mut self.link.metadata,
@@ -134,7 +134,7 @@ impl ReplicaActor {
         predecessor: Prefix,
         end: Prefix,
     ) -> Result<Result<PacketRoute, PacketSend>, ActorError> {
-        let to = self.peer(voter);
+        let to = self.seat.voter(voter);
         let Some(session) = self.session(to) else {
             return Ok(Err(PacketSend::Wait));
         };
@@ -208,7 +208,7 @@ impl ReplicaActor {
         );
         self.link
             .outbox
-            .try_enqueue(self.peer(voter), SendClass::Data, packet)
+            .try_enqueue(self.seat.voter(voter), SendClass::Data, packet)
             .map_err(|(error, _)| ActorError::Enqueue(error))?;
         Ok(())
     }
@@ -225,7 +225,7 @@ impl ReplicaActor {
         let header = wire::bind_prepare(
             (template, payload.len()),
             wire::PrepareBinding {
-                sender: self.local,
+                sender: self.seat.local(),
                 session,
                 epoch,
                 committed: commit,

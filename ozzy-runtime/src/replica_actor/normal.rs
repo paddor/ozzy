@@ -22,6 +22,7 @@ use super::{
     Message, NodeId, PendingIo, Prefix, ProposalOutcome, ReplicaActor, Scope, SendClass,
 };
 
+/// Operations that the core admitted and the journal still writes or applies.
 #[derive(Debug)]
 pub(super) struct Live {
     pub(super) retry: bool,
@@ -30,8 +31,11 @@ pub(super) struct Live {
     pub(super) generation: JournalGeneration,
     pub(super) predecessor: Prefix,
     pub(super) end: Prefix,
+    /// The arena, once the journal keeps the bodies on its own.
     pub(super) buffer: Option<AppendBuffer>,
+    /// Whoever proposed them. It answers once they are applied.
     pub(super) reply: Reply,
+    /// What goes to each other voter, by slot.
     pub(super) packets: [Option<Message>; 3],
 }
 
@@ -71,21 +75,25 @@ pub(super) struct Work {
     scope: Scope,
     pub(super) live: VecDeque<Live>,
     pub(super) proposals: Proposals,
-    // Core-admitted proposal waiting for physical journal capacity.
+    /// Core-admitted proposal waiting for physical journal capacity.
     pub(super) ready: Option<(
         ozzy_replication::WriteTicket,
         crate::replica_journal::ValidatedAppend,
     )>,
     /// The partition is being handed over: nothing new is proposed.
     pub(super) held: bool,
-    // A proposal is waiting for live-window room; counts each wait once.
+    /// A proposal is waiting for live-window room; counts each wait once.
     window_full: bool,
     pub(super) sync: SyncBatch,
-    // When the last disk-quorum write completed.
+    /// When the last disk-quorum write completed.
     last_persisted: Option<Duration>,
+    /// The furthest prefix each voter acknowledged in `scope`, by voter slot. A
+    /// hint for replay, which checks its digest before it relies on it.
     cursors: [Option<Prefix>; 3],
-    // The commit each backup was told. A repeat waits for the core heartbeat.
+    /// The commit each backup was told. A repeat waits for the core heartbeat.
     pub(super) announcements: announce::Announcements,
+    /// The latest commit past the accepted log, with its sender. It is taken
+    /// in once the operations it covers are here.
     deferred_commit: Option<(NodeId, Commit)>,
     replay: replay::Replays,
     pub(super) receive: receive::Receive,
@@ -260,7 +268,7 @@ impl ReplicaActor {
             self.work.deferred_commit = None;
             self.receive_control(from, Control::Commit(commit), now)?;
         }
-        if self.configuration.primary(snapshot.scope.view) != self.local {
+        if !self.seat.leads(snapshot.scope.view) {
             return Ok(());
         }
         // A new PREPARE carries the commit to both backups. A COMMIT goes
@@ -271,7 +279,9 @@ impl ReplicaActor {
             committed: require_normal(&self.driver)?.snapshot().committed,
         };
         for voter in 0..3 {
-            if self.peer(voter) != self.local && self.work.announcements.due(voter, commit, now) {
+            if self.seat.voter(voter) != self.seat.local()
+                && self.work.announcements.due(voter, commit, now)
+            {
                 self.announce(voter, commit, false)?;
             }
         }
@@ -286,7 +296,7 @@ impl ReplicaActor {
         commit: Commit,
         repeat: bool,
     ) -> Result<(), ActorError> {
-        let to = self.peer(voter);
+        let to = self.seat.voter(voter);
         if !repeat && self.work.announcements.knows(voter, commit) {
             return Ok(());
         }
@@ -331,7 +341,7 @@ impl ReplicaActor {
                 .is_some_and(|normal| normal.snapshot().scope == control.scope())
             && self.work.scope == control.scope()
         {
-            let index = self.voter_slot(from).ok_or_else(|| {
+            let index = self.seat.slot(from).ok_or_else(|| {
                 DriverError::from(ozzy_replication::ReplicationError::UnknownVoter)
             })?;
             if let Some(donors) = &mut self.donors {
@@ -347,15 +357,14 @@ impl ReplicaActor {
     }
 
     pub(super) fn schedule_sync(&mut self) -> Result<(), ActorError> {
-        assert!(!self.writes.syncing());
+        assert!(!self.jobs.writes.syncing());
         let ticket = self.driver.begin_sync()?;
         if self.driver.normal().is_some() {
             let barrier = self.journal.begin_pipelined_sync(ticket)?;
-            self.writes.sync(super::PendingSync::Barrier(barrier));
+            self.jobs.writes.sync(super::PendingSync::Barrier(barrier));
         } else {
             // Fenced drainage admits no later work; it needs no overlap lane.
-            assert!(self.pending.is_none());
-            self.pending = Some(PendingIo::Sync(self.journal.sync(ticket)?));
+            self.jobs.start(PendingIo::Sync(self.journal.sync(ticket)?));
         }
         self.work.sync = SyncBatch::default();
         Ok(())
@@ -367,13 +376,13 @@ impl ReplicaActor {
     pub(super) fn schedule_normal(&mut self, now: Duration, hold: bool) -> Result<(), ActorError> {
         let hold = hold || self.work.held;
         let snapshot = require_normal(&self.driver)?.snapshot();
-        let primary = self.configuration.primary(snapshot.scope.view) == self.local;
+        let primary = self.seat.leads(snapshot.scope.view);
         debug_assert!(self.work.ready.is_none(), "ready admission rides its turn");
         if snapshot.applied != snapshot.committed {
             return self.schedule_apply(primary, now);
         }
         if self.sync_due(now) {
-            if !self.writes.syncing() {
+            if !self.jobs.writes.syncing() {
                 self.schedule_sync()?;
                 // The captured group can sync while another group fills. Keep
                 // queued ingress actionable; a full next group pauses below.
@@ -445,7 +454,8 @@ impl ReplicaActor {
                 ..Default::default()
             });
         }
-        self.pending = Some(PendingIo::Apply(self.journal.apply_committed(ticket)?));
+        self.jobs
+            .start(PendingIo::Apply(self.journal.apply_committed(ticket)?));
         Ok(())
     }
 
@@ -453,7 +463,7 @@ impl ReplicaActor {
         let full = self.work.sync.fills(self.config.sync_batch_target);
         // `DURABLE` is recovery evidence, never a vote. It waits for a quiet
         // moment, a filled batch, or due maintenance.
-        let idle = self.writes.queued() == 0;
+        let idle = self.jobs.writes.queued() == 0;
         self.work.sync.needed
             && (full
                 || self.evidence_deadline().is_some_and(|at| now >= at)
@@ -462,7 +472,7 @@ impl ReplicaActor {
 
     /// When disk-quorum `DURABLE` evidence comes due with no write in flight.
     pub(super) fn evidence_deadline(&self) -> Option<Duration> {
-        (self.work.sync.needed && self.writes.queued() == 0).then(|| {
+        (self.work.sync.needed && self.jobs.writes.queued() == 0).then(|| {
             self.work.last_persisted.map_or(Duration::ZERO, |at| {
                 at.saturating_add(self.config.evidence_quiet)
             })
@@ -470,8 +480,7 @@ impl ReplicaActor {
     }
 
     fn submit_turn(&mut self, turn: crate::replica_journal::Turn) -> Result<(), ActorError> {
-        assert!(self.pending.is_none());
-        self.pending = Some(PendingIo::Turn(
+        self.jobs.start(PendingIo::Turn(
             self.journal
                 .turn(Box::new(turn))
                 .map_err(|rejected| rejected.reason)?,

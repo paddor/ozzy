@@ -283,10 +283,10 @@ impl ValidatedDeployment {
             .collect())
     }
 
-    /// Whether the process may open the files of every storage controller,
-    /// the lock of every configured partition, and the connections of every
-    /// client. A broker without a descriptor for a
-    /// file it needs stops, so it must not come to that.
+    /// Whether the process may open the files of every storage controller, the
+    /// lock of every configured partition, and the connections of every client.
+    /// A broker without a descriptor for a file it needs stops, so it must not
+    /// come to that.
     fn check_open_files(
         &self,
         broker: &Broker,
@@ -328,6 +328,9 @@ impl ValidatedDeployment {
             .ok_or_else(|| invalid(name, "unknown broker"))
     }
 
+    /// The shards and workers of each storage controller. Limits too low for
+    /// the shards that share them are raised: each shard needs room for two
+    /// jobs and for a write of the largest append.
     fn controller_plans(&self, name: &str) -> Result<Vec<ControllerPlan>, ConfigError> {
         let broker = self.deployment.broker(name)?;
         let shards = self.broker_shards(name)?;
@@ -408,6 +411,8 @@ fn check_controllers(
     Ok(())
 }
 
+/// Check one thread's placement. `pinned` holds the CPUs that the broker
+/// already gave away.
 fn check_affinity(
     affinity: &Affinity,
     host: &HostResources,

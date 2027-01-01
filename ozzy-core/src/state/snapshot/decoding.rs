@@ -12,6 +12,8 @@ use crate::state::{CanonicalState, ProgressKey, StateLimits};
 use ozzy_proto::PartitionIncarnation;
 use ozzy_proto::layout::{self, Fixed, Reader};
 
+/// What the header declares. Each count is checked against the limits before
+/// any entry is decoded, and against the decoded tables afterwards.
 #[derive(Debug, Clone, Copy)]
 struct SnapshotShape {
     revision: u64,
@@ -171,6 +173,8 @@ async fn decode_assignments(
     Ok(())
 }
 
+/// Read the header in order of trust: format, then lengths, then the digest
+/// over the whole image, and only then the counts.
 async fn decode_snapshot_shape(
     input: &[u8],
     state_limits: StateLimits,

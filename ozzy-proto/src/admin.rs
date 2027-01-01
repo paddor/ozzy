@@ -1,10 +1,10 @@
 //! Admin console requests and replies on a broker's admin endpoint.
 //!
-//! A client matches each reply to its request by ID. Replies are
-//! observations, never authority. The commands reset or delete a group,
-//! create, change, or delete a topic, move a leader, and set or remove a principal. Fields are
-//! big-endian; a string is a `u16` byte length plus UTF-8, a list a `u32`
-//! count plus its items.
+//! A client matches each reply to its request by ID. Replies are observations,
+//! never authority. The commands reset or delete a group, create, change, or
+//! delete a topic, move a leader, and set or remove a principal. Fields are
+//! big-endian; a string is a `u16` byte length plus UTF-8, a list a `u32` count
+//! plus its items.
 
 use crate::{
     ConsumerGroupId, GroupId, NodeId, Offset, TopicId, access::Principal, data::CodecError,

@@ -74,7 +74,7 @@ impl OwnedJournal {
         self.validate_image(ticket)?;
         self.require_settled(ticket)?;
         let journal = self.journal.ready()?;
-        if prefix(journal.written_position()?) != self.applied {
+        if prefix(journal.written_position()?) != self.tail.applied() {
             return Err(JournalError::CompletionMismatch);
         }
         if self.held_identities()?.count != 0 {

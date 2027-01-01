@@ -20,6 +20,7 @@ pub(super) use link::LinkState;
 pub(super) const TURN: usize = 32;
 const TURN_BYTES: usize = 2 * 1024 * 1024;
 
+/// The control slot of one command, held by its frames and its raw reply too.
 #[derive(Debug)]
 pub(super) struct Lease {
     pub(super) _permit: OwnedSemaphorePermit,
@@ -46,6 +47,7 @@ impl Request {
     }
 }
 
+/// A request with its slot, on its way to the link of one broker.
 #[derive(Debug)]
 pub(super) struct Command {
     pub(super) body: Body,
@@ -122,7 +124,10 @@ pub(super) struct Driver {
     links: Vec<LinkState>,
     local: Local,
     shared: Arc<Shared>,
+    /// The link that progresses first in the next turn, so that none always
+    /// comes last.
     cursor: usize,
+    /// Data connections whose next record found its reader full.
     paused: paused::Paused,
 }
 
@@ -201,6 +206,7 @@ impl Driver {
             // must fail rather than wait for a session that cannot return.
             self.shared.stop.close();
         }
+        // Last, as `shutdown` takes this for the end of the sockets.
         for link in &self.links {
             link.peer.closed.close();
         }
@@ -284,6 +290,10 @@ impl Driver {
         Ok(())
     }
 
+    /// Give replayed records to their reader. A frame that is not for a live
+    /// session is dropped. One whose reader is full goes back to the front of
+    /// its connection, which then pauses: nothing is lost or reordered, and
+    /// the other brokers' connections go on.
     fn receive_data(
         &mut self,
         receipt: omq_tokio::ReceiveReceipt,

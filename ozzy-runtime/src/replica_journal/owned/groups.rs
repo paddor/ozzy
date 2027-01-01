@@ -14,7 +14,7 @@ impl OwnedJournal {
         name: &str,
     ) -> Result<Option<Arc<CoordinatorGroup>>, JournalError> {
         self.active(ticket)?;
-        if ticket.applied().op > self.applied.op {
+        if ticket.applied().op > self.tail.applied().op {
             return Err(JournalError::AppendMismatch);
         }
         Ok(self

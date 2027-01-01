@@ -116,10 +116,6 @@ fn capacities(limits: PipelineLimits) -> Result<(u64, u64), FlowError> {
     ))
 }
 
-fn prefix_valid(prefix: Prefix) -> bool {
-    (prefix.op.0 == 0) == (prefix.digest == Digest::ZERO)
-}
-
 fn batch(operations: &[Operation], previous: Prefix) -> Result<(Prefix, u64), FlowError> {
     if operations.is_empty() {
         return Err(FlowError::Invalid);
@@ -127,7 +123,7 @@ fn batch(operations: &[Operation], previous: Prefix) -> Result<(Prefix, u64), Fl
     let mut end = previous;
     let mut bytes = 0u64;
     for operation in operations {
-        if operation.body_bytes == 0 || !prefix_valid(operation.prefix) {
+        if operation.body_bytes == 0 || !operation.prefix.well_formed() {
             return Err(FlowError::Invalid);
         }
         if operation.prefix.op.0 != end.op.0.checked_add(1).ok_or(FlowError::Exhausted)?
@@ -160,8 +156,8 @@ impl Report {
         if self.channel.scope.group_id.as_bytes() == &[0; 16]
             || self.channel.scope.configuration_digest == Digest::ZERO
             || self.revision == 0
-            || !prefix_valid(self.base)
-            || !prefix_valid(self.received)
+            || !self.base.well_formed()
+            || !self.received.well_formed()
         {
             return Err(FlowError::Invalid);
         }

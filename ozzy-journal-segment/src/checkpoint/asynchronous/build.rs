@@ -12,13 +12,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// What a build needs from its journal.
 #[derive(Debug)]
 pub(crate) struct Config {
     pub(crate) access: Access,
+    /// The store directory.
     pub(crate) root: PathBuf,
     pub(crate) spec: CheckpointSpec,
     pub(crate) limits: CheckpointLimits,
+    /// Most bytes of one fragment and of one file transfer.
     pub(crate) io_bytes: usize,
+    /// Most entries and name bytes of a checkpoint directory.
     pub(crate) listing: (usize, usize),
 }
 
@@ -57,6 +61,8 @@ impl Prepared {
         Ok(Self { config, manifest })
     }
 
+    /// Create the staging directory. If the store holds a checkpoint with this
+    /// ID already, nothing is written: the build compares with that one.
     pub(crate) async fn start(self) -> Result<Box<Builder>, CheckpointError> {
         let Self { config, manifest } = self;
         let checkpoints = config.root.join("checkpoints");
@@ -92,7 +98,9 @@ impl Prepared {
 
 #[derive(Debug)]
 enum Target {
+    /// The staging directory to fill.
     New(PathBuf),
+    /// A finished checkpoint that the built one must equal.
     Existing(Box<Checkpoint>),
 }
 
@@ -112,6 +120,7 @@ pub(crate) struct Builder {
     config: Config,
     manifest: ManifestBuilder,
     target: Target,
+    /// The chunk in work of a new checkpoint.
     file: Option<Handle>,
     interrupted: bool,
 }
@@ -238,6 +247,9 @@ impl Builder {
         Ok(())
     }
 
+    /// Write the manifest and move the staging directory to `checkpoints/`. All
+    /// its files and names are durable before that, so a checkpoint there is
+    /// complete. Reads all of it again before it returns.
     pub(crate) async fn finish(self: Box<Self>) -> Result<Checkpoint, CheckpointError> {
         self.healthy()?;
         let Self {

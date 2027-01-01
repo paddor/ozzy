@@ -179,6 +179,9 @@ impl PartitionActors {
         self.deliver_client(group, message, now, true)
     }
 
+    /// Give a client's frame to the coordinator, the readers, or the intake.
+    /// `deferred` has them admit nothing and ask for another attempt. Frames
+    /// without a live link, or for a copy that rebuilds, are dropped.
     fn deliver_client(
         &mut self,
         group: GroupId,

@@ -4,8 +4,12 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Shared Rust broker links. Close child handles first, then this client. Blocking methods park Java
- * and virtual threads while native SDK futures wait.
+ * The connections to the brokers, shared by every producer and consumer opened through it. It
+ * may be used from several threads at once, and opens of different handles do not wait for each
+ * other.
+ *
+ * <p>Close its producers and consumers first, then the client. What is still open then fails, and
+ * the outcome of records that were not confirmed by then is unknown.
  */
 public final class Client implements AutoCloseable {
     final NativeResource resource;
@@ -17,21 +21,26 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Open shared connections, reserving the configured finite roles and bounds.
+     * Start the SDK and begin connecting. This does not wait for a broker to answer, so a client is
+     * no proof that one is up: opening a producer or consumer is the first call that fails then.
+     * Connections are made again in the background whenever they break.
      *
      * @param config brokers, bounds, and reservations
-     * @return the connected client
+     * @return the client
+     * @throws IllegalArgumentException if the bounds do not fit together, or an endpoint or key is
+     *     not valid
+     * @throws OzzyException if a broker's host name does not resolve, or the SDK cannot start
      */
     public static Client connect(ClientConfig config) {
         return NativeFuture.await(connectAsync(config));
     }
 
     /**
-     * Open without a Java worker thread polling the SDK operation. Cancellation releases native
-     * state.
+     * {@link #connect} without blocking. Every failure completes the future exceptionally, an
+     * invalid configuration too. Canceling it releases what was opened.
      *
      * @param config brokers, bounds, and reservations
-     * @return a future that completes with the connected client
+     * @return a future that completes with the client
      */
     public static CompletableFuture<Client> connectAsync(ClientConfig config) {
         Objects.requireNonNull(config);
@@ -52,18 +61,27 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Open a new producer with a generated identity.
+     * Open a new producer with a generated identity. The topic has to exist; it is looked up within
+     * the request timeout.
      *
      * @param topic topic name
      * @return a producer with a new identity
+     * @throws OzzyException if there is no such topic, no broker answers in time, or the
+     *     {@linkplain ClientConfig.Capacity capacity} is used up
      */
     public Producer producer(String topic) {
         return producer(topic, null, false);
     }
 
     /**
-     * Resume a saved opaque identity; takeover explicitly fences the old epoch and can partially
-     * succeed.
+     * Resume the producer with a saved identity, so that it continues its retry sequences. It needs
+     * the same topic: one deleted and created again under that name refuses the identity. Records
+     * whose confirmation the old process did not see are not sent again by this.
+     *
+     * <p>Without {@code takeover}, the old process must have stopped. With it, the brokers fence
+     * that process first: its later sends fail. Both ask the leader of every partition in turn, and
+     * wait as long as one has none. A failed takeover may already have fenced some partitions;
+     * repeating it is safe.
      *
      * @param topic topic name
      * @param identity saved 32-byte identity from {@link Producer#identity()}, or null for a new
@@ -76,7 +94,7 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Open a new producer asynchronously.
+     * {@link #producer(String)} without blocking.
      *
      * @param topic topic name
      * @return a future that completes with a producer with a new identity
@@ -86,7 +104,8 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Open or resume asynchronously. A failed takeover may already have fenced some partitions.
+     * {@link #producer(String, byte[], boolean)} without blocking. A failed or canceled takeover
+     * may already have fenced some partitions.
      *
      * @param topic topic name
      * @param identity saved 32-byte identity from {@link Producer#identity()}, or null for a new
@@ -105,7 +124,7 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Read earliest retained history from all partitions.
+     * Read all partitions from the earliest retained record on, then new records as they come.
      *
      * @param topic topic name
      * @return a reader of all partitions from the earliest retained record
@@ -115,18 +134,23 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Open with explicit history, checkpoint, and partition selection.
+     * Open with a chosen start, checkpoint, and partition selection. Opening looks the topic up and
+     * checks the options. Each partition is subscribed to by the first receive, which is also when
+     * {@link ReaderOptions.Start#LATEST} finds its position.
      *
      * @param topic topic name
      * @param options history start, checkpoint, and partition selection
      * @return the opened consumer
+     * @throws OzzyException if there is no such topic or partition, the checkpoint is of another
+     *     topic or does not cover the selection, no broker answers within the request timeout, or
+     *     the {@linkplain ClientConfig.Capacity capacity} is used up
      */
     public Consumer consumer(String topic, ReaderOptions options) {
         return NativeFuture.await(consumerAsync(topic, options));
     }
 
     /**
-     * Open a default reader asynchronously.
+     * {@link #consumer(String)} without blocking.
      *
      * @param topic topic name
      * @return a future that completes with a reader of all partitions from the earliest retained
@@ -137,7 +161,7 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Open asynchronously. Subscription selection resolves when first polled.
+     * {@link #consumer(String, ReaderOptions)} without blocking.
      *
      * @param topic topic name
      * @param options history start, checkpoint, and partition selection
@@ -150,8 +174,8 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Join a consumer group as a new member. A group created by this join starts at the earliest
-     * retained record.
+     * Join a consumer group as a new member, with a random member ID. A group that does not exist
+     * yet is created, and starts at the earliest retained record.
      *
      * @param topic topic name
      * @param group group name
@@ -162,24 +186,29 @@ public final class Client implements AutoCloseable {
     }
 
     /**
-     * Join a consumer group. Partitions arrive once the group's coordinator assigns them.
+     * Join a consumer group. This looks the topic up and returns; joining goes on in the
+     * background. The member has no partitions until the group assigns it some, which takes effect
+     * in its receive calls. With more members than partitions, some members get none.
      *
-     * @param topic topic name
+     * @param topic topic name; the topic may have at most 1024 partitions
      * @param group group name
      * @param options member identity and the start of a newly created group
-     * @return the joined member
+     * @return the joining member
+     * @throws OzzyException if there is no such topic, the group name is not valid, no broker
+     *     answers within the request timeout, or the topic does not fit the {@linkplain
+     *     ClientConfig.Capacity capacity}
      */
     public GroupConsumer groupConsumer(String topic, String group, GroupOptions options) {
         return NativeFuture.await(groupConsumerAsync(topic, group, options));
     }
 
     /**
-     * Join a consumer group asynchronously.
+     * {@link #groupConsumer(String, String, GroupOptions)} without blocking.
      *
      * @param topic topic name
      * @param group group name
      * @param options member identity and the start of a newly created group
-     * @return a future that completes with the joined member
+     * @return a future that completes with the joining member
      */
     public CompletableFuture<GroupConsumer> groupConsumerAsync(
             String topic, String group, GroupOptions options) {
@@ -209,14 +238,18 @@ public final class Client implements AutoCloseable {
         }
     }
 
-    /** Shut down shared links and native runtime; idempotent. */
+    /**
+     * Close the connections and stop the SDK's threads. Does not wait for confirmations:
+     * {@linkplain Producer#close() close the producers} first. Closing again does nothing.
+     */
     @Override
     public void close() {
         NativeFuture.await(closeAsync());
     }
 
     /**
-     * Shut down asynchronously. Canceling a close leaves the handle sealed.
+     * {@link #close()} without blocking. Canceling it leaves the client closed for new calls; close
+     * again to finish.
      *
      * @return a future that completes once shutdown finishes
      */

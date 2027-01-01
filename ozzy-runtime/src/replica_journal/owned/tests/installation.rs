@@ -246,7 +246,7 @@ fn finish(controller: &mut Controller, voter: &mut Voter, ticket: &InstallTicket
     // The commit point is recorded under the installed view only.
     let view = ticket.scope().view;
     let ends = voter.journal.installed_ends.as_ref().unwrap();
-    let committed = voter.journal.selected.as_ref().unwrap().committed();
+    let committed = voter.journal.standing.selected().unwrap().committed();
     for (partition, state) in committed.partitions() {
         assert_eq!(ends.end(view, partition), Some(state.next_offset));
         assert_eq!(ends.end(view + 1, partition), None);

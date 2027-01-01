@@ -83,7 +83,7 @@ impl ReplicaActor {
         if self
             .link
             .outbox
-            .queued(self.peer(voter), SendClass::Data)?
+            .queued(self.seat.voter(voter), SendClass::Data)?
             .0
             > 0
         {
@@ -181,7 +181,7 @@ impl ReplicaActor {
             if self.work.sync.needed {
                 return Ok(false);
             }
-            if self.writes.syncing() {
+            if self.jobs.writes.syncing() {
                 crate::profiling::event(crate::profiling::Event::ReplayPersistenceWait);
                 // Finish the already open write group, then reserve a quiescent
                 // turn. Continuous overlap must not starve retained-history reads.
@@ -206,7 +206,8 @@ impl ReplicaActor {
                     buffer,
                 )
                 .map_err(|rejected| rejected.reason)?;
-            self.pending_replay = Some(PendingReplay::new(self.peer(index), read));
+            self.jobs
+                .start_replay(PendingReplay::new(self.seat.voter(index), read));
             self.work.replay.plan = Some(plan);
             crate::profiling::event(crate::profiling::Event::ReplayDiskFetch);
             return Ok(true);
@@ -222,7 +223,7 @@ impl ReplicaActor {
     ) -> Result<(), ActorError> {
         let request = fetched.request();
         let issued = self.work.replay.plan.take();
-        let voter = self.voter_slot(to).ok_or_else(super::flow::no_channel)?;
+        let voter = self.seat.slot(to).ok_or_else(super::flow::no_channel)?;
         let Some(plan) = issued.filter(|old| self.replay_current(old, voter, request, now)) else {
             self.arenas.recycle(fetched.into_buffer())?;
             return Ok(());
@@ -291,7 +292,7 @@ impl ReplicaActor {
         let mut packets = self.prepare_packets(scope, committed, &operations, &payload)?;
         drop(operations);
         self.arenas.recycle(fetched.into_buffer())?;
-        let to = self.peer(voter);
+        let to = self.seat.voter(voter);
         let packet = self.bind_packet(
             packets[voter].take().ok_or_else(super::flow::no_channel)?,
             plan.channel.epoch,

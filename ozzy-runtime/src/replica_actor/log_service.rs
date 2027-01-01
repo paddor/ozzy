@@ -153,8 +153,11 @@ fn settle<E: From<Fenced>>(
 #[derive(Debug)]
 pub(super) struct LogService {
     port: LogPort,
+    /// The proposal lane of the current actor.
     lane: Option<LogLane>,
+    /// `None` unless this broker leads.
     term: Option<Term>,
+    /// The command taken last, for which there was no room.
     waiting: Option<Command>,
     appends: Vec<appends::Flight>,
     read: Option<reads::Reading>,

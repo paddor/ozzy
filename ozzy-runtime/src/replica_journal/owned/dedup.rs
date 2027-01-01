@@ -24,17 +24,22 @@ pub(super) struct State {
     pub(super) image: Option<Image>,
     codec: Option<Box<crate::replica_journal::append::dedup::Codec>>,
     clock: Option<producer::Clock>,
+    /// What the last validation lacked. It is tried again once that is free.
     memory_wait: std::cell::Cell<Option<crate::memory::Capacity>>,
+    /// The shard's memory in use when the running validation began.
     validation_memory: std::cell::Cell<crate::memory::Capacity>,
     /// Applied operation a received suffix waits to pass before it retries
     /// validation that ran out of identity capacity.
     pub(super) apply_wait: std::cell::Cell<Option<u64>>,
 }
 
+/// The message IDs within the topic's deduplication window, as of the accepted
+/// log.
 #[derive(Debug)]
 pub(super) struct Image {
     pub(super) index: Index,
     partition: Option<PartitionIncarnation>,
+    /// Logical time and next offset after the last accepted batch.
     time: u64,
     end: Offset,
     reservation: Option<Installed>,
@@ -237,7 +242,7 @@ impl OwnedJournal {
         self.dedup
             .apply_wait
             .get()
-            .is_none_or(|applied| self.applied.op.0 > applied)
+            .is_none_or(|applied| self.tail.applied().op.0 > applied)
     }
 
     pub(in crate::replica_journal) fn validation_memory_ready(&self) -> bool {

@@ -217,7 +217,7 @@ impl ReplicaActor {
         expected: Option<Prefix>,
         reason: HistoryReason,
     ) -> Result<(), ActorError> {
-        if source.voter != self.local {
+        if source.voter != self.seat.local() {
             let start = expected.filter(|start| start.op == op && op < source.accepted.op);
             let purpose = TransferPurpose::Lookup { op, found: start };
             let wanted = self.driver.election().map(ViewChange::lookup_ops);
@@ -228,7 +228,7 @@ impl ReplicaActor {
         if self.pin.held() != Some(source) {
             return Err(ActorError::history(reason));
         }
-        self.pending = Some(PendingIo::Position(
+        self.jobs.start(PendingIo::Position(
             self.journal.history_position(source, op)?,
         ));
         Ok(())
@@ -278,13 +278,13 @@ impl ReplicaActor {
             self.transfer = None;
             return Ok(());
         }
-        if request.source.voter == self.local {
-            if self.pending.is_none() {
+        if request.source.voter == self.seat.local() {
+            if !self.jobs.running() {
                 let buffer = self
                     .arenas
                     .take()
                     .ok_or_else(|| ActorError::history(HistoryReason::BufferUnavailable))?;
-                self.pending = Some(PendingIo::Fetch(
+                self.jobs.start(PendingIo::Fetch(
                     self.journal
                         .fetch_history(request, buffer)
                         .map_err(|rejected| rejected.reason)?,
@@ -297,7 +297,7 @@ impl ReplicaActor {
                 return Ok(());
             };
             let encoded = wire::encode_fetch(
-                self.local,
+                self.seat.local(),
                 session,
                 request,
                 &mut self.link.metadata,
@@ -318,7 +318,7 @@ impl ReplicaActor {
         }
         // Reader/lookup work can own the journal without an actor pending action.
         // The requester retains this addressed request and retries after pressure.
-        if self.journal.available_command_slots() == 0 || self.pending.is_some() {
+        if self.journal.available_command_slots() == 0 || self.jobs.running() {
             if let Some(donors) = &mut self.donors {
                 donors.missed = Some((from, request));
             }
@@ -328,12 +328,12 @@ impl ReplicaActor {
         // as the one of its incarnation before a clean stop.
         if self.pin.held() != Some(request.source)
             && self.application_ready()
-            && self.primary() == self.local
-            && request.source.voter == self.local
+            && self.leads()
+            && request.source.voter == self.seat.local()
             && request.scope == self.driver.scope()
-            && !self.writes.unsettled()
+            && !self.jobs.writes.unsettled()
         {
-            self.pending = Some(PendingIo::RetiredLookup(
+            self.jobs.start(PendingIo::RetiredLookup(
                 self.journal.replication_positions(
                     self.driver.begin_validation()?,
                     [request.predecessor.op, request.source.accepted.op],
@@ -352,7 +352,7 @@ impl ReplicaActor {
         let Some(buffer) = self.arenas.take() else {
             return Ok(());
         };
-        self.pending = Some(PendingIo::Fetch(
+        self.jobs.start(PendingIo::Fetch(
             self.journal
                 .fetch_history(request, buffer)
                 .map_err(|rejected| rejected.reason)?,
@@ -392,7 +392,7 @@ impl ReplicaActor {
         }
         let encoded = wire::encode_ops(
             wire::EncodeContext {
-                sender: self.local,
+                sender: self.seat.local(),
                 session,
                 limits: self.link.wire_limits,
             },
@@ -458,7 +458,7 @@ impl ReplicaActor {
 
     /// Write a part of the selected log to the staged one.
     fn receive_installed(&mut self, batch: &OpsBatch<'_>) -> Result<(), ActorError> {
-        if self.pending.is_some() {
+        if self.jobs.running() {
             return Ok(());
         }
         let ticket = self
@@ -476,7 +476,7 @@ impl ReplicaActor {
             buffer.push(operation.canonical())?;
         }
         self.transfer = None;
-        self.pending = Some(PendingIo::Chunk(
+        self.jobs.start(PendingIo::Chunk(
             self.journal
                 .install_chunk(ticket, buffer)
                 .map_err(|rejected| rejected.reason)?,

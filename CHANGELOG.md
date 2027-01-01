@@ -58,6 +58,19 @@
   them each time one of them changes to live delivery. With 500 topics, 500 Java
   consumers, and 30,000 records per second, the median delivery took 3 s and takes
   5 ms now.
+- A broker gives the disk space of small segments back once it has packed them into
+  one. A reader of the old file could keep up to four of them allocated for each
+  partition until later reads replaced them.
+- Canceling `BrokerLinks::shutdown` no longer leaves the links of further SDK
+  threads open until the last clone is dropped.
+- `ozzy::admin::Admin` keeps to 64 waiting requests also while it connects.
+- A record with an unknown or unfit encoding is reported as such, and no longer as
+  one without parts.
+
+### Removed
+
+- `ozzy_journal::operation::pack_validated_wire_append_payload` and
+  `ozzy_replication::wire::PUBLICATION_BYTES`, which nothing used.
 
 ## [0.17.1] - 2026-12-31
 

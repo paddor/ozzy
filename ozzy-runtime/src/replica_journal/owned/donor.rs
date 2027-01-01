@@ -1,7 +1,7 @@
 //! Recovery donations, isolated from election and normal replay state.
 
 use super::{
-    AppendBuffer, JournalError, JournalHistory, JournalOwner, OwnedJournal,
+    AppendBuffer, JournalError, JournalHistory, JournalOwner, OwnedJournal, Standing,
     busy::{Busy, Slot},
     history, prefix,
 };
@@ -163,7 +163,7 @@ impl OwnedJournal {
             .ok_or(JournalError::HistorySourceMismatch)?;
         if response.scope != self.scope
             || donor != self.configuration.primary(self.scope.view)
-            || (self.images.is_none() && self.selected.is_none())
+            || matches!(self.standing, Standing::Stopped(_))
             || response.nonce.as_bytes() == &[0; 16]
             || log.generation != journal.writer().written_position().generation()
             || log.accepted.op > prefix(journal.written_position()?).op
@@ -208,6 +208,8 @@ impl OwnedJournal {
         Ok(pin)
     }
 
+    /// Sync what is written and freeze the log that `pin` offers, with the
+    /// checkpoint before it. The returned pin also names that checkpoint.
     async fn capture_donor(&mut self, pin: &PinnedRecovery) -> Result<Source, JournalError> {
         let mut pin = *pin;
         match &mut self.journal {

@@ -44,9 +44,12 @@ pub(super) enum Done {
     Deleted(String),
 }
 
+/// Why a record is written, which decides what its outcome leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
+    /// A group's image of this generation.
     Image(i32),
+    /// One offset of a commit, whose code is in `slot` of the answer.
     Commit {
         request: u64,
         slot: usize,
@@ -61,20 +64,25 @@ enum Purpose {
     },
 }
 
+/// A record to write, or on its way.
 #[derive(Debug)]
 struct Write {
     /// Its key's entry: kept while the write is pending.
     entry: usize,
+    /// `None` deletes the key.
     value: Option<Value>,
     purpose: Purpose,
+    /// As in [`Live`], and zero until it is sent.
     at: u64,
     bytes: u64,
 }
 
-/// A commit waiting for its writes.
+/// A commit or an asked deletion that waits for its writes.
 #[derive(Debug)]
 struct Commit {
+    /// One per partition asked for, in request order.
     codes: Vec<i16>,
+    /// Writes without an outcome.
     waiting: usize,
     reply: oneshot::Sender<Vec<i16>>,
 }
@@ -90,13 +98,17 @@ pub(super) struct Store {
     entries: Entries,
     /// The entries of live keys without a write pending, by their place.
     by_age: BTreeMap<u64, usize>,
+    /// Bytes counted for the live records alone.
     live_bytes: u64,
     /// Bytes counted for every record written to the partition.
     written: u64,
     /// Writes not sent yet, in the order they were made.
     queue: VecDeque<Write>,
+    /// Writes sent and without an outcome, by their [`Outgoing::id`].
     sent: BTreeMap<u64, Write>,
+    /// The next number for a write or a commit.
     next: u64,
+    /// By the number that their writes have as `request`.
     commits: BTreeMap<u64, Commit>,
 }
 

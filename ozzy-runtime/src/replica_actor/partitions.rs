@@ -39,12 +39,16 @@ pub use wakeups::DeferredWakes;
 #[derive(Debug)]
 pub struct PartitionActors {
     slots: Vec<Slot>,
+    /// Partitions that rebuilt their copy and still need their services.
     recovered: VecDeque<GroupId>,
+    /// The slot of each partition.
     index: BTreeMap<GroupId, usize>,
     /// Most actors this shard may hold at once.
     maximum: usize,
+    /// Most actors that one poll visits.
     turn_actors: usize,
     now: Duration,
+    /// Shut down, or an actor failed. Nothing runs any more.
     stopped: bool,
     wakeups: Box<Wakeups>,
     visited: Visited,

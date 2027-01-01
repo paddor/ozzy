@@ -2,23 +2,32 @@ package io.ozzy;
 
 import java.util.UUID;
 
-/** Immutable durable confirmation. It does not establish exactly-once application processing. */
+/**
+ * Proof that a record is stored, and where. It says nothing about consumers: they may get the
+ * record later, or more than once after a restart.
+ */
 public final class Receipt {
-    /** Broker durability boundary. Single-broker mode has no failover. */
+    /** Which copies of the record were durable when it was confirmed. */
     public enum Policy {
-        /** One broker's durable journal. */
+        /** That of the only broker. There is no failover if its disk is lost. */
         LOCAL_DURABLE,
-        /** Two of three eligible durable copies. */
+        /** Those of two of the three brokers, so the record survives the loss of one. */
         QUORUM_DURABLE
     }
 
-    /** Stored, first-wins duplicate, or scheduled result. */
+    /** What the brokers did with the record. */
     public enum Disposition {
-        /** Newly stored event. */
+        /** Stored as a new record. */
         STORED,
-        /** Existing event, using its original offset, when broker deduplication is enabled. */
+        /**
+         * Not stored again: the partition has a record with the same message ID, whose offset this
+         * is. Only on topics with deduplication, and within its window.
+         */
         DUPLICATE,
-        /** Held until its due time; the offset is its schedule sequence. */
+        /**
+         * Stored, but held back from consumers until its due time. The offset is a schedule
+         * sequence; the record gets its real offset when it is released.
+         */
         SCHEDULED
     }
 
@@ -29,7 +38,7 @@ public final class Receipt {
     }
 
     /**
-     * Topic UUID, constructed only when requested.
+     * ID of the topic, which a topic created again under the same name does not share.
      *
      * @return the topic UUID
      */
@@ -38,7 +47,7 @@ public final class Receipt {
     }
 
     /**
-     * Numeric destination partition.
+     * Partition the record is stored in.
      *
      * @return the destination partition
      */
@@ -47,7 +56,7 @@ public final class Receipt {
     }
 
     /**
-     * Partition incarnation UUID.
+     * ID of this creation of the partition.
      *
      * @return the partition incarnation UUID
      */
@@ -56,8 +65,8 @@ public final class Receipt {
     }
 
     /**
-     * Partition-global offset, or the schedule sequence of a scheduled record, represented as
-     * unsigned long bits.
+     * Position of the record in its partition, the same as {@link Record#offset()} of a consumer.
+     * For a {@link Disposition#SCHEDULED} record it is the schedule sequence instead.
      *
      * @return the offset or schedule sequence as unsigned long bits
      */
@@ -66,7 +75,7 @@ public final class Receipt {
     }
 
     /**
-     * Application event UUID.
+     * Message ID of the record: the one sent with it, or the one the SDK generated.
      *
      * @return the event UUID
      */
@@ -75,7 +84,7 @@ public final class Receipt {
     }
 
     /**
-     * Submitting producer UUID.
+     * ID of the producer that sent the record.
      *
      * @return the producer UUID
      */
@@ -84,7 +93,7 @@ public final class Receipt {
     }
 
     /**
-     * Producer fencing epoch, represented as unsigned long bits.
+     * Generation of the producer on this partition. A takeover advances it.
      *
      * @return the producer epoch as unsigned long bits
      */
@@ -93,7 +102,8 @@ public final class Receipt {
     }
 
     /**
-     * Confirming partition owner epoch, represented as unsigned long bits.
+     * Ownership fence of the partition that the record was sent under. It does not change with the
+     * partition's leader.
      *
      * @return the owner epoch as unsigned long bits
      */
@@ -102,7 +112,7 @@ public final class Receipt {
     }
 
     /**
-     * Retry sequence for this producer and partition, represented as unsigned long bits.
+     * The record's {@link PendingRecord#sequence()}.
      *
      * @return the retry sequence as unsigned long bits
      */
@@ -111,7 +121,7 @@ public final class Receipt {
     }
 
     /**
-     * Stored, first-wins duplicate, or scheduled result.
+     * What the brokers did with the record.
      *
      * @return {@link Disposition#STORED}, {@link Disposition#DUPLICATE}, or {@link
      *     Disposition#SCHEDULED}
@@ -121,7 +131,7 @@ public final class Receipt {
     }
 
     /**
-     * Local or quorum durability.
+     * Which copies were durable when the record was confirmed.
      *
      * @return the durability policy that confirmed the record
      */

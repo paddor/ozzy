@@ -50,7 +50,9 @@ struct Signal {
 /// One awaitable's wakeup state. Only the loop thread touches `future`.
 #[derive(Debug)]
 struct Task {
+    /// Set from a wake until the notifier takes the task from the queue.
     queued: AtomicBool,
+    /// The asyncio future the coroutine waits on, if it waits.
     future: Mutex<Option<Py<PyAny>>>,
     signal: Arc<Signal>,
 }
@@ -207,7 +209,9 @@ fn panicked(payload: &(dyn std::any::Any + Send)) -> PyErr {
 /// future on the loop thread.
 #[pyclass(module = "ozzy._native")]
 pub(crate) struct Awaitable {
+    /// `None` once it has finished, failed, or been canceled.
     work: Option<Owned>,
+    /// Set by the first poll, as is the loop that runs it.
     task: Option<Arc<Task>>,
     event_loop: Option<Py<PyAny>>,
 }

@@ -9,6 +9,8 @@ use crate::{
 use ozzy_journal::progress::JournalGeneration;
 use ozzy_proto::GroupId;
 
+/// Where the active segment ends when a successor replaces it: what its sealed
+/// reference records, and where the successor's first group goes on.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RollBoundary {
     pub(super) active: SegmentReference,
@@ -46,6 +48,10 @@ impl RollBoundary {
     }
 }
 
+/// Check that `writer` stands on the active segment of `manifest` and can end
+/// it, and return that end. It covers written groups that are not durable: the
+/// caller must sync them before it selects a manifest that seals them. An empty
+/// segment is refused.
 pub(super) fn validate_buffered_roll_state(
     manifest: &Manifest,
     writer: &crate::SegmentState,
@@ -85,6 +91,8 @@ pub(super) fn validate_buffered_roll_state(
     })
 }
 
+/// The manifest after a roll: the active segment sealed at `boundary`, and the
+/// new one empty after it.
 pub(super) fn roll_manifest_after(
     manifest: &Manifest,
     boundary: RollBoundary,

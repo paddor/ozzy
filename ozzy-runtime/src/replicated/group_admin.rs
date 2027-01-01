@@ -49,6 +49,10 @@ pub struct GroupInspection {
 impl BrokerLinks {
     /// Read the committed coordinator image of group `name` on `topic`, or
     /// `None` when no group has that name.
+    ///
+    /// Like the other group calls here, it needs links with the group
+    /// capabilities, and asks a partition's leader up to 16 times before it
+    /// gives up.
     pub async fn inspect_group(
         &self,
         topic: &str,
@@ -63,8 +67,9 @@ impl BrokerLinks {
     /// offset its next member starts at, or `None` when no group has that name.
     ///
     /// The group must have no members; one that just left may take a moment to
-    /// go. A failure may leave some partitions reset; resetting again finishes
-    /// it.
+    /// go. This waits a second for that, and then fails with
+    /// [`BrokerLinkError::GroupMembers`]. A failure may leave some partitions
+    /// reset; resetting again finishes it.
     pub async fn reset_group(
         &self,
         topic: &str,
@@ -95,7 +100,8 @@ impl BrokerLinks {
     /// `None` when no group has that name. Its members' activations and
     /// progress are fenced on every source before the name is freed; a later
     /// reader with that name creates a new incarnation without old cursors.
-    /// Readers of the retired incarnation stop with a deletion error.
+    /// Readers of the retired incarnation stop with a deletion error. After a
+    /// failure, delete again: the group may have lost some partitions already.
     pub async fn delete_group(
         &self,
         topic: &str,

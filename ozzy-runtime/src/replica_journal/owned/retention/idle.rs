@@ -119,8 +119,8 @@ impl OwnedJournal {
         let limit = self.arenas.pool().limits().max_operations;
         // Field access keeps the image borrow apart from the observations.
         let images = self
-            .images
-            .as_ref()
+            .standing
+            .images()
             .ok_or(JournalError::InstallationMismatch)?;
         let mut partitions = images.committed().partitions();
         let Some((partition, state)) = partitions.next() else {

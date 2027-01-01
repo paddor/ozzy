@@ -53,7 +53,10 @@ pub use routing::{RouteGeneration, TopicRoutes};
 #[derive(Debug)]
 struct Peer {
     data: Arc<IdentitySocket>,
+    /// Requests for the driver, with a place for each of `slots`.
     sender: mpsc::Sender<driver::Command>,
+    /// Control requests that may be underway with this broker. A command
+    /// keeps its permit until the driver is done with it.
     slots: Arc<Semaphore>,
     /// Rung when a command is queued or its caller stops observing the
     /// reply. Only the driver waits on it.
@@ -166,6 +169,10 @@ impl Drop for ReplyObserver<'_> {
 
 /// Shared broker connections. Opening another logical writer or looking up
 /// another topic reuses these exact sockets and negotiated link sessions.
+///
+/// Clones share them too, and each writer and reader keeps one. The
+/// connections close with the last clone, or with [`Self::shutdown`]. A lost
+/// one is opened again in the background.
 #[derive(Clone, Debug)]
 pub struct BrokerLinks(Arc<Inner>);
 
@@ -196,6 +203,10 @@ impl Shared {
 impl BrokerLinks {
     /// Start on the owned SDK runtime. Socket creation does not await every
     /// broker's HELLO; one reachable broker can answer metadata immediately.
+    ///
+    /// Success thus proves a valid configuration, not a reachable broker. With
+    /// a wrong address or a broker that is down, the first request fails with
+    /// [`BrokerLinkError::Timeout`].
     pub async fn connect(
         runtime: &WriterRuntime,
         config: BrokerLinksConfig,
@@ -454,6 +465,9 @@ impl BrokerLinks {
             .await
     }
 
+    /// Send `body` to `broker` and wait for its reply. `deadline` also covers
+    /// the wait for a control slot and for the link. After a timeout or a
+    /// dropped call, the broker may still act on the request.
     async fn request_until(
         &self,
         broker: NodeId,
@@ -465,6 +479,8 @@ impl BrokerLinks {
             .peers
             .get(&broker)
             .ok_or(BrokerLinkError::Configuration)?;
+        // Only a cancellation is for one session: its subscription ends with
+        // that one. The others go to whatever link the broker has by then.
         let scope = match &body {
             driver::Body::Unsubscribe { session, .. } => Some(*session),
             _ => None,
@@ -509,19 +525,21 @@ impl BrokerLinks {
     }
 
     /// Close all links and observe socket teardown on the owned SDK runtime.
-    /// Cancellation only stops observing shutdown; its request stays active.
+    /// Canceling it stops only the waiting: the links still close.
+    ///
+    /// Ends every writer and reader on these links, of all clones, without
+    /// draining them: close those first.
     pub async fn shutdown(&self) -> Result<(), BrokerLinkError> {
-        let owner = self.shutdown_owner().await;
-        let lanes = self.0.lanes.shutdown().await;
+        self.0.stop();
+        self.0.lanes.stop();
+        let owner = self.torn_down().await;
+        let lanes = self.0.lanes.torn_down().await;
         owner.and(lanes)
     }
 
-    /// [`Self::shutdown`] of this owner's links alone, without its lanes.
-    async fn shutdown_owner(&self) -> Result<(), BrokerLinkError> {
-        self.0.shared.stop.close();
-        for peer in self.0.peers.values() {
-            peer.slots.close();
-        }
+    /// Once stopped, wait until this owner's links are closed, without those of
+    /// its lanes.
+    async fn torn_down(&self) -> Result<(), BrokerLinkError> {
         for peer in self.0.peers.values() {
             peer.closed.closed().await;
         }
@@ -535,12 +553,19 @@ impl BrokerLinks {
     }
 }
 
-impl Drop for Inner {
-    fn drop(&mut self) {
+impl Inner {
+    /// Have this owner's links close. Nothing waits for that here.
+    fn stop(&self) {
         self.shared.stop.close();
         for peer in self.peers.values() {
             peer.slots.close();
         }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

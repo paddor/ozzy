@@ -9,6 +9,7 @@ use ozzy_runtime::{
 };
 
 pub(super) struct Clocks {
+    /// Where wall time comes from: the system, or a simulation.
     pub time: Time,
     /// Whether this broker's clock agrees with its peers.
     pub trust: ClockTrust,

@@ -73,13 +73,26 @@ pub struct Transmitter {
     scope: Scope,
     limits: PipelineLimits,
     probes: ProbeScheduler,
+    /// Valid only while `active`. A scope change keeps the old ledger for its
+    /// capacity.
     sender: Option<Sender>,
+    /// New receive epoch that the peer last reported unasked. Its probe is
+    /// hurried once, not for every repeat of the report.
     announced_channel: Option<Channel>,
     active: bool,
+    /// Report whose received prefix the adapter still has to look up in the
+    /// local history.
     candidate: Option<OpenRequest>,
+    /// Repair limit that came with `candidate`.
     candidate_limit: Option<OpNumber>,
+    /// Reserved range to send again. Meanwhile no probe and nothing new goes
+    /// out.
     repair: Option<Repair>,
+    /// End of what a probe showed missing. Nothing past it is sent before the
+    /// peer received it.
     catch_up: Option<OpNumber>,
+    /// When the peer's receipt last advanced. A repair waits until it stood
+    /// still for the longest probe delay.
     receipt_progress: ozzy_core::live::LiveProgress,
 }
 

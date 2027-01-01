@@ -3,7 +3,6 @@
 
 use super::{Pending, RecoveryActor};
 use crate::replica_actor::fetching::Repeated;
-use crate::replica_actor::voter_slot;
 use crate::replica_actor::{ActorError, Duration, Prefix, SendClass, wire};
 use crate::replica_journal::RecoveryPlan;
 use ozzy_replication::recovery::RecoveryTicket;
@@ -21,10 +20,7 @@ impl RecoveryActor {
         if let Some(checkpoint) = &mut self.checkpoint {
             let due = checkpoint.due(now, self.timing, || self.ids.request())?;
             return match due {
-                Some(request) => {
-                    self.link
-                        .ask_checkpoint(self.configuration, self.local, &self.config, request)
-                }
+                Some(request) => self.link.ask_checkpoint(self.seat, &self.config, request),
                 None => Ok(()),
             };
         }
@@ -59,8 +55,8 @@ impl RecoveryActor {
 
     pub(super) fn request_quorum(&mut self, now: Duration) -> Result<(), ActorError> {
         for index in 0..3 {
-            let to = self.configuration.voters()[index];
-            if to == self.local
+            let to = self.seat.voter(index);
+            if to == self.seat.local()
                 || self.link.bindings[index].is_none()
                 || self.replies[index] == Some(self.scope.view)
             {
@@ -70,7 +66,7 @@ impl RecoveryActor {
                 continue;
             };
             let encoded = wire::encode_recovery(
-                self.local,
+                self.seat.local(),
                 self.config.sessions[index],
                 request,
                 &mut self.link.metadata,
@@ -89,13 +85,15 @@ impl RecoveryActor {
         else {
             return Ok(());
         };
-        let index = voter_slot(self.configuration, request.source.voter)
+        let index = self
+            .seat
+            .slot(request.source.voter)
             .ok_or(ozzy_replication::recovery::RecoveryError::InvalidResponse)?;
         if self.link.bindings[index].is_none() {
             return Ok(());
         }
         let encoded = wire::encode_fetch(
-            self.local,
+            self.seat.local(),
             self.config.sessions[index],
             request,
             &mut self.link.metadata,

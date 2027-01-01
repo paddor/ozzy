@@ -398,7 +398,7 @@ pub struct Topology {
     pub partitions: Vec<PartitionOverride>,
 }
 
-/// A Ozzy allocation domain, first-touched after thread affinity is installed.
+/// An Ozzy allocation domain, first-touched after thread affinity is installed.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryPool {

@@ -21,7 +21,8 @@ final class Confirmations {
         // Observers in sequence order. Records are usually observed in admission order, so a
         // waiter joins at the tail in constant time.
         private final ArrayDeque<Waiter> waiters = new ArrayDeque<>();
-        // Set while one thread sweeps or one native wait is outstanding.
+        // Set while one thread sweeps or one native wait is outstanding. That one also takes care
+        // of observers added meanwhile.
         private boolean armed;
 
         CompletableFuture<Receipt> add(PendingRecord record) {

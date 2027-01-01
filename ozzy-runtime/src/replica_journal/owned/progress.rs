@@ -98,7 +98,7 @@ impl OwnedJournal {
             // progress. It neither waits for unrelated work nor changes the log.
             None => (
                 confirmed_cursor(images.committed(), request, partition)?,
-                Some(self.applied),
+                Some(self.tail.applied()),
             ),
         };
         let policy = self.configuration.append_policy();

@@ -348,6 +348,10 @@ impl<'a> Ingress<'a> {
         Some(Message::with_prefix(broker, message))
     }
 
+    /// Receive again from the sources that `lane` paused, which changed: one held
+    /// message of each, the longest waiting first, up to one turn. Ordinary
+    /// receives serve a source again once its message is taken. When the lane is
+    /// full again, the source goes last and all wait for the next change.
     pub(super) fn retry(&mut self, lane: Lane, service: &mut Service) -> Result<(), StartupError> {
         self.paused.waiting.remove(&lane);
         let mut sources = self.paused.sources.remove(&lane).unwrap_or_default();
@@ -392,15 +396,21 @@ fn source(receipt: &ReceiveReceipt) -> Option<(NodeId, u64)> {
     Some((peer, identity.peer_info().connection_id))
 }
 
+/// A source whose message went back to it, and the full lane it waits for.
 struct Pressure {
     lane: Lane,
+    /// That of the lane when it was full, so that no later change is missed.
     generation: u64,
     source: ReceiveLane,
 }
 
+/// Sources that ordinary receives skip, since a full lane refused their next
+/// message. Only those wait, and the others go on.
 #[derive(Default)]
 pub(super) struct PausedSources {
+    /// By the lane they wait for, the longest waiting first.
     sources: BTreeMap<Lane, VecDeque<ReceiveLane>>,
+    /// Lanes with a wake in `wakes`, so that each has one at most.
     waiting: BTreeSet<Lane>,
     wakes: FuturesUnordered<LaneWake>,
 }
@@ -434,6 +444,8 @@ impl PausedSources {
         }
         Ok(())
     }
+    /// Come back to `lane` in the next turn, as this one ended before its sources
+    /// did.
     fn reschedule(&mut self, lane: Lane) {
         if self.waiting.insert(lane) {
             self.wakes.push(Box::pin(std::future::ready(lane)));

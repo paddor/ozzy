@@ -3,6 +3,7 @@
 //! however much the segments hold.
 
 use super::replay::indexed;
+use super::tail::Tail;
 use super::{JournalError, OwnedJournal, PipelineLimits, dedup, held, prefix};
 use crate::replica_journal::authority::position;
 use ozzy_core::state::{CanonicalImages, CanonicalState};
@@ -11,18 +12,35 @@ use ozzy_journal_segment::{
     Manifest, NoRoom, OperationRun,
 };
 use ozzy_replication::{OpNumber, Prefix, wire::FetchOps};
-use std::collections::VecDeque;
+
+/// What a copy has derived from its log, by its part in the current view.
+#[derive(Debug)]
+pub(super) enum Standing {
+    /// It serves the log: as the primary, as a backup, or as the only copy.
+    Serving(Box<Serving>),
+    /// It installed the log that a view selected. The view is not active yet.
+    Selected(Selected),
+    /// It restarted or left its view, and an election decides on its log.
+    Stopped(Stopped),
+}
+
+/// What every operation of a serving copy goes through.
+#[derive(Debug)]
+pub(super) struct Serving {
+    /// The state through the last applied and the last accepted operation.
+    pub(super) images: CanonicalImages<JournalIdentityIndex>,
+    /// Where the written records and operations lie.
+    pub(super) reader: JournalPartitionIndex,
+}
 
 /// All that a copy derived from its log to serve it: from the operations
-/// through `accepted`, and from no others.
+/// through the end of `tail`, and from no others.
 #[derive(Debug)]
 pub(super) struct Served {
-    images: CanonicalImages<JournalIdentityIndex>,
-    reader: JournalPartitionIndex,
+    serving: Box<Serving>,
     dedup: Option<dedup::Image>,
     held: Option<held::Held>,
-    applied: Prefix,
-    pending: VecDeque<Prefix>,
+    tail: Tail,
 }
 
 /// What a copy that left its view knows of its log.
@@ -44,36 +62,87 @@ pub(super) enum Selected {
     Served(Box<Served>),
 }
 
-impl Served {
-    fn accepted(&self) -> Prefix {
-        self.pending.back().copied().unwrap_or(self.applied)
+impl Default for Standing {
+    fn default() -> Self {
+        Self::Stopped(Stopped::Nothing)
+    }
+}
+
+impl Standing {
+    pub(super) fn serving(&self) -> Option<&Serving> {
+        match self {
+            Self::Serving(serving) => Some(serving),
+            Self::Selected(_) | Self::Stopped(_) => None,
+        }
     }
 
+    pub(super) fn serving_mut(&mut self) -> Option<&mut Serving> {
+        match self {
+            Self::Serving(serving) => Some(serving),
+            Self::Selected(_) | Self::Stopped(_) => None,
+        }
+    }
+
+    pub(super) fn selected(&self) -> Option<&Selected> {
+        match self {
+            Self::Selected(selected) => Some(selected),
+            Self::Serving(_) | Self::Stopped(_) => None,
+        }
+    }
+
+    pub(super) fn images(&self) -> Option<&CanonicalImages<JournalIdentityIndex>> {
+        self.serving().map(|serving| &serving.images)
+    }
+
+    pub(super) fn images_mut(&mut self) -> Option<&mut CanonicalImages<JournalIdentityIndex>> {
+        self.serving_mut().map(|serving| &mut serving.images)
+    }
+
+    pub(super) fn reader(&self) -> Option<&JournalPartitionIndex> {
+        self.serving().map(|serving| &serving.reader)
+    }
+
+    pub(super) fn reader_mut(&mut self) -> Option<&mut JournalPartitionIndex> {
+        self.serving_mut().map(|serving| &mut serving.reader)
+    }
+
+    /// The index that locates the log's operations, also while an election
+    /// decides on a log that this copy served.
+    fn index(&mut self) -> Option<&mut JournalPartitionIndex> {
+        match self {
+            Self::Serving(serving) => Some(&mut serving.reader),
+            Self::Selected(Selected::Served(served)) | Self::Stopped(Stopped::Served(served)) => {
+                Some(&mut served.serving.reader)
+            }
+            Self::Selected(Selected::Read(_)) | Self::Stopped(_) => None,
+        }
+    }
+}
+
+impl Served {
     /// Follow the log to the next view, whose writer `journal` has.
     pub(super) fn select(
         mut self: Box<Self>,
         journal: &GroupJournal,
         accepted: Prefix,
     ) -> Result<Selected, JournalError> {
-        if self.accepted() != accepted || journal.accepted_position()? != position(accepted) {
+        if self.tail.accepted() != accepted || journal.accepted_position()? != position(accepted) {
             return Err(JournalError::InstallationMismatch);
         }
-        self.reader.rebind(journal)?;
+        self.serving.reader.rebind(journal)?;
         Ok(Selected::Served(self))
     }
 
     /// Apply the accepted operations through `committed`.
     fn commit_through(&mut self, committed: Prefix) -> Result<(), JournalError> {
-        if committed != self.applied && !self.pending.contains(&committed) {
+        if !self.tail.contains(committed) {
             return Err(JournalError::InstallationMismatch);
         }
-        self.images.commit_through(committed.op.0)?;
+        self.serving.images.commit_through(committed.op.0)?;
         if let Some(image) = &mut self.dedup {
             image.index.commit_through(committed.op.0)?;
         }
-        let applied = self.pending.partition_point(|it| it.op <= committed.op);
-        self.pending.drain(..applied);
-        self.applied = committed;
+        self.tail.apply(committed);
         Ok(())
     }
 
@@ -84,16 +153,15 @@ impl Served {
         through: Prefix,
     ) -> Result<(), JournalError> {
         let writer = owner.journal.ready()?.writer();
-        if self.accepted() != through || writer.written_position() != writer.durable_position() {
+        if self.tail.accepted() != through || writer.written_position() != writer.durable_position()
+        {
             return Err(JournalError::InstallationMismatch);
         }
         self.commit_through(through)?;
-        owner.images = Some(self.images);
-        owner.reader = Some(self.reader);
+        owner.standing = Standing::Serving(self.serving);
         owner.dedup.image = self.dedup;
         owner.held = self.held;
-        owner.applied = self.applied;
-        owner.pending = self.pending;
+        owner.tail = self.tail;
         owner.check_held()
     }
 }
@@ -104,7 +172,7 @@ impl Stopped {
         let state = match self {
             Self::Nothing => return None,
             Self::Committed(state) => *state,
-            Self::Served(served) => served.images.committed().clone(),
+            Self::Served(served) => served.serving.images.committed().clone(),
         };
         (state.revision() == applied.op.0).then_some(state)
     }
@@ -114,7 +182,7 @@ impl Selected {
     pub(super) fn accepted(&self) -> Prefix {
         match self {
             Self::Read(candidate) => prefix(candidate.accepted_position()),
-            Self::Served(served) => served.accepted(),
+            Self::Served(served) => served.tail.accepted(),
         }
     }
 
@@ -122,7 +190,7 @@ impl Selected {
     pub(super) fn committed(&self) -> &CanonicalState {
         match self {
             Self::Read(candidate) => candidate.committed_images().committed(),
-            Self::Served(served) => served.images.committed(),
+            Self::Served(served) => served.serving.images.committed(),
         }
     }
 
@@ -149,46 +217,28 @@ pub(super) fn leave(owner: &mut OwnedJournal) {
     let dedup = owner.dedup.image.take();
     owner.dedup.clear();
     let held = owner.held.take();
-    let pending = std::mem::take(&mut owner.pending);
-    if let (Some(images), Some(reader)) = (owner.images.take(), owner.reader.take()) {
-        owner.stopped = Stopped::Served(Box::new(Served {
-            images,
-            reader,
+    let applied = Tail::applied_through(owner.tail.applied());
+    let tail = std::mem::replace(&mut owner.tail, applied);
+    owner.standing = Standing::Stopped(match std::mem::take(&mut owner.standing) {
+        Standing::Serving(serving) => Stopped::Served(Box::new(Served {
+            serving,
             dedup,
             held,
-            applied: owner.applied,
-            pending,
-        }));
-    } else if let Some(selected) = owner.selected.take() {
-        owner.stopped = match selected {
-            Selected::Read(candidate) => {
-                Stopped::Committed(Box::new(candidate.committed_images().committed().clone()))
-            }
-            Selected::Served(served) => Stopped::Served(served),
-        };
-    }
+            tail,
+        })),
+        Standing::Selected(Selected::Read(candidate)) => {
+            Stopped::Committed(Box::new(candidate.committed_images().committed().clone()))
+        }
+        Standing::Selected(Selected::Served(served)) => Stopped::Served(served),
+        Standing::Stopped(stopped) => stopped,
+    });
 }
 
 /// The log of this copy and the index that locates its operations, also while
 /// an election decides on it.
 fn located(owner: &mut OwnedJournal) -> Option<(&GroupJournal, &mut JournalPartitionIndex)> {
     let journal = owner.journal.unreplaced()?;
-    let reader = index(&mut owner.reader, &mut owner.selected, &mut owner.stopped)?;
-    Some((journal, reader))
-}
-
-fn index<'a>(
-    serving: &'a mut Option<JournalPartitionIndex>,
-    selected: &'a mut Option<Selected>,
-    stopped: &'a mut Stopped,
-) -> Option<&'a mut JournalPartitionIndex> {
-    match (serving, selected, stopped) {
-        (Some(reader), _, _) => Some(reader),
-        (None, Some(Selected::Served(served)), _) | (None, None, Stopped::Served(served)) => {
-            Some(&mut served.reader)
-        }
-        _ => None,
-    }
+    Some((journal, owner.standing.index()?))
 }
 
 /// Publish `next`, whose positions are in this copy's log.
@@ -196,9 +246,10 @@ pub(super) async fn publish(
     owner: &mut OwnedJournal,
     next: Manifest,
 ) -> Result<Result<(), NoRoom>, JournalError> {
-    let index = index(&mut owner.reader, &mut owner.selected, &mut owner.stopped);
     let journal = owner.journal.ready_mut()?;
-    Ok(journal.install_metadata(next, index).await?)
+    Ok(journal
+        .install_metadata(next, owner.standing.index())
+        .await?)
 }
 
 /// The position of `op` in this copy's log, if the log holds `end` and the

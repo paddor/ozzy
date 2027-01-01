@@ -23,6 +23,7 @@ use writeback::write_behind;
 #[derive(Debug)]
 pub(super) struct Files {
     owner: HandleOwner,
+    /// Key of the next handle. No key is used twice.
     next: u64,
     budget: Arc<Budget>,
     entries: HashMap<u64, Slot>,
@@ -117,6 +118,8 @@ fn find(shared: &Shared, handle: &Handle) -> io::Result<(Arc<OwnedFile>, Arc<Ope
     Ok((parked::file(shared, key, &opened)?, opened))
 }
 
+/// The descriptor for a direct write that has bytes, and `None` for any other
+/// operation. Fails if a handle it needs is closed or foreign.
 pub(super) fn direct_file(
     operation: &Operation,
     shared: &Shared,
@@ -136,6 +139,8 @@ pub(super) fn direct_file(
     }
 }
 
+/// Run one operation to its end on this worker. A file it opens counts toward
+/// the descriptors of shard `origin`.
 pub(super) fn execute(
     operation: Operation,
     shared: &Arc<Shared>,
@@ -541,8 +546,6 @@ fn kind(kind: fs::FileType) -> FileKind {
     }
 }
 
-/// Read into the spare capacity of `bytes`, which then holds what was read.
-/// The kernel fills the memory, so it is never zeroed first.
 #[cfg(not(unix))]
 fn write(_: &File, _: u64, _: &WriteBuffer, _: bool) -> io::Result<usize> {
     Err(io::ErrorKind::Unsupported.into())
@@ -587,9 +590,4 @@ fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::
         }
     }
     Ok(written)
-}
-
-#[cfg(not(unix))]
-fn read(_: &File, _: &mut Vec<u8>, _: u64) -> io::Result<usize> {
-    Err(io::ErrorKind::Unsupported.into())
 }

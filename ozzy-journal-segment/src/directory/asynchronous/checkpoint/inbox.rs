@@ -16,12 +16,17 @@ pub use read::Stream;
 #[derive(Debug)]
 pub struct Inbox {
     access: Access,
+    /// The store that receives it, with `identity`.
     root: Box<Path>,
+    /// The one staging file, without chunks.
     path: Box<Path>,
     identity: GroupIdentity,
     file: Handle,
+    /// Declared size of the state.
     bytes: u64,
+    /// Written so far.
     through: u64,
+    /// Declared digest of the state.
     expected: Digest,
     hash: Hasher,
     fragment_bytes: usize,
@@ -40,6 +45,9 @@ enum State {
 }
 
 impl Inbox {
+    /// Create an empty staging file. The device must have room for `bytes`
+    /// beside its reserve, but nothing is allocated, so a later write can still
+    /// lack room.
     pub(crate) async fn open(
         journal: &crate::GroupJournal,
         id: CheckpointId,

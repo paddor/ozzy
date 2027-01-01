@@ -3,17 +3,25 @@
 use ozzy_proto::RequestId;
 use std::collections::VecDeque;
 
+/// One request with the sequences `start..end`.
 pub(super) struct Sent {
+    /// When the transport took it, for profiling only.
     pub(super) admitted_at: Option<std::time::Instant>,
     pub(super) id: RequestId,
     pub(super) start: u64,
     pub(super) end: u64,
+    /// Payload bytes of its records, before compression of the request.
     pub(super) bytes: usize,
 }
 
+/// The requests that wait for confirmation, oldest first and without gaps
+/// between them. Each session has a new one, and so has each replay within it.
 pub(super) struct Window {
+    /// The confirmed prefix this window began with.
     first: u64,
+    /// The first sequence not sent in this window.
     next: u64,
+    /// The sum of `Sent::bytes` still unconfirmed.
     bytes: usize,
     sent: VecDeque<Sent>,
 }
@@ -81,6 +89,8 @@ impl Window {
                 .any(|sent| sent.id == id && first < sent.end && end > sent.start)
     }
 
+    /// Whether a confirmed range was sent in this window and leaves no gap
+    /// after the confirmed prefix. It may repeat a part of that.
     pub(super) fn accepts(&self, id: RequestId, first: u64, end: u64, confirmed: u64) -> bool {
         first >= self.first && first <= confirmed && self.covers(id, first, end)
     }

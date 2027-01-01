@@ -25,10 +25,7 @@ fn validate_history(
 ) -> Result<(), WireError> {
     validate_prefix(accepted)?;
     validate_prefix(committed)?;
-    if generation.0 == 0
-        || committed.op > accepted.op
-        || (committed.op == accepted.op && committed != accepted)
-    {
+    if generation.0 == 0 || !committed.within(accepted) {
         return Err(WireError::History);
     }
     Ok(())

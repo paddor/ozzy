@@ -27,6 +27,8 @@ impl Membership {
             .min()
     }
 
+    /// Ask the source leader for each target that has no answer yet. A target is
+    /// activatable once its earlier owner let go of the source.
     pub(super) fn activate(&mut self, assigning: &mut FuturesUnordered<Assigning>, now: Duration) {
         let Some(group) = self.group else {
             return;
@@ -75,6 +77,8 @@ impl Membership {
         }
     }
 
+    /// Apply a source leader's answer, unless the plan has moved on. Only the
+    /// errors that no retry can cure fail the membership.
     pub(super) fn assigned(
         &mut self,
         target: Target,

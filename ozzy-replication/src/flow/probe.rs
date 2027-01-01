@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use ozzy_proto::RequestId;
 
-use super::prefix_valid;
 use crate::{Digest, Prefix, Scope};
 
 /// One immutable status request, including the tail needed to detect a lost last batch.
@@ -60,7 +59,10 @@ pub struct ProbeScheduler {
     timing: ProbeTiming,
     next_id: u128,
     now: Duration,
+    /// No probe goes out before this.
     due: Duration,
+    /// Wait before the next retry. It doubles up to `timing.maximum`, and an
+    /// answer resets it.
     delay: Duration,
     pending: Option<Probe>,
 }
@@ -112,7 +114,7 @@ impl ProbeScheduler {
         self.check_time(now)?;
         if scope.group_id.as_bytes() == &[0; 16]
             || scope.configuration_digest == Digest::ZERO
-            || !prefix_valid(tail)
+            || !tail.well_formed()
             || tail.op.0 == u64::MAX
         {
             return Err(ProbeError::Invalid);

@@ -137,12 +137,17 @@ pub struct GroupCoordinator {
     /// Bytes one plan may take.
     plan_limit: usize,
     submitter: ProposalSubmitter,
+    /// Idle arenas. Each plan on its way has one.
     arenas: Vec<ProposalBuffer>,
+    /// Plans and deletions that are not committed yet.
     proposals: Vec<PlanProposal>,
     deletions: Vec<DeleteProposal>,
+    /// The groups with members, by name.
     groups: BTreeMap<String, GroupState>,
+    /// Answers that the socket has not taken yet.
     replies: VecDeque<Reply>,
     metadata: Scratch,
+    /// The view that `groups` was learned in. A later one begins empty.
     scope: Option<Scope>,
 }
 

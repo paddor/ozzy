@@ -11,8 +11,7 @@ mod flow;
 mod prepare;
 mod publication;
 pub use publication::{
-    PUBLICATION_BYTES, PUBLICATION_TOPIC_BYTES, decode_publication, encode_publication,
-    publication_topic,
+    PUBLICATION_TOPIC_BYTES, decode_publication, encode_publication, publication_topic,
 };
 mod checkpoint;
 mod error;
@@ -95,8 +94,9 @@ impl PeerBinding {
     /// Require epoch-bound normal payloads bound to this locally issued receive epoch.
     ///
     /// Set only from the receiver's own current flow state, never incoming fields.
-    /// Rejects legacy PREPARE and stale `PREPARE_FLOW` before decoding/hashing bodies.
-    /// Control and installation-history messages retain their independent rules.
+    /// A `PREPARE_FLOW` of another epoch is then rejected before its bodies are
+    /// decoded and hashed. Control and installation-history messages retain
+    /// their independent rules.
     #[must_use]
     pub const fn with_receive_epoch(mut self, epoch: ReceiveEpoch) -> Self {
         self.receive_epoch = Some(epoch);
@@ -263,11 +263,13 @@ impl Control {
 /// Decoded replica command, still subject to role/history checks in the core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplicaMessage<'a> {
-    /// Receiver-fenced hint to enter nonvoting recovery, never new authority.
+    /// The sender retired what this receiver needs, see [`HistoryRetired`].
+    /// Never new authority.
     HistoryRetired(HistoryRetired),
     /// The sender's journal works on a request for its checkpoint or log.
     HistoryPending(HistoryPending),
-    /// Checkpoint state bytes for a separately authorized nonvoting recovery.
+    /// Request for a range of checkpoint state, or its bytes, for a copy that
+    /// recovers or a voter that fell behind.
     Checkpoint(CheckpointMessage<'a>),
     /// Fresh lost-state evidence, neither receipt credit nor a normal/election vote.
     Recovery(RecoveryMessage),

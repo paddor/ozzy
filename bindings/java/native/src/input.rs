@@ -76,6 +76,9 @@ pub(crate) fn target(
     let key_file = string(env, key_file)?;
     ozzy_bindings::target(brokers, key_file.as_deref().map(Path::new))
 }
+/// The client configuration from `ClientConfig.settings()`, 16 values in order:
+/// six bounds, four capacities, batch target and APPENDs in flight, request
+/// timeout in nanoseconds, codec, owner threads, and pending bytes.
 pub(crate) fn config(
     env: &JNIEnv<'_>,
     target: ozzy::client::Target,
@@ -130,14 +133,22 @@ fn packing(
     })
 }
 
+/// The arguments of `Native.start`. Those the operation does not use are null.
 pub(crate) struct Inputs<'a> {
     pub(crate) topic: JString<'a>,
+    /// Takeover flag of a producer open, `ReaderOptions.settings()` of a
+    /// consumer open, route and due time of a send.
     pub(crate) options: JLongArray<'a>,
     pub(crate) parts: JObjectArray<'a>,
+    /// Routing key of a send, read only if its route is -2.
     pub(crate) key: JByteArray<'a>,
+    /// Two halves of the message ID; null has one generated.
     pub(crate) id: JLongArray<'a>,
+    /// Producer identity to resume; null opens a new producer.
     pub(crate) identity: JByteArray<'a>,
 }
+/// The request of operation `op`, except for a flush and a confirmation,
+/// which `Native.start` makes from their handles.
 /// `open` carries the client's shared links for producer and consumer opens.
 pub(crate) fn request(
     env: &mut JNIEnv<'_>,
@@ -182,6 +193,9 @@ pub(crate) fn request(
         _ => Err(invalid("unknown operation")),
     }
 }
+/// Start and partitions of a consumer: the kind of start (0 earliest, 1 latest,
+/// 2 checkpoint), the number of partitions (negative for all) and the
+/// partitions, then a checkpoint's topic ID and its partition and offset pairs.
 fn reader(opts: &[i64]) -> Result<(ReaderStart, Option<Vec<u32>>), Error> {
     let mut values = opts.iter().copied();
     let kind = values
@@ -249,6 +263,9 @@ pub(crate) fn due(record: RecordInput, due: i64) -> RecordInput {
     }
 }
 
+/// A send that has to wait for room. Everything is copied, as Java may change
+/// its arrays once the call returns. Route -1 is automatic, -2 by key, others
+/// name the partition.
 fn send(env: &mut JNIEnv<'_>, input: &Inputs<'_>, opts: &[i64]) -> Result<Request, Error> {
     let [route, held] = *opts else {
         return Err(invalid("missing route or due time"));

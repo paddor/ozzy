@@ -55,6 +55,10 @@ pub(crate) struct Capture<'a> {
 }
 
 impl History {
+    /// Freeze the selected segments up to the written position, without file
+    /// access. They stay protected from deletion until the last clone of this
+    /// source drops. `max_segment_bytes` bounds what one reader holds in
+    /// memory.
     pub(crate) fn capture(
         access: Access,
         root: PathBuf,
@@ -132,6 +136,7 @@ impl History {
         let target = usize::try_from(self.state.frozen.seal(index).valid_bytes)
             .map_err(|_| Error::Capacity)?;
         let capacity = usize::try_from(new.capacity).map_err(|_| Error::Capacity)?;
+        // Room for the next captures of a segment that still grows.
         let extra = (capacity - target).min(16 * 1024 * 1024);
         previous
             .state
@@ -228,6 +233,7 @@ impl History {
             .read_after_loaded(predecessor, max_operations, max_body_bytes)
     }
 
+    /// End the visible history at `through`, which must be a position in it.
     pub(crate) async fn restrict(mut self, through: LogPosition) -> Result<Self, Error> {
         if self.position(through.op_number).await? != Some(through) {
             return Err(Error::Source);
@@ -236,6 +242,8 @@ impl History {
         Ok(self)
     }
 
+    /// Make the segment at `at` the loaded one. If a prefix of it is loaded
+    /// already, only the rest is read.
     async fn load(&mut self, at: usize) -> Result<(), Error> {
         if let Some(loaded) = self.state.loaded.as_ref()
             && loaded.index == at

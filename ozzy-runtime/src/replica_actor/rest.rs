@@ -93,7 +93,7 @@ impl ReplicaActor {
     pub(super) fn rest_broken(&self) -> bool {
         (0..3).any(|voter| {
             self.rest.held[voter].is_some_and(|held| {
-                let peer = self.peer(voter);
+                let peer = self.seat.voter(voter);
                 !self.rest.trusted(held, peer, self.config.sessions[voter])
             })
         })
@@ -120,8 +120,9 @@ impl ReplicaActor {
     /// no vote.
     pub(super) fn resting_backup(&self) -> bool {
         let primary = self.primary();
-        self.voter_slot(primary)
-            .is_some_and(|voter| primary != self.local && self.rest.held[voter].is_some())
+        self.seat
+            .slot(primary)
+            .is_some_and(|voter| primary != self.seat.local() && self.rest.held[voter].is_some())
     }
 
     /// Check every agreement before the round acts on it.
@@ -139,7 +140,7 @@ impl ReplicaActor {
             let Some(held) = self.rest.held[voter] else {
                 continue;
             };
-            let peer = self.peer(voter);
+            let peer = self.seat.voter(voter);
             let trusted = self.driver.covered(peer)
                 && self.rest.trusted(held, peer, self.config.sessions[voter]);
             if trusted && settled {
@@ -163,7 +164,7 @@ impl ReplicaActor {
             return;
         }
         crate::profiling::event(crate::profiling::Event::ReplicaRestEnd);
-        let peer = self.peer(voter);
+        let peer = self.seat.voter(voter);
         // A view change already uncovered every voter.
         let _ = self.driver.uncover(peer, heard);
         if self.primary() == peer {
@@ -175,15 +176,12 @@ impl ReplicaActor {
 
     /// A primary rests while every backup agreed or has no link.
     fn rest_primary(&mut self) {
-        let primary = self.primary() == self.local;
+        let primary = self.leads();
         let resting = primary
             && self.resting()
             && self.driver.normal().is_some()
-            && (0..3).all(|voter| {
-                let peer = self.peer(voter);
-                peer == self.local
-                    || self.rest.held[voter].is_some()
-                    || self.session(peer).is_none()
+            && self.seat.peers().all(|(voter, peer)| {
+                self.rest.held[voter].is_some() || self.session(peer).is_none()
             });
         if self.driver.resting() != resting {
             self.driver.rest(resting);
@@ -204,7 +202,7 @@ impl ReplicaActor {
         let Some(source) = self.rest.source().filter(|_| self.driver.settled()) else {
             return self.announce(voter, commit, true);
         };
-        let to = self.peer(voter);
+        let to = self.seat.voter(voter);
         self.rest.spoke = Some((commit.scope, source.epoch));
         self.control(to, Control::Rest { commit, source })?;
         Ok(())
@@ -232,7 +230,7 @@ impl ReplicaActor {
                 let ack = normal.acknowledgment().map_err(|error| {
                     ActorError::from(ozzy_replication::driver::DriverError::from(error))
                 })?;
-                let to = self.peer(voter);
+                let to = self.seat.voter(voter);
                 self.control(to, Control::RestOk { ack, source })?;
             }
             (Control::RestOk { .. }, Some(_)) => {}
@@ -259,7 +257,7 @@ impl ReplicaActor {
     ) -> Option<BeatSource> {
         let local = self.rest.source()?;
         let beats = &self.rest.beats.as_ref()?.beats;
-        let peer = self.peer(voter);
+        let peer = self.seat.voter(voter);
         let session = self.session(peer)?;
         let snapshot = self.driver.normal()?.snapshot();
         if scope != snapshot.scope

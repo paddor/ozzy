@@ -124,10 +124,12 @@ impl<'a> Window<'a> {
 pub(crate) struct Scanner {
     header: SegmentHeader,
     limits: DecodeLimits,
+    /// Bytes that are no valid group end the log, instead of failing the scan.
     damaged_tail: bool,
     /// Bytes in the file.
     length: u64,
     walk: GroupWalk,
+    /// From the walk up to here, the file holds only zeros.
     zero_probe: u64,
     /// Work of a zero probe that found nonzero bytes. The group at the walk
     /// decodes next.

@@ -106,7 +106,7 @@ pub enum WriterError {
     /// Segment writer is faulted.
     Faulted,
     #[error("segment recovery image is {actual} bytes; limit is {limit}")]
-    /// Segment recovery image is bytes; limit is.
+    /// The segment is longer than the I/O limits allow.
     RecoveryLimit {
         #[doc = "Observed size, count, or fenced field value."]
         actual: u64,
@@ -130,7 +130,7 @@ pub enum WriterError {
     /// completed, so the damage is a fault, not an unfinished write.
     DurableGroupDamaged(u64),
     #[error("operation {op_number} has configuration epoch {actual}; expected {expected}")]
-    /// Operation has configuration epoch; expected.
+    /// An operation belongs to another configuration epoch.
     ConfigurationMismatch {
         /// Partition-local canonical operation number.
         op_number: u64,
@@ -140,7 +140,7 @@ pub enum WriterError {
         expected: u64,
     },
     #[error("operation {op_number} has view {actual} beyond promise {promised}")]
-    /// Operation has view beyond promise.
+    /// An operation was admitted in a later view than the promised one.
     ViewBeyondPromise {
         /// Partition-local canonical operation number.
         op_number: u64,

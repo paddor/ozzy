@@ -357,6 +357,10 @@ impl State {
         Ok(())
     }
 
+    /// Create the log of `creation`, or record the newer topic of a ready one.
+    /// What an earlier failed creation left goes first, and one that fails now
+    /// removes what it made. The reply comes when the job is done, or at once
+    /// when there is nothing to do or the creation is refused.
     fn start_create(
         runtime: &mut RuntimeLogs,
         creation: &Creation,

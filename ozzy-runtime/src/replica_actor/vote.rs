@@ -46,7 +46,7 @@ impl ReplicaActor {
         }
         // A primary has no vote to repeat, so it keeps no timer for one.
         let primary = self.primary();
-        if primary == self.local {
+        if self.leads() {
             return Ok(());
         }
         let retransmit = self.config.timing.retransmit;

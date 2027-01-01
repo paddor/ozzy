@@ -29,10 +29,14 @@ struct Reservation {
     snapshot: Snapshot,
 }
 
+/// One client watch and what it still has to hear.
 #[derive(Debug)]
 struct Registration {
     interests: BTreeSet<GroupId>,
+    /// The newest route of each group that changed since.
     pending: BTreeMap<GroupId, RouteState>,
+    /// Hints were dropped, so the client has to take a new snapshot. `pending`
+    /// stays empty until then.
     resync: bool,
 }
 
@@ -60,10 +64,14 @@ impl Registration {
 pub struct WatchRegistry {
     limits: WatchLimits,
     routes: BTreeMap<GroupId, RouteState>,
+    /// The partition identity of each route, which no other group may reuse.
     incarnations: BTreeSet<PartitionIncarnation>,
     sessions: BTreeMap<NodeId, LinkSessionId>,
+    /// By client and the watch ID it chose.
     registrations: BTreeMap<(NodeId, RequestId), Registration>,
+    /// The registrations with a hint or a resync marker to send.
     ready: BTreeSet<(NodeId, RequestId)>,
+    /// The one of `ready` whose notice was built last. The next comes after it.
     ready_turn: Option<(NodeId, RequestId)>,
 }
 

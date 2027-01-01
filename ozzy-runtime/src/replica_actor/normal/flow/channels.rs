@@ -103,7 +103,9 @@ impl ReplicaActor {
         if opened {
             // Old-incarnation packets keep their old epochs.
             if !same_channel {
-                self.link.outbox.discard(self.peer(voter), SendClass::Data);
+                self.link
+                    .outbox
+                    .discard(self.seat.voter(voter), SendClass::Data);
             }
             self.release_received_prefix(voter, now)?;
         }
@@ -155,7 +157,7 @@ impl ReplicaActor {
             if report.received.op > snapshot.accepted.op {
                 continue;
             }
-            if self.writes.unsettled() {
+            if self.jobs.writes.unsettled() {
                 return Ok(true); // Reserve quiescence only for an eligible lookup.
             }
             let oldest = if self.established_base(voter, report)?.is_some() {
@@ -163,7 +165,7 @@ impl ReplicaActor {
             } else {
                 report.base.op
             };
-            self.pending = Some(PendingIo::FlowPositions(
+            self.jobs.start(PendingIo::FlowPositions(
                 self.journal.replication_positions(
                     self.driver.begin_validation()?,
                     [oldest, report.received.op],
@@ -202,7 +204,7 @@ impl ReplicaActor {
             self.adopt_flow(voter, request, [base, received], now)?;
         } else if positions.requested[0] < positions.retained_predecessor.op {
             self.notify_retired(
-                self.peer(voter),
+                self.seat.voter(voter),
                 snapshot.scope,
                 wire::HistoryFence::Receive(request.report().channel.epoch),
                 positions.retained_predecessor,

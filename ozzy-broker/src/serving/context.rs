@@ -208,10 +208,14 @@ pub(super) enum Time {
     #[cfg(feature = "simulation")]
     Manual {
         clock: ozzy_runtime::replicated::SdkClock,
+        /// Wall time when `clock` is at zero. A test moves it to step the wall
+        /// clock.
         epoch_millis: Arc<AtomicU64>,
     },
 }
 
+/// Monotonic time since it was started, on the system's clock or that of a
+/// simulation.
 #[derive(Clone, Debug)]
 pub(crate) enum Timer {
     System(Instant),
@@ -295,6 +299,7 @@ impl Timer {
 /// with a new deadline moves the same registration instead of making another.
 pub(crate) struct Alarm {
     wait: Wait,
+    /// The deadline the registration is for, until it fires.
     armed: Option<Duration>,
 }
 

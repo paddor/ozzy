@@ -27,17 +27,25 @@ pub(crate) fn classify(
 }
 
 /// Client failure-detection and retry pacing, independent of replica election timers.
+///
+/// It paces attempts and does not limit their number: a writer or group reader
+/// goes on until it succeeds, is refused for good, or is dropped. No duration
+/// may be zero, and `initial_backoff` may not exceed `max_backoff`.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
-    /// Deadline for one peer's HELLO/WELCOME attempt.
+    /// How long a writer waits for a live link to the partition's leader before
+    /// it looks for the leader again. Default: 1 s.
     pub handshake_timeout: Duration,
-    /// Deadline before an unanswered APPEND is treated as an unknown outcome.
-    /// A slow disk is not packet loss; choose this above expected commit tails.
+    /// How long a writer with unconfirmed APPENDs waits for the next
+    /// confirmation before it sends them again, under the same identity. Also
+    /// the timeout of one producer, membership, or progress request. Default:
+    /// 2 s. A slow disk is not packet loss; choose this above expected commit
+    /// tails.
     pub response_timeout: Duration,
     /// First delay before a failed request or replay is tried again. Each
-    /// further failure doubles it.
+    /// further failure doubles it. Default: 50 ms.
     pub initial_backoff: Duration,
-    /// Cap on the doubled delay.
+    /// Cap on the doubled delay. Default: 1 s.
     pub max_backoff: Duration,
 }
 

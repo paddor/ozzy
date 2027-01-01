@@ -37,15 +37,17 @@ pub enum TopicWriterError {
     /// Shared broker metadata or control failure.
     #[error(transparent)]
     Broker(#[from] super::BrokerLinkError),
-    /// Failure from the chosen partition writer. Its outcome may be unknown.
+    /// A partition writer could not be opened or cloned.
     #[error(transparent)]
     Writer(#[from] WriterError),
-    /// A send failed after selection; retry against this frozen destination.
+    /// A send failed after its partition was chosen. Its record was not
+    /// admitted, but records admitted before it may still have been stored.
+    /// See [`SharedTopicWriter::send`] for which causes end the writer.
     #[error("topic partition {partition:?}: {source}")]
     Send {
-        /// Partition selected before admission.
+        /// The chosen partition: its persistent identity, not its number.
         partition: PartitionIncarnation,
-        /// Underlying writer failure; outcome may be unknown.
+        /// Why this partition's writer did not admit the record.
         #[source]
         source: WriterError,
     },

@@ -18,7 +18,9 @@ struct Lease {
     key: u64,
     direct_io: bool,
     wake: Waker,
+    /// The backend's open file, bound once. The backend alone keeps it open.
     resource: OnceLock<Weak<dyn Any + Send + Sync>>,
+    /// Cleared when the backend closes the handle.
     live: AtomicBool,
 }
 

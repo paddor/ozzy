@@ -50,6 +50,9 @@ impl Snapshot {
         self.read_locations(&locations, limits).await
     }
 
+    /// Read the records at `locations` in order. Neighbors in one operation
+    /// need one read. Stops before the byte limit; a first record over it is an
+    /// error.
     async fn read_locations(
         &self,
         locations: &[IndexedOffsetLocation],

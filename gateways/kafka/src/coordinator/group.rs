@@ -30,8 +30,9 @@ enum State {
     Stable,
 }
 
-/// An empty group's first rebalance waits a moment for more members, and
-/// again while new ones keep coming, until its rebalance timeout.
+/// An empty group's first rebalance looks at `next` whether members were
+/// `added` since the last look. If so, it waits a moment more, but not past
+/// `end`, which is its rebalance timeout. If not, it completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Initial {
     next: Instant,

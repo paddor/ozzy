@@ -111,7 +111,7 @@ fn suspend(
 ) -> Result<(), ActorError> {
     let source = ticket.source().voter;
     let current = actor.driver.scope() == ticket.scope();
-    if current && actor.primary() == actor.local && source != actor.local {
+    if current && actor.leads() && source != actor.seat.local() {
         actor.driver.step_down(source, now)?;
     } else {
         actor.driver.suspend_installation(*ticket, now)?;

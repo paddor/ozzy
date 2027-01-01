@@ -23,6 +23,8 @@ pub(crate) struct RowBase {
     pub first_op_number: u64,
 }
 
+/// The header for `counts` rows at `layout`. Its digest, at
+/// `INDEX_DIGEST_START`, is still zero: it covers the whole file.
 pub(crate) fn encode_index_header(
     source: IndexSource,
     build_memory_limit: u64,

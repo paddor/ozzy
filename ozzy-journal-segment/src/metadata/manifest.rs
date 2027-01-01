@@ -231,6 +231,9 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), MetadataError> {
     validate_segments(&manifest.segments)
 }
 
+/// Check the selected segments, oldest first: IDs, first group numbers and
+/// first operation numbers rise, and only the last segment is active. Gaps
+/// between group numbers are allowed.
 fn validate_segments(segments: &[SegmentReference]) -> Result<(), MetadataError> {
     if segments.is_empty() {
         return Err(MetadataError::InvalidActiveSegment);
@@ -291,6 +294,8 @@ fn encode_segment_reference(segment: SegmentReference, output: &mut [u8; SEGMENT
     output.put_u64::<108>(segment.file_generation);
 }
 
+/// Decode one segment row. An active segment must have no sealed end. The order
+/// of the rows is up to `validate_segments`.
 fn decode_segment_reference(
     input: &[u8; SEGMENT_REFERENCE_BYTES],
 ) -> Result<SegmentReference, MetadataError> {

@@ -16,13 +16,18 @@ use crate::replica_journal::{
     PartitionReadLimits, ReadDelivery, ReplicaJournal, SubmitError,
 };
 
+/// Reads one partition in order for one reader. It finds its start first, and
+/// does one read at a time.
 #[derive(Debug)]
 pub(crate) struct Cursor {
     pool: PartitionReadBuffer,
     /// None starts at the applied end: only later records are read.
     from: Option<Offset>,
+    /// A start that needs a search, such as a time. It replaces `from`.
     selector: Option<ozzy_proto::reader::Start>,
+    /// That search.
     seeking: Option<JournalCompletion<PartitionReadCursor>>,
+    /// Where the next read goes on. `None` until the start is found.
     position: Option<PartitionReadCursor>,
     reading: Option<JournalCompletion<ReadDelivery>>,
     read_started: Option<std::time::Instant>,

@@ -8,8 +8,10 @@ use pyo3::{
     types::{PyBytes, PyTuple},
 };
 
-/// Immutable durable confirmation. UUID strings are formatted only on access.
-/// Confirmation does not prove application processing.
+/// Proof that a record is stored, and where.
+///
+/// It says nothing about consumers: they may get the record later, or more than
+/// once after a restart.
 #[pyclass(module = "ozzy._native", frozen)]
 #[derive(Debug)]
 pub(crate) struct Receipt(SharedTopicReceipt);
@@ -20,54 +22,64 @@ impl From<SharedTopicReceipt> for Receipt {
 }
 #[pymethods]
 impl Receipt {
-    /// Topic UUID.
+    /// UUID of the topic. One created again under the same name has another.
     #[getter]
     fn topic_id(&self) -> String {
         self.0.topic.to_string()
     }
-    /// Numeric destination partition.
+    /// Partition the record is stored in.
     #[getter]
     fn partition(&self) -> u32 {
         self.0.partition
     }
-    /// Partition incarnation UUID, fencing older histories.
+    /// UUID of this creation of the partition.
     #[getter]
     fn incarnation(&self) -> String {
         self.0.record.partition.to_string()
     }
-    /// Partition-global record offset, or the schedule sequence of a
-    /// scheduled record.
+    /// Position of the record in its partition, as `Record.offset` of a
+    /// consumer.
+    ///
+    /// For a `scheduled` record it is the schedule sequence instead; the record
+    /// gets its offset when it is released.
     #[getter]
     fn offset(&self) -> u64 {
         self.0.record.offset
     }
-    /// Application event UUID used for record identity.
+    /// Message ID of the record: the one sent with it, or the one generated.
     #[getter]
     fn message_id(&self) -> String {
         self.0.record.message_id.to_string()
     }
-    /// UUID of the producer that submitted this record.
+    /// UUID of the producer that sent the record.
     #[getter]
     fn producer_id(&self) -> String {
         self.0.record.key.producer_id.to_string()
     }
-    /// Fencing epoch of the submitting producer.
+    /// Generation of the producer on this partition. A takeover advances it.
     #[getter]
     fn producer_epoch(&self) -> u64 {
         self.0.record.key.producer_epoch
     }
-    /// Partition owner epoch that confirmed the record.
+    /// Ownership fence of the partition that the record was sent under.
+    ///
+    /// It does not change with the partition's leader.
     #[getter]
     fn owner_epoch(&self) -> u64 {
         self.0.record.owner_epoch
     }
-    /// Retry sequence within this producer and partition, independent of batching.
+    /// The record's `PendingRecord.sequence`.
     #[getter]
     fn sequence(&self) -> u64 {
         self.0.record.key.first_sequence
     }
-    /// 'stored' for a new event, 'duplicate' for an existing deduplicated
-    /// event, or 'scheduled' for a record held until its due time.
+    /// What the brokers did with the record.
+    ///
+    /// `stored`: it is a new record. `duplicate`: it was not stored again, as
+    /// the partition has one with the same message ID, whose offset this
+    /// receipt has; only on a topic with deduplication, and within its window.
+    /// `scheduled`: it is stored, but held back from consumers until its due
+    /// time.
     #[getter]
     fn disposition(&self) -> &'static str {
         match self.0.record.disposition {
@@ -77,7 +89,10 @@ impl Receipt {
             _ => "unknown",
         }
     }
-    /// Durability boundary: `local_durable` or `quorum_durable`.
+    /// Which copies were durable when the record was confirmed.
+    ///
+    /// `local_durable`: that of the only broker, without failover.
+    /// `quorum_durable`: those of two of the three brokers.
     #[getter]
     fn policy(&self) -> &'static str {
         match self.0.record.policy {
@@ -87,10 +102,10 @@ impl Receipt {
     }
 }
 
-/// Immutable delivered record with partition-global metadata and opaque payload.
-/// Delivery advances the reader; it does not acknowledge application processing.
-/// Payload parts are copied once on delivery, so a retained record never holds
-/// Rust receive-frame capacity.
+/// One record from a consumer. Partition and offset together say where it is.
+///
+/// Its payload is a copy, so keeping a record does not occupy the SDK's receive
+/// buffers, and it stays valid after the consumer is closed.
 #[pyclass(module = "ozzy._native", frozen)]
 #[derive(Debug)]
 pub(crate) struct Record {
@@ -126,32 +141,36 @@ impl Record {
 }
 #[pymethods]
 impl Record {
-    /// Topic UUID, formatted on access.
+    /// UUID of the topic. One created again under the same name has another.
     #[getter]
     fn topic_id(&self) -> String {
         self.topic.to_string()
     }
-    /// Numeric partition containing this record.
+    /// Partition the record is stored in.
     #[getter]
     fn partition(&self) -> u32 {
         self.partition
     }
-    /// Partition incarnation UUID, formatted on access.
+    /// UUID of this creation of the partition.
     #[getter]
     fn incarnation(&self) -> String {
         self.incarnation.to_string()
     }
-    /// Partition-global record offset.
+    /// Position of the record in its partition, counted from zero over all
+    /// producers.
     #[getter]
     fn offset(&self) -> u64 {
         self.offset.get()
     }
-    /// Application event UUID, formatted on access.
+    /// Message ID the producer gave the record, or the SDK generated.
+    ///
+    /// The same event sent twice has one ID, so it can serve to recognize a
+    /// repeat.
     #[getter]
     fn message_id(&self) -> String {
         self.message_id.to_string()
     }
-    /// Tuple of payload bytes, copied once on delivery.
+    /// The payload's parts, as they were sent: one for a plain `bytes` payload.
     #[getter]
     fn parts(&self, py: Python<'_>) -> Py<PyTuple> {
         self.parts.clone_ref(py)

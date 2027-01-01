@@ -24,7 +24,9 @@ pub(super) struct StorageCheck {
     pace: StorageCheckPace,
     /// When to go on, or to start the next pass.
     due: Duration,
+    /// `None` between two passes.
     pass: Option<Pass>,
+    /// The read in flight. `due` does not count meanwhile.
     step: Option<JournalCompletion<Step>>,
 }
 
@@ -96,6 +98,8 @@ impl StorageCheck {
         self.step.is_none().then_some(self.due)
     }
 
+    /// Take in the result of a step. A partition that refuses one is asked again,
+    /// but not for longer than its `PATIENCE`.
     fn stepped(&mut self, done: Result<Step, String>, now: Duration, actors: &mut PartitionActors) {
         let Some(pass) = &mut self.pass else {
             return;

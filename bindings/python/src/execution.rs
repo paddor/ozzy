@@ -88,9 +88,15 @@ pub(crate) fn forked() {
 }
 
 /// Never drop inherited SDK thread owners in a forked Python child.
+///
+/// `JOINS` says that dropping the value may join SDK threads, which has to
+/// happen without the GIL.
 #[derive(Debug)]
 pub(crate) struct Slot<T: Send, const JOINS: bool = true> {
+    /// `None` while a [`Lease`] has it.
     value: Option<T>,
+    /// `FORKS` when this was made. Another value now means that this process is
+    /// a child which inherited the slot.
     generation: u64,
 }
 
@@ -148,6 +154,7 @@ impl<T: Send, const JOINS: bool> Drop for Slot<T, JOINS> {
     }
 }
 
+/// A Python class whose Rust handle a [`Lease`] can take out.
 pub(crate) trait Owner: PyClass<Frozen = False> {
     type State: Send;
     fn slot(&mut self) -> &mut Slot<Self::State>;

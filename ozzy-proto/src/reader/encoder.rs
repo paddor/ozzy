@@ -16,18 +16,29 @@ pub use shared::PreparedBlock;
 #[derive(Debug)]
 pub struct RecordsEncoder<'a> {
     source: super::Source,
+    /// Offset of the first record.
     first_offset: u64,
     envelope: Envelope,
+    /// The caller's buffers. They never grow past what the caller reserved.
+    /// `payload` stays empty while `shared` is set.
     metadata: &'a mut Vec<u8>,
     payload: &'a mut Vec<u8>,
     limits: DataLimits,
+    /// Records and parts written so far.
     records: usize,
     parts: usize,
+    /// Payload bytes with a compressed block unpacked. The payload limit holds
+    /// for these too.
     decoded_payload_bytes: usize,
+    /// Where the payload's codec and unpacked size are in `metadata`. Each
+    /// addition rewrites them, and the record count at `count_at`.
     encoding_at: usize,
     count_at: usize,
+    /// The caller takes a payload by reference, from `finish_with_payload`.
     shared_enabled: bool,
+    /// Range of one stored body that is sent in place of `payload`.
     shared: Option<shared::Payload>,
+    /// Set once `payload` holds stored batches, each after its own head.
     kept: Option<kept::Batches>,
 }
 
@@ -256,6 +267,9 @@ impl<'a> RecordsEncoder<'a> {
         self.added_raw(decoded)
     }
 
+    /// Write records behind the present ones and return how many parts they
+    /// have. An error leaves a part of them in both frames, which the caller
+    /// removes.
     fn write_entries<'b, P>(
         &mut self,
         records: impl Iterator<Item = (crate::MessageId, data::Encoding, P)>,

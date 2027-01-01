@@ -99,16 +99,20 @@ impl std::fmt::Display for ViewError {
 
 impl std::error::Error for ViewError {}
 
-/// Answers questions about the cluster from the SDK's links.
+/// Answers questions about the cluster from the SDK's links, appends what
+/// clients produce, and opens the readers they fetch from. Each connection
+/// worker has one.
 #[derive(Debug)]
 pub struct Cluster {
     links: BrokerLinks,
     brokers: Brokers,
     catalog: Catalog,
     routes: Routes,
+    /// How long a request waits for a leader or a subscription.
     leader_wait: Duration,
     transactions: bool,
     writers: Writers,
+    /// A permit for each reader that may be open at once.
     readers: Semaphore,
 }
 

@@ -23,6 +23,8 @@ pub struct Snapshot {
 }
 
 /// Rebuild one process summary from thread-owned sparse histogram snapshots.
+///
+/// `None` for an unknown stage or bucket, or when a count overflows.
 pub fn summarize_stage(
     stage: &str,
     bins: &[(usize, u64)],
@@ -52,6 +54,8 @@ impl Metric {
             maximum: 0,
         }
     }
+    /// Count one duration. Up to 15 ns each value has its own bucket. Above
+    /// that each power of two has eight, so a bucket spans an eighth of it.
     pub(crate) fn observe(&mut self, ns: u64) {
         let shift = (64 - ns.leading_zeros()).saturating_sub(4);
         let index = shift as usize * 8 + (ns >> shift) as usize;
