@@ -1,6 +1,6 @@
 //! Pure request sizing. No payload ownership, queues, sockets, or clocks.
 
-use super::{DataLimits, Error};
+use super::{DataLimits, Error, Fill};
 use ozzy_proto::data::DESCRIPTOR_HEAD_BYTES;
 
 /// Records sized for one request, with running totals so a partial selection
@@ -90,15 +90,10 @@ impl Selection {
         Ok(())
     }
 
-    /// How many records, or how many bytes of admission, fill this partial
-    /// selection if the next records are like these. Rather too few than too
-    /// many: sizing them tells whether it is full.
-    pub(super) fn full_at(
-        &self,
-        limits: DataLimits,
-        target_bytes: usize,
-        cap: usize,
-    ) -> (usize, usize) {
+    /// What fills this partial selection if the next records are like these,
+    /// with bytes as admission counts them. Rather too little than too much:
+    /// sizing them tells whether it is full.
+    pub(super) fn full_at(&self, limits: DataLimits, target_bytes: usize, cap: usize) -> Fill {
         let fit = |used: usize, limit: usize| (limit - used) / used.div_ceil(self.records);
         let more = (cap - self.records)
             .min(fit(self.parts, limits.max_parts))
@@ -106,16 +101,31 @@ impl Selection {
         // Admission also charges the length table of a multipart record.
         let tables = (self.parts - self.records) * size_of::<u32>();
         let bytes = target_bytes.min(limits.envelope.max_payload_bytes);
-        (self.records + more.max(1), bytes + tables)
+        Fill {
+            records: self.records + more.max(1),
+            bytes: bytes + tables,
+            scheduled: self.scheduled == Some(true),
+        }
     }
 
-    /// How many records like these fill a request of their own, whose metadata
+    /// What fills the next request if its records are like these. Its metadata
     /// starts at `fixed` bytes.
-    pub(super) fn records_like_these(&self, limits: DataLimits, cap: usize, fixed: usize) -> usize {
+    pub(super) fn next_full_at(
+        &self,
+        limits: DataLimits,
+        target_bytes: usize,
+        cap: usize,
+        fixed: usize,
+    ) -> Fill {
         let fit = |used: usize, limit: usize| limit / used.div_ceil(self.records);
         let metadata = limits.envelope.max_metadata_bytes - fixed;
-        cap.min(fit(self.parts, limits.max_parts))
-            .min(fit(self.metadata - fixed, metadata))
+        Fill {
+            records: cap
+                .min(fit(self.parts, limits.max_parts))
+                .min(fit(self.metadata - fixed, metadata)),
+            bytes: target_bytes,
+            scheduled: self.scheduled == Some(true),
+        }
     }
 }
 
@@ -208,7 +218,8 @@ mod tests {
             let shapes = std::iter::repeat_n(shape, count);
             selection.extend(shapes, limits, 128, 8).unwrap();
             assert!(!selection.full);
-            selection.full_at(limits, 128, 8)
+            let fill = selection.full_at(limits, 128, 8);
+            (fill.records, fill.bytes)
         };
         assert_eq!(full_at((16, 1, false), 3, limits()), (8, 128));
         // Two records of three parts leave room for two parts. Admission charges
@@ -227,7 +238,7 @@ mod tests {
             let mut selection = Selection::new(100);
             let shapes = std::iter::repeat_n(shape, count);
             selection.extend(shapes, limits, 128, 8).unwrap();
-            selection.records_like_these(limits, 8, 100)
+            selection.next_full_at(limits, 128, 8, 100).records
         };
         assert_eq!(like((16, 1, false), 1, limits()), 8);
         // Eight parts hold two records of three, whether or not it was full.

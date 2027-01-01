@@ -3,10 +3,20 @@
 
 use crate::signal::StateSignal;
 #[cfg(all(test, ozzy_loom))]
-use loom::sync::atomic::{AtomicUsize, Ordering, fence};
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::Arc;
 #[cfg(not(all(test, ozzy_loom)))]
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+
+/// What fills the batch that the driver collects: so many records or bytes in
+/// the queue, or a record of the other kind, since no batch mixes scheduled
+/// records with immediate ones.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fill {
+    pub(super) records: usize,
+    pub(super) bytes: usize,
+    pub(super) scheduled: bool,
+}
 
 #[derive(Debug)]
 pub(super) struct Inbox {
@@ -15,10 +25,11 @@ pub(super) struct Inbox {
     pub(super) capacity: usize,
     pub(super) capacity_bytes: usize,
     changed: Arc<StateSignal>,
-    /// What fills the batch that the driver collects, see [`Self::collect`].
-    /// No records: it collects none.
+    /// The [`Fill`] of the batch that the driver collects. No records: it
+    /// collects none.
     full_records: AtomicUsize,
     full_bytes: AtomicUsize,
+    scheduled: AtomicBool,
 }
 
 impl Inbox {
@@ -31,15 +42,17 @@ impl Inbox {
             changed,
             full_records: AtomicUsize::new(0),
             full_bytes: AtomicUsize::new(0),
+            scheduled: AtomicBool::new(false),
         }
     }
 
     /// The driver has a partial batch and an APPEND on its way. Until that is
-    /// confirmed it can send nothing before `records` or `bytes` are queued,
-    /// so no record before those needs to wake it.
-    pub(super) fn collect(&self, records: usize, bytes: usize) {
-        self.full_bytes.store(bytes, Ordering::Relaxed);
-        self.full_records.store(records, Ordering::Release);
+    /// confirmed it can send nothing before `fill` is queued, so no record
+    /// before that needs to wake it.
+    pub(super) fn collect(&self, fill: Fill) {
+        self.full_bytes.store(fill.bytes, Ordering::Relaxed);
+        self.scheduled.store(fill.scheduled, Ordering::Relaxed);
+        self.full_records.store(fill.records, Ordering::Release);
     }
 
     /// The driver wants every record again. Call this before looking for
@@ -52,10 +65,12 @@ impl Inbox {
         }
     }
 
-    /// Whether the driver can do something with what is queued.
-    pub(super) fn useful(&self) -> bool {
+    /// Whether the driver can do something with what is queued, now that a
+    /// record was added that is `scheduled` or not.
+    pub(super) fn useful(&self, scheduled: bool) -> bool {
         let records = self.full_records.load(Ordering::Acquire);
         records == 0
+            || self.scheduled.load(Ordering::Relaxed) != scheduled
             || self.queued.load(Ordering::Acquire) >= records
             || self.queued_bytes.load(Ordering::Acquire) >= self.full_bytes.load(Ordering::Relaxed)
     }

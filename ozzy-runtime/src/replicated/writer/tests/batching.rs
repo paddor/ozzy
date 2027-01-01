@@ -194,6 +194,45 @@ async fn a_collecting_driver_sleeps_until_its_batch_is_full() {
 }
 
 #[tokio::test]
+async fn a_record_of_the_other_kind_wakes_a_collecting_driver() {
+    let hour = std::num::NonZeroU64::new(3_600_000);
+    let mut settings = config(8, 64);
+    settings.batch_target_bytes = 8;
+    settings.limits.max_records = 4;
+    let (mut writer, mut shared) = Shared::delayed_channel(settings, hour, 8);
+    let limits = shared.config.limits;
+    let work = shared.work.clone();
+    let woken = || work.ready().now_or_never().is_some();
+    let mut batch = Batch::new();
+    let mut select = |shared: &mut state::Driver, next| {
+        let selected = work.drain(|| batch.select(next, limits, true, shared));
+        selected.unwrap().then(|| batch.take_payload().unwrap())
+    };
+    writer.send(input(1, b"a")).await.unwrap();
+    assert!(select(&mut shared, 0).is_none());
+    writer.send(input(2, b"b")).await.unwrap();
+    assert!(!woken());
+    // No batch mixes the kinds, so this ends the one of the first two.
+    writer
+        .send(input(3, b"c").with_due_millis(1))
+        .await
+        .unwrap();
+    assert!(woken());
+    assert_eq!(select(&mut shared, 0).unwrap().as_slice(), b"ab");
+    shared.stage(2);
+    // The next batch is a scheduled one, which an immediate record ends.
+    assert!(select(&mut shared, 2).is_none());
+    writer
+        .send(input(4, b"d").with_due_millis(1))
+        .await
+        .unwrap();
+    assert!(!woken());
+    writer.send(input(5, b"e")).await.unwrap();
+    assert!(woken());
+    assert_eq!(select(&mut shared, 2).unwrap().as_slice(), b"cd");
+}
+
+#[tokio::test]
 async fn renegotiated_record_ceiling_checks_every_record_in_a_request() {
     let mut settings = config(4, 64);
     settings.limits.max_records = 4;

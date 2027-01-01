@@ -6,7 +6,7 @@ use ozzy_proto::append::{self, Append, Authority, DataLimits, PayloadEncoding, R
 use smallvec::SmallVec;
 use std::{collections::VecDeque, ops::Range};
 
-use super::{AppendKey, Error, Shared, state::Queued};
+use super::{AppendKey, Error, Shared, inbox::Fill, state::Queued};
 
 mod payload;
 mod selection;
@@ -21,8 +21,8 @@ pub(super) struct Batch {
     /// A partial selection waiting for an in-flight APPEND. Records queued
     /// later extend it, so each record is sized once per request.
     partial: Option<Partial>,
-    /// How many records like those of the last request fill the next one.
-    fill: usize,
+    /// What fills the next request if it is like the last one.
+    fill: Option<Fill>,
 }
 
 /// Metadata bytes of a request without records.
@@ -119,7 +119,7 @@ impl Batch {
             waiting_for_payload: false,
             payload: None,
             partial: None,
-            fill: 1,
+            fill: None,
         }
     }
 
@@ -152,8 +152,8 @@ impl Batch {
         let index = usize::try_from(next - first.sequence).map_err(|_| Error::Response)?;
         let force = next < force_through || sealed;
         if records.get(index).is_none() {
-            if !force && in_flight {
-                shared.inbox.collect(self.fill, target_bytes);
+            if let Some(fill) = self.fill.filter(|_| in_flight && !force) {
+                shared.inbox.collect(fill);
             }
             return Ok(false);
         }
@@ -171,14 +171,14 @@ impl Batch {
         if !force && !selection.full && in_flight {
             // A replayed record no longer counts as queued.
             if next >= shared.staged {
-                let (records, bytes) = selection.full_at(limits, target_bytes, cap);
-                shared.inbox.collect(records, bytes);
+                let fill = selection.full_at(limits, target_bytes, cap);
+                shared.inbox.collect(fill);
             }
             self.partial = Some(Partial { sizing, selection });
             return Ok(false);
         }
         let cap = limits.max_records.min(super::MAX_APPEND_RECORDS);
-        self.fill = selection.records_like_these(limits, cap, FIXED_METADATA_BYTES);
+        self.fill = Some(selection.next_full_at(limits, target_bytes, cap, FIXED_METADATA_BYTES));
         Ok(self.pack(shared, index..index + count))
     }
 
