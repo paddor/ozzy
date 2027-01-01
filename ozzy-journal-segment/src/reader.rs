@@ -100,6 +100,8 @@ fn validate_source_header(
     Ok(())
 }
 
+/// Decode one indexed operation with records and check it against `location`.
+/// Its body shares `operation_bytes` unless it had to be decompressed.
 fn decode_body(
     header: &SegmentHeader,
     location: OperationLocation,
@@ -136,6 +138,7 @@ fn shared_subslice(bytes: &Bytes, slice: &[u8]) -> Result<Bytes, IndexedReadErro
     Ok(bytes.slice(shared_range(bytes, slice)?))
 }
 
+/// Where `slice` lies in `bytes`, which it must be a part of.
 fn shared_range(bytes: &Bytes, slice: &[u8]) -> Result<std::ops::Range<usize>, IndexedReadError> {
     let base = bytes.as_ptr() as usize;
     let start = (slice.as_ptr() as usize)

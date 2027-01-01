@@ -13,6 +13,7 @@ const FORMAT: u8 = 1;
 const GROWN_FORMAT: u8 = 2;
 const DELETE_FORMAT: u8 = 1;
 const MEMBER_BYTES: usize = 48;
+/// A partition, its plan revision, and two tags for absent members.
 const MIN_TARGET_BYTES: usize = 26;
 
 pub(super) fn encode(

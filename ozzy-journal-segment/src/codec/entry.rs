@@ -15,6 +15,7 @@ const ENTRY_DIGEST_RANGE: Range<usize> = 136..168;
 /// The one body codec.
 const RAW: u16 = 0;
 
+/// The checked header of an entry. The body still has to match `body_digest`.
 #[derive(Debug, Clone)]
 pub(super) struct ParsedEntry {
     group_id: GroupId,
@@ -24,7 +25,9 @@ pub(super) struct ParsedEntry {
     pub(super) previous_digest: Digest,
     pub(super) body_digest: Digest,
     kind: OperationKind,
+    /// Offsets in the parsed input, as `end`.
     pub(super) body: Range<usize>,
+    /// After the padding.
     pub(super) end: usize,
 }
 
@@ -84,6 +87,8 @@ pub(crate) fn encoded_entry_len(body_len: usize) -> Result<usize, CodecError> {
     )
 }
 
+/// Parse the entry at `start`, and check its header and padding, but not its
+/// body. `Truncated` means that `input` ends within it.
 pub(super) fn parse_entry(
     input: &[u8],
     start: usize,

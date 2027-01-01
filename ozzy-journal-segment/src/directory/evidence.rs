@@ -27,6 +27,11 @@ fn encode(
     encode_record(manifest, accepted, 0)
 }
 
+/// One record. From byte 8 come the group and store ID, from byte 40 five
+/// numbers: store generation, configuration epoch, manifest generation, active
+/// segment ID, and accepted operation number. Then follow the accepted digest,
+/// the node and volume ID, and at byte 144 the sequence. The digest at byte 160
+/// covers all of it.
 fn encode_record(
     manifest: &Manifest,
     accepted: LogPosition,
@@ -72,7 +77,7 @@ pub(crate) fn image(manifest: &Manifest, accepted: LogPosition) -> Result<Vec<u8
     Ok(bytes)
 }
 
-/// Checksum and scope of one copy. Returns its publication sequence.
+/// Check the scope and digest of one copy, and return its record.
 fn verify<'a>(
     bytes: &'a [u8],
     manifest: &Manifest,
@@ -125,7 +130,9 @@ pub(crate) fn decode(bytes: &[u8], manifest: &Manifest) -> Result<LogPosition, D
 #[derive(Debug)]
 pub(crate) struct Copies {
     records: [[u8; RECORD_BYTES]; 2],
+    /// Publication sequence of each copy, `None` for a damaged one.
     sequences: [Option<u64>; 2],
+    /// Index of the copy that counts. It is always intact.
     newest: usize,
 }
 

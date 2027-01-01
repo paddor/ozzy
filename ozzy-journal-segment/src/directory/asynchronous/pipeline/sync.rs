@@ -13,13 +13,21 @@ use ozzy_io::Operation;
 #[derive(Debug)]
 #[must_use = "execute and install before releasing the pipeline"]
 pub struct PreparedSync {
+    /// The pipeline this belongs to.
     owner: Arc<()>,
+    /// This one barrier among those of the pipeline.
     key: Arc<()>,
+    /// The selection the evidence was made for.
     current: CurrentReference,
+    /// End of the installed writes at capture, which become durable.
     through: WriterPosition,
     access: Access,
     directory: async_metadata::Directory,
+    /// `None` if everything up to `through` is durable already, as with writes
+    /// that carry their own barrier.
     barrier: Option<Operation>,
+    /// The next `DURABLE` record and the copy to overwrite first. `None` if the
+    /// protected position stays the same.
     evidence: Option<([u8; evidence::RECORD_BYTES], usize)>,
 }
 

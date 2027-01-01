@@ -11,12 +11,18 @@ use std::{io, ops::Deref};
 pub(crate) struct Reader<C> {
     checkpoint: C,
     limits: CheckpointLimits,
+    /// The chunk in work.
     ordinal: usize,
+    /// Bytes read of that chunk.
     offset: u64,
+    /// That chunk's file, if it is read in part.
     file: Option<Handle>,
+    /// Over that chunk so far, as `state_hash` is over the whole state.
     chunk_hash: Hasher,
     state_hash: Hasher,
+    /// Left set by a read that failed or was canceled.
     interrupted: bool,
+    /// The whole state was read, and all digests match.
     verified: bool,
 }
 

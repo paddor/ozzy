@@ -96,8 +96,11 @@ pub struct Admission(Arc<Shared>);
 struct Shared {
     limits: Limits,
     closed: AtomicBool,
+    /// Shards whose one lane has been handed out.
     claimed: Vec<AtomicBool>,
+    /// Per shard: what data and progress work hold.
     observed: Vec<[Observed; 2]>,
+    /// Notified when a charge drops or admission closes.
     changed: StateSignal,
 }
 
@@ -160,6 +163,9 @@ impl Admission {
         })
     }
 
+    /// Whether the operation fits now. `WouldBlock` means that it can fit
+    /// later, `InvalidInput` that it never does, `BrokenPipe` that admission is
+    /// closed.
     fn check(&self, shard: usize, class: Class, bytes: usize) -> io::Result<()> {
         if self.0.closed.load(Ordering::Acquire) {
             return Err(io::ErrorKind::BrokenPipe.into());

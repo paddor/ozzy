@@ -87,6 +87,8 @@ impl ActiveSegmentIndex {
         }))
     }
 
+    /// Index the operations of `scan` through `through_op`. `None` if the scan
+    /// holds none up to there; it fails if it ends before.
     pub(crate) async fn build_async(
         scan: &SegmentScan<'_>,
         through_op: u64,
@@ -308,7 +310,7 @@ pub enum ActiveIndexError {
     /// Active index resource limits are invalid.
     InvalidLimits,
     #[error("active scan ends at operation {last}, before requested operation {requested}")]
-    /// Active scan ends at operation, before requested operation.
+    /// The scanned log ends before the operation the index was asked to cover.
     PositionNotCovered {
         #[doc = "Requested canonical operation number."]
         requested: u64,

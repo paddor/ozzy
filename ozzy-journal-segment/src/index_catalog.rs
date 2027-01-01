@@ -43,13 +43,16 @@ pub struct IndexedOperation {
     pub location: OperationLocation,
 }
 
+/// What a catalog keeps in memory of its index files.
 #[derive(Debug)]
 struct IndexCache {
+    /// Whole files, the one used last first.
     hot: VecDeque<crate::SegmentIndex>,
     offset_hints: VecDeque<OffsetHint>,
     /// Operation filters by source position. An identity lookup that misses
     /// a filtered index skips reading it.
     filters: Vec<Option<OperationFilter>>,
+    /// IDs in all `filters`, at most `OPERATION_FILTER_IDS`.
     filtered_ids: usize,
 }
 
@@ -128,6 +131,8 @@ fn fold(id: OperationId) -> u64 {
     bytes.u64_at::<0>() ^ bytes.u64_at::<8>()
 }
 
+/// Where the last offset found for a partition was. A search for the next one
+/// starts there.
 #[derive(Debug, Clone, Copy)]
 struct OffsetHint {
     partition: PartitionIncarnation,

@@ -44,7 +44,9 @@ pub(crate) struct FileImage<'a> {
     access: &'a Access,
     handle: &'a Handle,
     length: u64,
+    /// Most bytes of one transfer. A load also reads at least this much.
     chunk: usize,
+    /// File offset of the first of `bytes`.
     base: u64,
     bytes: Vec<u8>,
 }

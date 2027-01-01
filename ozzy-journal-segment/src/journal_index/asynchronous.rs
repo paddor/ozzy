@@ -23,13 +23,21 @@ use ozzy_proto::PartitionIncarnation;
 /// Exact captured journal index and deletion protection for bounded reads.
 pub struct Snapshot {
     pub(crate) access: Access,
+    /// The `segments` directory of the store.
     pub(crate) root: PathBuf,
     pub(crate) references: Vec<SegmentReference>,
     pub(crate) identity: GroupIdentity,
+    /// The indexes of the sealed ones of `references`.
     pub(crate) sealed: Catalog,
+    /// The index of the active segment. `None` if that is left out, or holds no
+    /// operation up to the boundary.
     pub(crate) active: Option<Rc<ActiveSegmentIndex>>,
+    /// Written end of the active segment at capture, zero if it is left out.
     pub(crate) active_bytes: u64,
+    /// Structural digest up to there.
     pub(crate) active_digest: crate::Digest,
+    /// The last visible operation. `active` can hold later ones, which every
+    /// lookup must leave out.
     pub(crate) through: LogPosition,
     pub(crate) decode: DecodeLimits,
     pub(crate) operations: OperationLimits,

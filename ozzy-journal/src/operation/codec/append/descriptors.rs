@@ -29,6 +29,7 @@ impl<'a> TinyTable<'a> {
     }
 }
 
+/// Returns the payload bytes, and whether all message IDs are nonzero.
 pub(in crate::operation) fn validate_tiny_descriptors(
     table: TinyTable<'_>,
     totals: &mut AppendTotals,
@@ -74,6 +75,10 @@ pub(in crate::operation) fn read_descriptor_head(
     })
 }
 
+/// Check `record_count` general descriptors and move past them. Returns the
+/// payload bytes, whether all message IDs are nonzero, whether all records are
+/// raw, and the part length if each record is one raw part of the same length.
+/// Single raw parts take a faster way with the same result as the walk.
 pub(in crate::operation) fn validate_append_descriptors(
     decoder: &mut Reader<'_>,
     record_count: usize,

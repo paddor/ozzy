@@ -19,11 +19,17 @@ pub use sync::{CompletedSync, PreparedSync};
 #[derive(Debug)]
 pub struct Pipeline {
     journal: Box<Journal>,
+    /// Identity of this pipeline. Every completion must carry the same one.
     key: Arc<()>,
+    /// End of the last reserved write. The journal's writer stands at the end
+    /// of the last installed one.
     reserved: WriterPosition,
+    /// Reserved writes that are not installed, at most `capacity`.
     pending: usize,
     capacity: usize,
+    /// Key of the one barrier that may be out, until its result is installed.
     sync: Option<Arc<()>>,
+    /// Left set by a completion that failed or did not belong here.
     faulted: bool,
 }
 
@@ -35,8 +41,13 @@ pub struct Prepared {
     key: Arc<()>,
     access: Access,
     plan: WritePlan,
+    /// `None` once it runs, alone or as part of a combined write.
     job: Option<Operation>,
+    /// The entry headers, then the last padding and the seal. `job` holds
+    /// slices of it. Installation gives the buffer back to the writer.
     framing: Bytes,
+    /// What the buffers of `job` retain in memory, which can be more than it
+    /// writes.
     backing_bytes: usize,
     locations: Vec<OperationLocation>,
 }
@@ -351,6 +362,8 @@ impl Completed {
     }
 }
 
+/// Write consecutive `chunks` in order, as many at once as `limit` and the
+/// device's byte share allow. A group above `limit` goes in several writes.
 async fn write_chunks(chunks: &mut [Prepared], limit: usize) -> io::Result<()> {
     let mut first = 0;
     while first < chunks.len() {
@@ -413,6 +426,8 @@ async fn write_chunks(chunks: &mut [Prepared], limit: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Write `job` in steps of at most `limit` bytes. Each step is charged the
+/// whole `backing`, since its slices keep all of it alive.
 async fn write_bounded(
     access: &Access,
     job: Operation,
@@ -459,6 +474,8 @@ async fn write_bounded(
     Ok(())
 }
 
+/// The framing of `group`, its parts in file order, and the bytes they retain.
+/// `shared_backing` is what the caller charges for the bodies.
 fn output(
     group: PreencodedJournalGroup,
     shared_backing: usize,

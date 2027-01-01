@@ -13,15 +13,21 @@ use ozzy_journal::progress::JournalGeneration;
 /// is published. No consensus authority or live admission is supplied here.
 #[derive(Debug)]
 pub struct Candidate {
+    /// State through the published commit, which readers see until activation.
     committed: CanonicalImages<JournalIdentityIndex>,
+    /// State through `accepted`, which activation makes visible.
     selected: CanonicalState,
     accepted: LogPosition,
+    /// Identities claimed through `accepted`.
     identities: JournalIdentityIndex,
+    /// The selection at recovery. At activation it must be this or a later one,
+    /// with the same writer, epoch and views as below.
     source: CurrentReference,
     generation: JournalGeneration,
     configuration_epoch: u64,
     promised_view: u64,
     last_normal_view: u64,
+    /// Most pending plans after activation.
     pending_capacity: usize,
 }
 
@@ -54,6 +60,8 @@ impl Journal {
         Box::pin(self.recover_candidate(limits, Some((at, base)))).await
     }
 
+    /// Replay the accepted log over the checkpoint, or over `base` if that is
+    /// not older, and keep the states at the commit and at the end.
     async fn recover_candidate(
         &mut self,
         limits: CanonicalRecoveryLimits,

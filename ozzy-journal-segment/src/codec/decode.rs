@@ -71,6 +71,7 @@ impl DecodedGroup<'_> {
     }
 }
 
+/// A group with sound framing. Its bodies, chain and digest are still to check.
 #[derive(Debug)]
 struct ParsedGroup {
     entries: Vec<ParsedEntry>,
@@ -208,6 +209,7 @@ fn probe_durable_mark(
     decode_parsed(segment, start, input, parsed, limits).map(|group| group.durable_through)
 }
 
+/// Check what `scan_physical_group` leaves open: bodies, chain and digest.
 fn decode_parsed<'a>(
     segment: &SegmentHeader,
     start: GroupStart,
@@ -318,6 +320,8 @@ pub(crate) fn decode_indexed_operation<'a>(
     Ok(operation)
 }
 
+/// Check the framing of the group that `input` starts with: entry headers,
+/// padding and seal. `Truncated` means that `input` holds only a part of it.
 fn scan_physical_group(
     segment: &SegmentHeader,
     group_number: u64,
@@ -389,6 +393,8 @@ fn parse_entries(
     Ok((parsed, cursor))
 }
 
+/// Check each operation against the chain and its body against its header.
+/// Returns them and the chain position after the last one.
 fn decode_operations<'a>(
     segment: &SegmentHeader,
     expected_chain: ChainPosition,

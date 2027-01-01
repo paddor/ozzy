@@ -310,6 +310,9 @@ impl Journal {
             .await
     }
 
+    /// See [`Self::publish_recovered_configuration`]. A `physical_repair` keeps
+    /// the copy's own last normal view, which then may differ from the
+    /// publication's.
     async fn publish_configuration(
         &mut self,
         configuration: &[u8],

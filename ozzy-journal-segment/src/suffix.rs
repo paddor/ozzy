@@ -63,6 +63,8 @@ impl Default for SuffixReplacementLimits {
     }
 }
 
+/// An operation with its own copy of the body, which outlives the image or
+/// request it came from.
 #[derive(Debug, Clone)]
 pub(crate) struct OwnedOperation {
     group_id: ozzy_proto::GroupId,
@@ -123,6 +125,9 @@ pub(crate) fn validate_request(
     )
 }
 
+/// What every installation needs: usable limits, a journal whose commits come
+/// from outside, the selection that the request names, and no write that is not
+/// durable yet.
 pub(crate) fn validate_common_request(
     source: &Source<'_>,
     replacement: SuffixReplacement,
@@ -147,6 +152,9 @@ pub(crate) fn validate_common_request(
     Ok(())
 }
 
+/// Index of the first segment to rewrite: the one that `protected` lies in, or
+/// the next one if it ends a segment exactly. The last segment has no known end
+/// here. Fails if `protected` does not match the chain at a segment boundary.
 pub(crate) fn rewrite_segment_index(
     manifest: &Manifest,
     protected: LogPosition,
@@ -176,6 +184,8 @@ pub(crate) fn rewrite_segment_index(
     Err(SuffixReplacementError::ProtectedCommitMismatch)
 }
 
+/// The operations up to `protected` of the segment in `bytes`. Fails unless the
+/// segment is the referenced one, and its history has exactly `protected`.
 pub(crate) fn retained_image(
     source: &Source<'_>,
     reference: SegmentReference,

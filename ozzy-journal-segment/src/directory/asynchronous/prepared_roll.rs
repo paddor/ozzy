@@ -50,11 +50,18 @@ pub struct Pending {
 /// Prepared successor and selected metadata awaiting asynchronous publication.
 pub struct Prepared {
     key: Arc<()>,
+    /// Its own handle on the authority files. Installation gives it to the
+    /// journal.
     directory: async_metadata::Directory,
+    /// How to create the next segment file.
     successor: Preparation,
+    /// The segment that the roll ends, to sync what is only written.
     predecessor: Handle,
     boundary: RollBoundary,
+    /// The commit that the new manifest records.
     committed: LogPosition,
+    /// The selection at capture, with `current` and `configuration`. The roll
+    /// fails if the files hold another one.
     manifest: Manifest,
     current: CurrentReference,
     configuration: Option<Vec<u8>>,

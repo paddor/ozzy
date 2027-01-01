@@ -30,6 +30,8 @@ pub(super) fn validate_spec(
     Ok(())
 }
 
+/// Check a built or decoded manifest: its spec, its size limits, and chunks
+/// that cover the state without a gap. Only the last chunk may be short.
 pub(super) fn validate_manifest(
     manifest: &CheckpointManifest,
     limits: CheckpointLimits,

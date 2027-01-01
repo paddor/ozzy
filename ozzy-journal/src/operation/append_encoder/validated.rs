@@ -15,10 +15,13 @@ use ozzy_proto::{append::PayloadEncoding, data::RecordDescriptors, layout::Fixed
 pub struct ValidatedWireAppend {
     pub(in crate::operation) encoding: PayloadEncoding,
     descriptor_bytes: u32,
+    /// Payload length before compression.
     decoded_bytes: u32,
+    /// Length of the compressed payload, zero if it is raw.
     encoded_bytes: u32,
     record_count: u32,
     part_count: u32,
+    /// The part length, if every record is one raw part of the same length.
     uniform_part_bytes: Option<u32>,
     nonzero_message_ids: bool,
 }

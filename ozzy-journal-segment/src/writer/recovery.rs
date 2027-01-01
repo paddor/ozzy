@@ -15,8 +15,11 @@ use std::ops::Range;
 #[cfg(test)]
 mod tests;
 
+/// The writer at the end of the log. The caller must truncate and invalidate,
+/// then synchronize, before it writes.
 pub(super) struct Recovery {
     pub(super) writer: SegmentState,
+    /// New file length, if the file ends within a group.
     pub(super) truncate: Option<u64>,
     /// Seal blocks of later groups of this use, past the end of the log.
     pub(super) invalidate: Vec<Range<u64>>,

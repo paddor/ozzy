@@ -10,10 +10,14 @@ use super::{
 pub struct SegmentState {
     pub(super) generation: JournalGeneration,
     pub(super) header: SegmentHeader,
+    /// End of the last written group.
     pub(super) written: WriterPosition,
+    /// End of the last group known to be durable, never after `written`.
     pub(super) durable: WriterPosition,
+    /// Always the one after `written`.
     pub(super) next_group_number: u64,
     pub(super) segment_digest: SegmentDigestBuilder,
+    /// Reused from group to group. A write takes it along and returns it.
     pub(super) encode_buffer: Vec<u8>,
     pub(super) data_sync: bool,
     pub(super) faulted: bool,

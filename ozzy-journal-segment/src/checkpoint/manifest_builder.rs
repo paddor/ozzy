@@ -12,12 +12,17 @@ pub(crate) struct ManifestBuilder {
     manifest: CheckpointManifest,
     limits: CheckpointLimits,
     state_hash: Hasher,
+    /// Starts again with every chunk.
     chunk_hash: Hasher,
+    /// State bytes so far.
     written: u64,
+    /// Those of them in the chunk in work.
     chunk_written: usize,
 }
 
 impl ManifestBuilder {
+    /// Start a manifest for exactly `state_bytes`. Every limit that the state
+    /// could exceed is checked here, before a build creates a file.
     pub(crate) fn new(
         spec: CheckpointSpec,
         state_bytes: u64,

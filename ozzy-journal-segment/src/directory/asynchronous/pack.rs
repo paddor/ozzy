@@ -362,10 +362,13 @@ impl Layouts {
 struct Target {
     access: Access,
     root: PathBuf,
+    /// The journal's bounds for file transfers.
     options: SegmentOptions,
     decode: DecodeLimits,
     group_id: GroupId,
+    /// Writer generation of the packed segment.
     generation: JournalGeneration,
+    /// Of the packed segment, which the whole run must fit.
     capacity: u64,
     limits: PackLimits,
 }
@@ -380,7 +383,9 @@ impl Target {
 #[derive(Debug)]
 pub struct PackJob {
     scopes: Vec<GroupScope>,
+    /// What earlier jobs measured of these segments.
     known: Vec<Option<Layout>>,
+    /// The segment after the run, which may be the active one.
     successor: SegmentReference,
     target: Target,
     leases: Vec<PreparedSegmentLease>,

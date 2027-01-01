@@ -39,6 +39,7 @@ struct Request<T, F> {
 pub struct AioContext<T, F = File> {
     context: u64,
     event: OwnedFd,
+    /// What the kernel still uses. A request's index is its `aio_data`.
     slots: Vec<Option<Request<T, F>>>,
     in_flight: usize,
     events: Vec<IoEvent>,

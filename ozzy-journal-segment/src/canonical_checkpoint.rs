@@ -53,6 +53,8 @@ impl CheckpointLimits {
 }
 
 impl crate::checkpoint::asynchronous::Checkpoint {
+    /// Read the whole checkpoint and decode its state. Damaged bytes yield
+    /// none: the reader ends only after all digests match.
     pub(crate) async fn decode_canonical_state(
         &self,
         state_limits: StateLimits,

@@ -97,21 +97,30 @@ impl ReadRange {
 #[derive(Debug)]
 pub struct Index {
     identity: GroupIdentity,
+    /// The writer generation this follows. Another one needs a new index, or
+    /// [`Self::rebind`].
     generation: JournalGeneration,
+    /// Everything written to the active segment, `None` while that is empty.
     active: Option<ActiveReadIndex>,
+    /// The newest sealed segment, if its index is loaded.
     previous: Option<ActiveReadIndex>,
+    /// The newest written operations, with their payloads.
     resident: ResidentOperations,
+    /// Indexes of older sealed segments, which running reads share.
     cold: Rc<RefCell<Cache>>,
+    /// Captured reads that did not end yet.
     outstanding: Rc<Cell<usize>>,
     limits: Limits,
 }
 
+/// A segment of the journal and the prefix of it that an index must cover.
 #[derive(Debug, Clone, Copy)]
 struct Source {
     reference: SegmentReference,
     index: IndexSource,
 }
 
+/// One slot of `outstanding`, free again on drop.
 #[derive(Debug)]
 struct Admission(Rc<Cell<usize>>);
 impl Drop for Admission {
@@ -120,6 +129,7 @@ impl Drop for Admission {
     }
 }
 
+/// What a detached read needs from its journal.
 #[derive(Debug)]
 struct Scope {
     access: Access,
@@ -134,12 +144,17 @@ struct Scope {
     clippy::large_enum_variant,
     reason = "keep hot indexed captures inline without per-read boxes"
 )]
+/// What a read captured on its owner.
 enum Selection {
+    /// Ranges from an index in memory. `resident` holds their operations if all
+    /// of them are in memory.
     Indexed {
         source: Source,
         entries: CapturedReadEntries,
         resident: Option<ResidentOperations>,
     },
+    /// The sealed segments that may hold the range start. The read loads their
+    /// indexes itself.
     Cold(Vec<Source>),
 }
 

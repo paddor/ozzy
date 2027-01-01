@@ -87,11 +87,13 @@ impl fmt::Debug for Client {
     }
 }
 
+/// Top bit of `Shared::active`: the pool takes no more jobs. The other bits
+/// count jobs.
 const CLOSED: usize = 1 << (usize::BITS - 1);
 
 /// One admitted operation on its way to a worker. Fields drop in order:
-/// retained handles first, then the reply, then the admission slot, whose
-/// release takes the state lock that final-handle drops also signal through.
+/// retained handles first, then the reply, then the slot. The pool may end as
+/// soon as the last slot goes.
 struct Job {
     operation: Operation,
     reply: Reply,
@@ -403,6 +405,8 @@ impl Drop for Slot {
     }
 }
 
+/// Counts as one worker while the pool starts the real ones. Its drop ends the
+/// startup.
 struct Startup(Arc<Shared>);
 
 impl Drop for Startup {

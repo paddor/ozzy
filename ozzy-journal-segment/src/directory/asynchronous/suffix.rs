@@ -29,16 +29,28 @@ use staged::Gathered;
 /// final publication started. Reopen resolves any ambiguous final publication.
 #[derive(Debug)]
 pub struct Installer {
+    /// Where the checkpoint to import ends. `None` without one.
     checkpoint_position: Option<LogPosition>,
+    /// Whether the staged log holds the operation there, or starts right after
+    /// it.
     checkpoint_seen: bool,
+    /// The old journal, selected until the last step.
     journal: Journal,
     request: SuffixRequest,
+    /// Fills the last of `segments`.
     writer: SegmentWriter,
+    /// The selection to install: kept segments, then the staged ones.
     segments: Vec<SegmentReference>,
+    /// Those of the chunk in work, in a buffer that every chunk reuses.
     body_digests: Vec<Digest>,
     gathered: Gathered,
+    /// Space that this attempt takes: staged segments with their full capacity,
+    /// and their indexes.
     staged_bytes: u64,
+    /// Whether the staged log holds the operation at the new commit, or starts
+    /// right after it.
     committed_seen: bool,
+    /// What every allocation must leave free on the device.
     reserve: Reserve,
     state: State,
     /// Publications finishing wrote before it could select them.
@@ -105,6 +117,8 @@ impl Installer {
         Ok(settled)
     }
 
+    /// Stage the operations that stay from the segment where the selection
+    /// changes, in chunks within the request's limits.
     async fn copy_retained(
         &mut self,
         retained: &[OwnedOperation],
@@ -164,6 +178,9 @@ impl Installer {
         Ok(Ok(()))
     }
 
+    /// End the staged segment in work and go on in a new one. At the segment
+    /// limit it packs first, and fails if that frees no segment. It also fails
+    /// where the new segment would exceed the staging quota.
     async fn roll(&mut self) -> Result<(), Error> {
         if self.segments.len() >= self.request.limits.max_segments {
             Box::pin(self.pack()).await?;
@@ -184,6 +201,7 @@ impl Installer {
                 limit: self.request.limits.max_staged_bytes,
             });
         }
+        // Finishing syncs only the last segment, so this one is synced here.
         let position = self.writer.written_position();
         self.writer.sync_through(position).await?;
         let sealed = SealedSegment {
@@ -342,6 +360,8 @@ fn active_reference(writer: &SegmentWriter, start: Start) -> SegmentReference {
     }
 }
 
+/// Create the next staged segment file, past IDs that earlier attempts left in
+/// use. Without room for it no file stays.
 async fn create_segment(
     journal: &Journal,
     request: &SuffixRequest,

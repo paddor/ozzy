@@ -134,6 +134,7 @@ impl Write {
 /// Data and progress queues share the parent pool's budgets and drain fence.
 pub struct Queue {
     receivers: Receivers,
+    /// A data write that found no free execution slot. It goes first next time.
     pending: Option<crate::Job>,
     shared: Arc<crate::Shared>,
     direct: Arc<Shared>,

@@ -28,10 +28,14 @@ pub use prepared::PreparedOperationRecords;
 #[cfg(test)]
 mod resolved_tests;
 
+/// One validated operation with records: its body, and where each batch and
+/// record lies in it.
 #[derive(Debug)]
 pub(crate) struct CachedOperation {
     location: crate::OperationLocation,
     body: Bytes,
+    /// Size of the allocation behind `body`. While it is `None`, no reader gets
+    /// that allocation as its own backing.
     shared_backing_bytes: Option<usize>,
     batches: Arc<[CachedBatch]>,
 }
@@ -163,6 +167,8 @@ impl CachedBatch {
     }
 }
 
+/// Stored records with consecutive producer sequences. Duplicates that were not
+/// stored leave gaps between such runs.
 #[derive(Debug)]
 struct StoredSequenceRun {
     first_record: u64,
@@ -188,6 +194,7 @@ impl CachedBatch {
     }
 }
 
+/// The stored records of a resolved append, `None` if all were duplicates.
 fn cache_resolved_batch(
     body: &Bytes,
     view: &ResolvedAppendView<'_>,
@@ -221,6 +228,8 @@ fn cache_resolved_batch(
     Ok(Some(batch))
 }
 
+/// A producer block as it lies in the body. Record ranges of its batch count
+/// from the start of the decoded block instead.
 #[derive(Debug)]
 struct CachedPrepared {
     encoding: ozzy_proto::append::PayloadEncoding,
@@ -452,6 +461,7 @@ impl RecordView<'_> {
     }
 }
 
+/// Note where the records of `batch` lie in `body`, without copying payload.
 fn cache_batch(body: &Bytes, batch: &AppendBatchView<'_>) -> Result<CachedBatch, IndexedReadError> {
     let summary = batch.summary;
     let last = u64::try_from(summary.record_count.saturating_sub(1))
@@ -511,6 +521,7 @@ fn cache_batch(body: &Bytes, batch: &AppendBatchView<'_>) -> Result<CachedBatch,
     })
 }
 
+/// As `cache_batch`, for a batch whose payload is one producer block.
 fn cache_prepared_batch(
     body: &Bytes,
     batch: &AppendBatchView<'_>,

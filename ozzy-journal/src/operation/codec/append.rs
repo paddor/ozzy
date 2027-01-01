@@ -69,6 +69,8 @@ fn records_are_tiny<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
     })
 }
 
+/// Write all descriptors, then all payloads. The compact form also has the
+/// lengths in a column of their own, so it walks the records once more.
 fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
     records: impl Iterator<Item = (MessageId, ozzy_proto::data::Encoding, P)> + Clone,
     tiny: bool,
@@ -151,6 +153,9 @@ pub(in crate::operation) fn decode_append<'a, const MATERIALIZE: bool>(
     Ok(Append { batches })
 }
 
+/// Decode and check one batch, and count it toward `totals`, which all batches
+/// of an operation share. Without `MATERIALIZE` the returned batch has no
+/// records, only the view does. `ALLOW_EMPTY` takes a batch without records.
 pub(in crate::operation) fn decode_append_batch<
     'a,
     const MATERIALIZE: bool,
@@ -206,11 +211,15 @@ pub(in crate::operation) fn decode_append_batch<
 }
 
 struct BatchDescriptors<'a> {
+    /// The descriptor table, or only the IDs of a compact one.
     bytes: &'a [u8],
+    /// The length column of a compact table.
     lengths: Option<&'a [u8]>,
     payload_bytes: usize,
     nonzero_message_ids: bool,
     all_raw: bool,
+    /// The part length, if every record is one raw part of the same length. Not
+    /// known for a compact table.
     uniform_part_bytes: Option<usize>,
 }
 
@@ -303,6 +312,8 @@ fn decode_prepared_payload<'a>(
     })
 }
 
+/// Decompress the payload and cut it into the parts of `descriptors`, which
+/// must use up all of it. Every record must be raw.
 fn materialize_prepared_records<'a>(
     descriptors: AppendRecordDescriptors<'_>,
     prepared: PreparedAppendPayload<'_>,

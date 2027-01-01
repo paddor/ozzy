@@ -28,18 +28,26 @@ pub struct EncodedGroup {
 
 pub(crate) const INLINE_GROUP_OPERATIONS: usize = 64;
 
+/// The bodies of a group, laid out as entries. `finalize_group_descriptors`
+/// adds headers, padding and the seal.
 #[derive(Debug)]
 pub(crate) struct PreparedGroupBodies {
+    /// Whole entries, or only their headers if `borrowed_raw`.
     pub(super) bytes: Vec<u8>,
     pub(super) entries: SmallVec<[PreparedEntry; INLINE_GROUP_OPERATIONS]>,
     pub(super) decoded_body_bytes: usize,
+    /// Encoded length of all entries, with the bodies that are not in `bytes`.
     pub(super) entry_bytes: usize,
+    /// The bodies stay with their owner, and are written from there.
     pub(super) borrowed_raw: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreparedEntry {
+    /// Offset in the group.
     pub(super) start: usize,
+    /// Offset in `PreparedGroupBodies::bytes`. Differs from `start` if the
+    /// bodies are borrowed.
     pub(super) header_start: usize,
     pub(super) body_len: usize,
 }
@@ -257,6 +265,7 @@ pub(crate) fn prepare_group_bodies<'a>(
     })
 }
 
+/// Length of a group whose entries take `entry_bytes`, with padding and seal.
 pub(crate) fn aligned_group_bytes(entry_bytes: usize) -> Result<usize, CodecError> {
     align_up(
         entry_bytes
@@ -299,6 +308,9 @@ pub(crate) fn finalize_group_bodies(
     )
 }
 
+/// Write the headers, padding and seal of a prepared group. `operations` must
+/// describe the prepared bodies in order, and continue the chain at the start
+/// of the group. Their body digests are taken as given.
 pub(crate) fn finalize_group_descriptors(
     segment: &SegmentHeader,
     write: GroupWrite,

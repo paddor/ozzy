@@ -24,6 +24,7 @@ pub struct SegmentIndexView<'a> {
     pub(super) source: IndexSource,
     build_memory_limit: u64,
     pub(super) base: RowBase,
+    /// The encoded rows of this section, as in the fields below.
     pub(super) batches: &'a [u8],
     pub(super) operations: &'a [u8],
     pub(super) locations: &'a [u8],

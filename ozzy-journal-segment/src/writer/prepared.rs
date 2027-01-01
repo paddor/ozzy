@@ -5,10 +5,13 @@ use super::{
     WriterError, WriterPosition, finalize_group_bodies, io,
 };
 
+/// The step of one encoded group: once written, it moves the writer from
+/// `before` to `after`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WritePlan {
     pub(crate) before: WriterPosition,
     pub(crate) after: WriterPosition,
+    /// Structural digest of the group.
     digest: Digest,
 }
 
@@ -83,6 +86,8 @@ impl SegmentState {
         }
     }
 
+    /// Finish `prepared` as the next group. Returns its bytes, and the plan for
+    /// `complete_write`. Nothing has moved yet.
     pub(crate) fn prepare_owned_encoded(
         &mut self,
         operations: &[CanonicalOperation<'_>],
@@ -115,6 +120,8 @@ impl SegmentState {
         }
     }
 
+    /// Install the result of a write. Writes complete in the order of their
+    /// plans, and a failed one fences the writer.
     pub(crate) fn complete_write(
         &mut self,
         plan: WritePlan,

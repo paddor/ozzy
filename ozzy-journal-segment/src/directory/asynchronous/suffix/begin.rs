@@ -186,6 +186,9 @@ impl Installer {
         Box::pin(Self::start(journal, request, origin)).await
     }
 
+    /// Create the first staged segment after the kept ones and copy the
+    /// retained operations into it. Without room for that the attempt is
+    /// aborted, and the journal comes back as it was.
     async fn start(
         journal: Journal,
         request: &SuffixRequest,

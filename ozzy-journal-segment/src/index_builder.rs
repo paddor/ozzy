@@ -189,7 +189,9 @@ struct SectionRuns {
 struct OrderedRun {
     path: Option<PathBuf>,
     file: Option<ozzy_io::Handle>,
+    /// Bytes in the file.
     written: u64,
+    /// Key of its last row, which later rows must exceed.
     last_key: Vec<u8>,
 }
 
@@ -292,14 +294,21 @@ impl StagedRows {
     }
 }
 
+/// The rows of one index build: those still buffered, and the staging files
+/// with the rest.
 #[derive(Debug)]
 struct PendingRuns {
     staged: StagedRows,
+    /// Most files that one of the sorted sections may keep.
     max_runs: usize,
+    /// Most files that one merge reads.
     fan_in: usize,
     file_limits: IndexLimits,
+    /// All rows so far, buffered or written.
     counts: IndexCounts,
     base: RowBase,
+    /// Batches, filters and locations arrive in file order. The other sections
+    /// are sorted for each run, and the runs merged.
     batch_run: OrderedRun,
     filter_run: OrderedRun,
     operation_runs: SectionRuns,
@@ -473,7 +482,7 @@ pub enum IndexBuildError {
     /// Invalid index build resource limits.
     InvalidBuildLimits,
     #[error("one operation needs {actual} index-buffer bytes; limit is {limit}")]
-    /// One operation needs index-buffer bytes; limit is.
+    /// The rows of one operation do not fit the index buffer.
     OperationExceedsBuffer {
         #[doc = "Observed size, count, or fenced field value."]
         actual: usize,
@@ -490,7 +499,7 @@ pub enum IndexBuildError {
     /// Staging run is empty, truncated, or has the wrong width.
     InvalidRun,
     #[error("index build exceeded staging run limit {0}")]
-    /// Index build exceeded staging run limit.
+    /// The build needs more staging files than allowed.
     RunLimitExceeded(usize),
     #[error("could not allocate a unique index staging workspace")]
     /// Could not allocate a unique index staging workspace.

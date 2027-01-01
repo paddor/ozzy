@@ -367,6 +367,8 @@ fn checked(
         })
 }
 
+/// Check every sealed segment in full. Returns which of the `protected`
+/// positions they hold; the active segment must hold the others.
 async fn validate_sealed(
     access: &Access,
     root: &Path,
@@ -470,6 +472,8 @@ impl Sealed {
     }
 }
 
+/// Remove the checkpoints and indexes that interrupted builds left in
+/// `staging/`. Other names stay.
 pub(super) async fn cleanup_staging(
     access: &Access,
     root: &Path,

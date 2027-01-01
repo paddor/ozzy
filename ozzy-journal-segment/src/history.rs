@@ -35,13 +35,18 @@ impl Captured {
 struct Frozen {
     pin: Rc<Captured>,
     identity: GroupIdentity,
+    /// Writer generation at capture.
     generation: JournalGeneration,
+    /// The epoch of every captured operation.
     configuration_epoch: u64,
+    /// No captured operation has a higher view.
     promised_view: u64,
+    /// Last position that readers may see.
     through: LogPosition,
     // Physical validation still covers the whole frozen final group/segment,
     // even when a recovery snapshot stops inside that group.
     physical_through: LogPosition,
+    /// Written end of the last segment, which the manifest does not seal.
     active_seal: SealedSegment,
     decode: DecodeLimits,
     operations: OperationLimits,
@@ -79,14 +84,19 @@ impl Frozen {
 #[derive(Debug)]
 struct HistoryState {
     frozen: Frozen,
+    /// The loaded segment from its header on.
     bytes: Vec<u8>,
+    /// The operations in `bytes`, in number order.
     entries: Vec<IndexedOperation>,
+    /// Most operations that the largest captured segment can hold.
     entry_limit: usize,
+    /// What `bytes` and `entries` belong to. Without it they mean nothing.
     loaded: Option<LoadedSegment>,
     #[cfg(test)]
     full_scans: std::cell::Cell<usize>,
 }
 
+/// A checked segment: `walk` stands at its end, where new groups go on.
 #[derive(Debug)]
 struct LoadedSegment {
     index: usize,

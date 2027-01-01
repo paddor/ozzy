@@ -5,24 +5,31 @@ use super::{AppendBatchView, IndexedReadError, MessageId, Range};
 use ozzy_proto::data::Encoding;
 use ozzy_proto::layout::{self, Reader};
 
+/// Where the descriptor and the payload of one record start.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RecordStart {
     pub(super) descriptor: usize,
     pub(super) payload: usize,
 }
 
+/// Where the records of one batch lie, in the smallest form that fits them.
 #[derive(Debug)]
 pub(super) enum CachedRecords {
+    /// Raw records of one part, all with `record_bytes`.
     Uniform {
         count: usize,
         descriptor: usize,
         payload: usize,
         record_bytes: usize,
     },
+    /// Any records. `starts` has one more entry, the end of the last one.
     General {
         starts: Vec<RecordStart>,
+        /// Of all records.
         parts: usize,
     },
+    /// A compact batch: one raw part for each record, at the position of its
+    /// ID. `offsets` has one more entry, the end of the last one.
     Packed {
         ids: Vec<MessageId>,
         offsets: Vec<usize>,
@@ -30,6 +37,9 @@ pub(super) enum CachedRecords {
 }
 
 impl CachedRecords {
+    /// Walk the descriptors of `batch`. `descriptor` and `payload` are where
+    /// the first ones start: in the body, or for a producer block in the
+    /// decoded payload.
     pub(super) fn general(
         batch: &AppendBatchView<'_>,
         descriptor: usize,
@@ -99,6 +109,7 @@ impl CachedRecords {
         }
     }
 
+    /// The general descriptors of these records. A compact batch has none.
     pub(super) fn descriptor_range(&self, range: Range<usize>) -> Option<Range<usize>> {
         match self {
             Self::Uniform { descriptor, .. } => {

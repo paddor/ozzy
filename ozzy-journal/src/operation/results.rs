@@ -28,10 +28,12 @@ enum Proofs<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct AppendResults<'a> {
     logical_time: u64,
+    /// Records the producer sent: the ones stored and the duplicates.
     attempts: u32,
     stored: u32,
     run_count: u32,
     runs: Runs<'a>,
+    /// One fingerprint per duplicate, in order.
     proofs: Proofs<'a>,
 }
 
@@ -272,6 +274,8 @@ pub fn decode_append_results(
     Ok(results)
 }
 
+/// Read results as `write_results` writes them. The runs must add up to the
+/// attempts, and one fingerprint per duplicate follows them.
 pub(super) fn read_results<'a>(
     decoder: &mut Reader<'a>,
     limits: OperationLimits,

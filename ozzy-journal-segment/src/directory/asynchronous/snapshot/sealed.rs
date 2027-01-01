@@ -22,10 +22,12 @@ pub struct SealedSchedules {
 #[derive(Debug)]
 struct Captured {
     access: Access,
+    /// The `indexes` directory of the store.
     directory: PathBuf,
     sources: Vec<IndexSource>,
     limits: IndexLimits,
     chunk: usize,
+    /// `None` until the first read opens it.
     catalog: RefCell<Option<Catalog>>,
     _leases: Vec<PreparedSegmentLease>,
 }
