@@ -28,28 +28,65 @@ defaults:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    outputs:
+      only_docs: ${{ steps.scope.outputs.only_docs }}
     steps:
       - uses: actions/checkout@v7
         with:
           path: ozzy
+          fetch-depth: 2
+      # The checkout merges the pull request into its base, which is HEAD^1. A push
+      # to main always runs everything: a release needs that.
+      - id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          if ./scripts/only-docs.sh HEAD^1; then
+            echo 'only_docs=true' | tee -a "$GITHUB_OUTPUT"
+          fi
       - uses: ./ozzy/.github/actions/setup
       - run: ./scripts/test-all.sh lint
 
-  test:
+  test-part:
     needs: lint
+    if: needs.lint.outputs.only_docs != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
           path: ozzy
       - uses: ./ozzy/.github/actions/setup
-      - run: ./scripts/ozzy_cargo build --workspace --locked
-      - run: ./scripts/test-all.sh tests
+      - if: matrix.part == 1
+        run: ./scripts/ozzy_cargo build --workspace --locked
+      - run: ./scripts/test-all.sh tests ${{ matrix.part }}/3
         env:
           NEXTEST_FINAL_STATUS_LEVEL: pass
 
+  # The check that main requires. GitHub takes a skipped job for a passed one, so
+  # this one always runs, and fails unless every part passed.
+  test:
+    needs: [lint, test-part]
+    if: always()
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    env:
+      LINT: ${{ needs.lint.result }}
+      ONLY_DOCS: ${{ needs.lint.outputs.only_docs }}
+      PARTS: ${{ needs.test-part.result }}
+    steps:
+      - run: |
+          echo "lint: $LINT, only documentation: ${ONLY_DOCS:-false}, tests: $PARTS"
+          test "$LINT" = success
+          test "$PARTS" = success || test "$ONLY_DOCS" = true -a "$PARTS" = skipped
+
   msrv:
     needs: lint
+    if: needs.lint.outputs.only_docs != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -62,6 +99,7 @@ jobs:
 
   publish-check:
     needs: lint
+    if: needs.lint.outputs.only_docs != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -75,6 +113,7 @@ jobs:
 
   python:
     needs: lint
+    if: needs.lint.outputs.only_docs != 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -94,6 +133,7 @@ jobs:
 
   java:
     needs: lint
+    if: needs.lint.outputs.only_docs != 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
