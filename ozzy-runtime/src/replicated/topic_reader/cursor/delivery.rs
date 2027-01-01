@@ -88,7 +88,7 @@ impl Cursor {
             }
             Err(_) => return Err(BrokerLinkError::Response.into()),
         };
-        self.wait_from(now);
+        self.heard(now);
         let skip = match decision {
             Replayed::Ignore => return Ok(()),
             Replayed::Deliver { skip } => skip,
@@ -172,7 +172,7 @@ impl Cursor {
                 now,
             )
             .map_err(|_| BrokerLinkError::Response)?;
-        self.wait_from(now);
+        self.heard(now);
         let records = batch::held(delivery.records, delivery.payload_encoding, &frames[0]);
         match decision {
             Publication::Drop => {}

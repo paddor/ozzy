@@ -350,31 +350,45 @@ impl Cursor {
             self.renew = true;
         }
         if now >= self.due && !self.waiting_for_capacity() {
-            let opens = self.live.replay().is_some()
-                && self.selected.is_none()
-                && self.opening.is_none()
-                && self.canceling.is_none();
-            if opens {
-                self.open(links, routes, route)?;
-            }
-            if opens && self.opening.is_some() {
-                self.more = true;
-            } else {
-                routes.refresh(self.number)?;
-            }
-            self.wait_from(now);
+            self.open_or_ask(links, routes, route, now)?;
         }
         Poll::Pending
     }
 
-    /// Something was heard from the source, or asked, at `now`: look at the
-    /// route again after the refresh interval, or much later while a source
-    /// serves the cursor or has yet to answer it.
-    fn wait_from(&mut self, now: Duration) {
-        let settled =
-            self.opening.is_some() || self.selected.is_some() || self.live.replay().is_none();
-        let refreshes = if settled { SETTLED_REFRESHES } else { 1 };
-        self.due = now.saturating_add(self.refresh.saturating_mul(refreshes));
+    /// Open the replay that the cursor needs. Ask for the route if it needs
+    /// none or cannot open it yet.
+    fn open_or_ask(
+        &mut self,
+        links: &BrokerLinks,
+        routes: &TopicRoutes,
+        route: Option<RouteState>,
+        now: Duration,
+    ) -> Result<(), TopicReaderError> {
+        let opens = self.live.replay().is_some()
+            && self.selected.is_none()
+            && self.opening.is_none()
+            && self.canceling.is_none();
+        if opens {
+            self.open(links, routes, route)?;
+        }
+        if opens && self.opening.is_some() {
+            self.more = true;
+        } else {
+            routes.refresh(self.number)?;
+        }
+        self.due = now.saturating_add(self.refresh);
+        self.heard(now);
+        Ok(())
+    }
+
+    /// Something was heard from the source, or asked, at `now`. While it serves
+    /// the cursor or has yet to answer it, the next look at the route can wait
+    /// for long. A replay that has yet to be opened stays due.
+    fn heard(&mut self, now: Duration) {
+        if self.opening.is_some() || self.selected.is_some() || self.live.replay().is_none() {
+            let wait = self.refresh.saturating_mul(SETTLED_REFRESHES);
+            self.due = now.saturating_add(wait);
+        }
     }
 
     /// Whether the SDK owner ended this replay: the cursor was not read for a

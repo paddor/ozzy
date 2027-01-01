@@ -140,7 +140,7 @@ impl Cursor {
                 self.selected = Some(selected);
                 self.accepted = Some(selected);
                 self.renew = false;
-                self.wait_from(now);
+                self.heard(now);
                 Ok(())
             }
             Err(error) => {

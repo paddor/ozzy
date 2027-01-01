@@ -558,9 +558,12 @@ async fn large_links(cluster: &broker::Cluster) -> BrokerLinks {
         .unwrap()
 }
 
-/// Confirm records of these sizes on one partition.
+/// Confirm records of these sizes on one partition. One APPEND at a time: the
+/// journal writes several that wait into one group, and a lowered limit holds
+/// for that group as well.
 async fn write_sizes(links: &BrokerLinks, sizes: impl Iterator<Item = usize>) {
-    let config = SharedTopicWriterConfig::new(LARGE);
+    let mut config = SharedTopicWriterConfig::new(LARGE);
+    config.inflight_appends = 1;
     let writer = SharedTopicWriter::open(links, "orders", config, RetryPolicy::default());
     let mut writer = writer.await.unwrap();
     let mut random = ozzy_sim::random::words(1);

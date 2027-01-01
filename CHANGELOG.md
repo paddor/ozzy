@@ -74,6 +74,8 @@
   once nothing more came. It fetches the records at once now. A frame far above the
   client's limits even closed its connection for published records, which delayed
   those of all partitions of that broker.
+- A reader that missed published records no longer waits 100 ms before it fetches
+  them if it has just gone back to live delivery and the next ones came at once.
 - Records that came at the end of a segment no longer take 50 ms longer when the
   broker has just deleted an old segment. It refused them until the next segment
   was ready, and the client sent them again after a pause. They wait for the

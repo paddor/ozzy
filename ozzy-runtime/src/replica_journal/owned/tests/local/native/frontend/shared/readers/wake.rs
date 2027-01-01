@@ -558,14 +558,20 @@ async fn quiet_routes() {
     let opening = TopicReader::open(links.clone(), "orders", TopicReaderConfig::default());
     let mut reader = harness.drive(opening, true).await.unwrap();
     harness.drive(reader.subscribed(), true).await.unwrap();
-    let asked = harness.snapshots;
     let refresh = TopicReaderConfig::default().refresh;
-    for _ in 1..64 {
-        clock.advance(clock.now() + refresh).unwrap();
-        for _ in 0..20 {
+    let mut asked = 0;
+    for interval in 0..64 {
+        if interval > 0 {
+            clock.advance(clock.now() + refresh).unwrap();
+        }
+        for _ in 0..50 {
             harness.pump(true);
             assert!(futures::poll!(pin!(reader.next())).is_pending());
             tokio::task::yield_now().await;
+        }
+        if interval == 0 {
+            // Those it asked for to subscribe are answered by now.
+            asked = harness.snapshots;
         }
     }
     assert_eq!(harness.snapshots, asked);
