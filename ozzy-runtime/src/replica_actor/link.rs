@@ -4,7 +4,7 @@
 
 use super::{
     ActorConfig, ActorError, Bytes, Configuration, Message, NodeId, PeerBinding, WireLimits,
-    voter_slot, wire,
+    seat::Seat, wire,
 };
 use crate::replica_transport::{EnqueueError, ReplicaOutbox, SendClass};
 use crate::transport::Frames;
@@ -89,18 +89,17 @@ impl Link {
     /// a link to it.
     pub(super) fn ask_checkpoint(
         &mut self,
-        configuration: Configuration,
-        local: NodeId,
+        seat: Seat,
         config: &ActorConfig,
         request: wire::CheckpointRequest,
     ) -> Result<(), ActorError> {
         let source = request.source.voter;
-        let index = voter_slot(configuration, source).ok_or(RecoveryError::InvalidResponse)?;
+        let index = seat.slot(source).ok_or(RecoveryError::InvalidResponse)?;
         if self.bindings[index].is_none() {
             return Ok(());
         }
         let encoded = wire::encode_checkpoint(
-            local,
+            seat.local(),
             config.sessions[index],
             wire::CheckpointMessage::Request(request),
             &mut self.metadata,

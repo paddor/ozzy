@@ -11,10 +11,11 @@ use ozzy_replication::wire::{Control, RecoveryMessage};
 
 impl RecoveryActor {
     pub(super) fn receive(&mut self, message: &Message, now: Duration) -> Result<(), ActorError> {
-        let Some((index, binding, frames)) = self.link.route(self.configuration, message) else {
+        let Some((index, binding, frames)) = self.link.route(self.seat.configuration(), message)
+        else {
             return Ok(());
         };
-        let from = self.configuration.voters()[index];
+        let from = self.seat.voter(index);
         let Ok(decoded) = wire::decode(&frames, binding, self.link.wire_limits) else {
             return Ok(());
         };
@@ -53,7 +54,7 @@ impl RecoveryActor {
         {
             return Ok(());
         }
-        let from = self.configuration.voters()[index];
+        let from = self.seat.voter(index);
         self.recovery.receive(from, state.response)?;
         self.observe(from, state.response.scope)?;
         if self.replies[index].is_none_or(|view| state.response.scope.view > view) {
@@ -65,13 +66,13 @@ impl RecoveryActor {
 
     /// Whether `control` from `from` proves its view for this copy.
     fn authoritative(&self, from: NodeId, control: Control) -> bool {
-        let primary = self.configuration.primary(control.scope().view);
+        let primary = self.seat.primary(control.scope().view);
         match control {
             // Volatile suspicion cannot supersede a recovery attempt.
             Control::ExitView(_) => false,
             Control::Commit(_) | Control::Rest { .. } | Control::StartView(_) => from == primary,
             Control::PrepareOk { .. } | Control::RestOk { .. } | Control::DoViewChange(_) => {
-                self.local == primary
+                self.seat.local() == primary
             }
             Control::StartViewChange(_) => true,
         }

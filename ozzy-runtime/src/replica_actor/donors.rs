@@ -91,7 +91,7 @@ impl ReplicaActor {
         now: Duration,
     ) -> Result<(), ActorError> {
         let active = self.application_ready();
-        let peer = self.peer(index);
+        let peer = self.seat.voter(index);
         if request.nonvoting && !active {
             // A nonvoting primary never installs the view this copy elects.
             self.driver
@@ -130,18 +130,26 @@ impl ReplicaActor {
         }
         for (index, answer) in answers.into_iter().enumerate() {
             if let Some(answer) = answer {
-                let to = self.peer(index);
+                let to = self.seat.voter(index);
                 let Some(session) = self.session(to) else {
                     continue; // Recovery requester owns its retry schedule.
                 };
                 let (metadata, limits) = (&mut self.link.metadata, self.link.wire_limits);
                 let encoded = match answer {
-                    Answer::State(state) => {
-                        wire::encode_recovery_state(self.local, session, *state, metadata, limits)
-                    }
-                    Answer::Pending(notice) => {
-                        wire::encode_history_pending(self.local, session, notice, metadata, limits)
-                    }
+                    Answer::State(state) => wire::encode_recovery_state(
+                        self.seat.local(),
+                        session,
+                        *state,
+                        metadata,
+                        limits,
+                    ),
+                    Answer::Pending(notice) => wire::encode_history_pending(
+                        self.seat.local(),
+                        session,
+                        notice,
+                        metadata,
+                        limits,
+                    ),
                 }?;
                 self.link.offer_control(to, SendClass::Control, encoded)?;
             }
@@ -154,7 +162,7 @@ impl ReplicaActor {
         let Some(donors) = &mut self.donors else {
             return false;
         };
-        let Some(index) = super::voter_slot(self.configuration, from) else {
+        let Some(index) = self.seat.slot(from) else {
             return false;
         };
         let slot = &mut donors.slots[index];
@@ -172,7 +180,7 @@ impl ReplicaActor {
 
     pub(super) fn schedule_donor(&mut self, idle: bool) -> Result<bool, ActorError> {
         let active = self.application_ready();
-        let writes_unsettled = self.writes.unsettled() || !self.journal.settled();
+        let writes_unsettled = self.jobs.writes.unsettled() || !self.journal.settled();
         let Some(donors) = &mut self.donors else {
             return Ok(false);
         };
@@ -183,7 +191,7 @@ impl ReplicaActor {
         let authority = Authority::new(&self.driver, active);
         for delta in 0..3 {
             let index = (donors.cursor + delta) % 3;
-            let (voter, slot) = (self.configuration.voters()[index], &mut donors.slots[index]);
+            let (voter, slot) = (self.seat.voter(index), &mut donors.slots[index]);
             if !authority.upholds(slot) {
                 continue;
             }
@@ -232,7 +240,7 @@ impl ReplicaActor {
                 None
             };
             if let Some(action) = action {
-                self.pending = Some(action);
+                self.jobs.start(action);
                 donors.yield_normal = true;
                 donors.cursor = (index + 1) % 3;
                 return Ok(true);
@@ -255,7 +263,7 @@ impl ReplicaActor {
                 .held()
                 .filter(|pin| slot.request.is_none() || slot.response != Some(pin.response()))
             {
-                self.pending = Some(PendingIo::RecoveryRelease(
+                self.jobs.start(PendingIo::RecoveryRelease(
                     self.journal.release_recovery(pin)?,
                 ));
                 slot.pin = Pin::Releasing(pin);
@@ -273,7 +281,8 @@ impl ReplicaActor {
         release: bool,
     ) -> Result<(), ActorError> {
         let index = self
-            .voter_slot(pin.requester())
+            .seat
+            .slot(pin.requester())
             .ok_or_else(|| ActorError::donor_pin(pin))?;
         let slot = &mut self
             .donors
@@ -317,7 +326,7 @@ impl ReplicaActor {
         let authority = Authority::new(&self.driver, self.application_ready());
         let current = self.donors.as_ref().is_some_and(|donors| {
             donors.slots.iter().enumerate().any(|(index, slot)| {
-                self.peer(index) == to
+                self.seat.voter(index) == to
                     && authority.upholds(slot)
                     && slot.pin.held().is_some_and(|pin| {
                         pin.response().nonce == nonce
@@ -346,7 +355,7 @@ impl ReplicaActor {
         let Some(donors) = &mut self.donors else {
             return;
         };
-        let Some(index) = super::voter_slot(self.configuration, from) else {
+        let Some(index) = self.seat.slot(from) else {
             return;
         };
         let slot = &mut donors.slots[index];
@@ -376,7 +385,7 @@ impl ReplicaActor {
         if let Some(donors) = &mut self.donors {
             donors.finish_read();
         }
-        let Some((index, chunk)) = self.voter_slot(to).zip(chunk) else {
+        let Some((index, chunk)) = self.seat.slot(to).zip(chunk) else {
             return Ok(());
         };
         let authority = Authority::new(&self.driver, self.application_ready());
@@ -397,7 +406,7 @@ impl ReplicaActor {
             return Ok(());
         };
         let encoded = wire::encode_checkpoint(
-            self.local,
+            self.seat.local(),
             session,
             wire::CheckpointMessage::Chunk {
                 request: chunk.request,

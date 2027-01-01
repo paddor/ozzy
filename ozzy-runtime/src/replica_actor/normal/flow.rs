@@ -247,7 +247,7 @@ impl ReplicaActor {
         message: FlowMessage<'_>,
         now: Duration,
     ) -> Result<(), ActorError> {
-        let from = self.peer(voter);
+        let from = self.seat.voter(voter);
         if !self.application_ready() {
             return Ok(());
         }
@@ -264,7 +264,7 @@ impl ReplicaActor {
                     self.send_flow_state(voter, report, Some(probe.request_id), limit)?;
                 }
             }
-            FlowMessage::State(state) if primary == self.local => {
+            FlowMessage::State(state) if primary == self.seat.local() => {
                 self.observe_flow_state(voter, state, now)?;
             }
             // Records come through `receive_data`.
@@ -301,7 +301,7 @@ impl ReplicaActor {
             self.work.flow.key = Some(key);
             self.restart_receipt(now);
         }
-        if self.configuration.primary(snapshot.scope.view) != self.local {
+        if !self.seat.leads(snapshot.scope.view) {
             self.work
                 .receive
                 .ledger
@@ -324,7 +324,7 @@ impl ReplicaActor {
         accepted: Prefix,
         now: Duration,
     ) -> Result<(), ActorError> {
-        let to = self.peer(voter);
+        let to = self.seat.voter(voter);
         let Some(session) = self.session(to) else {
             return Ok(());
         };
@@ -360,7 +360,7 @@ impl ReplicaActor {
             return Ok(());
         };
         let encoded = wire::encode_flow_probe(
-            self.local,
+            self.seat.local(),
             session,
             probe,
             &mut self.link.metadata,

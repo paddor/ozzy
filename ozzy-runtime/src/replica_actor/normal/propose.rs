@@ -105,9 +105,8 @@ impl ReplicaActor {
             apply,
             ..Default::default()
         });
-        assert!(self.pending.is_none());
         match self.journal.turn(turn) {
-            Ok(completion) => self.pending = Some(PendingIo::Turn(completion)),
+            Ok(completion) => self.jobs.start(PendingIo::Turn(completion)),
             Err(rejected) if rejected.reason == crate::replica_journal::SubmitError::Full => {
                 // Retained backing can fill the physical backlog before the
                 // core's operation/body window fills. Keep the same validated

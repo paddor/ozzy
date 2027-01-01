@@ -18,10 +18,11 @@ use super::deadline::Earliest;
 use super::fetching::{CheckpointFetch, Repeated};
 use super::io::PendingIo;
 use super::link::Link;
+use super::seat::Seat;
 use super::status::CheckpointWait;
 use super::{
-    ActorConfig, ActorError, ActorIds, Configuration, Duration, NodeId, NormalReplica, Prefix,
-    RecoveryTiming, ReplicaDriver, Scope, SendClass, SubmitError, wire,
+    ActorConfig, ActorError, ActorIds, Duration, NormalReplica, Prefix, RecoveryTiming,
+    ReplicaDriver, Scope, SendClass, SubmitError, wire,
 };
 use crate::replica_journal::{CheckpointProgress, ReplicaJournal};
 use ozzy_proto::{GroupId, RequestId};
@@ -121,8 +122,7 @@ struct Taking {
 
 /// What a round reads of its replica, or works with.
 pub(super) struct Parts<'a> {
-    pub(super) configuration: Configuration,
-    pub(super) local: NodeId,
+    pub(super) seat: Seat,
     pub(super) config: &'a ActorConfig,
     pub(super) driver: &'a ReplicaDriver,
     pub(super) link: &'a mut Link,
@@ -135,14 +135,16 @@ pub(super) struct Parts<'a> {
 impl Parts<'_> {
     /// Ask the primary of the view for its checkpoint.
     fn ask(&mut self, request: RecoveryRequest) -> Result<(), ActorError> {
-        let primary = self.configuration.primary(request.scope.view);
-        let Some(voter) = super::voter_slot(self.configuration, primary)
+        let primary = self.seat.primary(request.scope.view);
+        let Some(voter) = self
+            .seat
+            .slot(primary)
             .filter(|&voter| self.link.bindings[voter].is_some())
         else {
             return Ok(());
         };
         let encoded = wire::encode_recovery(
-            self.local,
+            self.seat.local(),
             self.config.sessions[voter],
             request,
             &mut self.link.metadata,
@@ -261,8 +263,7 @@ impl CatchUp {
                 if let Some(image) = &mut taking.image
                     && let Some(range) = image.due(now, pace, || copy.ids.request())?
                 {
-                    copy.link
-                        .ask_checkpoint(copy.configuration, copy.local, copy.config, range)?;
+                    copy.link.ask_checkpoint(copy.seat, copy.config, range)?;
                 }
                 return Ok(());
             }

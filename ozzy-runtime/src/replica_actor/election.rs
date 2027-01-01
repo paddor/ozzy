@@ -24,7 +24,7 @@ impl ReplicaActor {
     /// donor releases, due maintenance, durability, installation, pins, then
     /// normal or election work.
     pub(super) fn schedule(&mut self, now: Duration) -> Result<(), ActorError> {
-        if self.pending.is_some() || self.journal.available_command_slots() == 0 {
+        if self.jobs.running() || self.journal.available_command_slots() == 0 {
             return Ok(());
         }
         // Core acceptance already owns these bytes. Install them before any
@@ -41,14 +41,13 @@ impl ReplicaActor {
         // The captured read owns the transfer arena. Normal appends use their
         // own arenas; election/installation waits for its fenced return, but
         // not for memory.
-        if !self.application_ready()
-            && let Some(replay) = &mut self.pending_replay
-        {
-            let Some(buffer) = replay.give_up() else {
+        if !self.application_ready() {
+            if self.jobs.reads_replay() {
                 return Ok(());
-            };
-            self.pending_replay = None;
-            self.arenas.recycle(buffer)?;
+            }
+            if let Some(buffer) = self.jobs.give_up_replay() {
+                self.arenas.recycle(buffer)?;
+            }
         }
         if self.schedule_release(now)? || self.schedule_held_load(now)? {
             return Ok(());
@@ -106,7 +105,7 @@ impl ReplicaActor {
             self.more_work = true;
             return Ok(MaintenanceTurn::Continue);
         }
-        if self.writes.unsettled() {
+        if self.jobs.writes.unsettled() {
             return Ok(MaintenanceTurn::Stop);
         }
         if self.work.sync.needed {
@@ -120,7 +119,7 @@ impl ReplicaActor {
             return Ok(MaintenanceTurn::Continue);
         }
         self.retention_round(now)?;
-        Ok(if self.pending.is_some() {
+        Ok(if self.jobs.running() {
             MaintenanceTurn::Stop
         } else if self.maintenance.foreground_due {
             // A waiting proposal goes first on the next round. No journal
@@ -135,12 +134,12 @@ impl ReplicaActor {
     /// Persist what election evidence needs before a promise. `true` when
     /// scheduling stops here.
     fn schedule_durability(&mut self, now: Duration) -> Result<bool, ActorError> {
-        if self.writes.unsettled() && !self.application_ready() {
+        if self.jobs.writes.unsettled() && !self.application_ready() {
             return Ok(true);
         }
         // Unsynchronized writes are not durable election evidence. After the
         // background lane drains, synchronize the old view before its promise.
-        if (self.driver.election_needs_sync() && !self.writes.syncing())
+        if (self.driver.election_needs_sync() && !self.jobs.writes.syncing())
             || (self.work.sync.needed && self.driver.normal().is_none())
         {
             self.schedule_sync()?;
@@ -153,7 +152,8 @@ impl ReplicaActor {
             if self.catch_up.shortage.holds_manifest(now) {
                 return Ok(true);
             }
-            self.pending = Some(PendingIo::Promise(self.journal.persist_promise(ticket)?));
+            self.jobs
+                .start(PendingIo::Promise(self.journal.persist_promise(ticket)?));
             return Ok(true);
         }
         Ok(false)
@@ -165,7 +165,7 @@ impl ReplicaActor {
         let Some(offer) = self.catch_up.offer() else {
             return Ok(false);
         };
-        if self.work.sync.needed && !self.writes.syncing() {
+        if self.work.sync.needed && !self.jobs.writes.syncing() {
             self.schedule_sync()?;
         }
         if self.disk_pending() || !self.journal.settled() {
@@ -233,11 +233,12 @@ impl ReplicaActor {
             // publication has not been submitted. Stop fetching the abandoned
             // source; retain old durable promises.
             self.transfer = None;
-            self.pending = Some(PendingIo::Abort(self.journal.abort_installation(*ticket)?));
+            self.jobs
+                .start(PendingIo::Abort(self.journal.abort_installation(*ticket)?));
         } else if !self.catch_up.stages_log() {
             // The checkpoint comes first.
         } else if staged == ticket.accepted() {
-            self.pending = Some(PendingIo::Finish(
+            self.jobs.start(PendingIo::Finish(
                 self.journal.finish_installation(*ticket)?,
             ));
         } else if self.transfer.is_none() && !self.schedule_bridge()? {
@@ -269,7 +270,7 @@ impl ReplicaActor {
         let Some(step) = self.pin.next(self.driver.scope()) else {
             return Ok(false);
         };
-        self.pending = Some(match step {
+        self.jobs.start(match step {
             PinStep::Release(old) => PendingIo::Release(self.journal.release_history(old)?),
             PinStep::Capture(source) => PendingIo::Capture(self.journal.capture_history(source)?),
         });
@@ -291,12 +292,12 @@ impl ReplicaActor {
                 if cleaning {
                     return Ok(());
                 }
-                self.pending = Some(PendingIo::Activate(
+                self.jobs.start(PendingIo::Activate(
                     self.journal.activate_installed(ticket)?,
                 ));
             }
         }
-        if self.pending.is_none() {
+        if !self.jobs.running() {
             if self.application_ready() {
                 self.schedule_normal(now, hold)?;
             } else {
@@ -307,7 +308,7 @@ impl ReplicaActor {
                 if let Some((from, request)) = missed {
                     self.serve(from, request)?;
                 }
-                if self.pending.is_none() {
+                if !self.jobs.running() {
                     self.schedule_donor(true)?;
                 }
             }
@@ -339,7 +340,7 @@ impl ReplicaActor {
         let resumption = self.catch_up.resumption(ticket, now);
         match resumption {
             // The view of a primary without room ends.
-            Resumption::Due if self.primary() == self.local => return Ok(()),
+            Resumption::Due if self.leads() => return Ok(()),
             Resumption::Later => return Ok(()),
             Resumption::Due => {
                 self.driver.resume_installation(*ticket, now)?;
@@ -353,7 +354,7 @@ impl ReplicaActor {
             resumption == Resumption::Due || self.catch_up.begins(&self.config.timing, now)
         };
         if begins {
-            self.pending = Some(PendingIo::Begin(
+            self.jobs.start(PendingIo::Begin(
                 self.journal
                     .begin_installation(*ticket, self.config.installation)?,
             ));
@@ -371,7 +372,7 @@ impl ReplicaActor {
                 None
             })
         };
-        let admitted = if self.primary() == self.local {
+        let admitted = if self.leads() {
             self.driver
                 .select(&mut get)
                 .and_then(|_| self.driver.begin_install(None, generation, |_, _| None))
@@ -389,7 +390,7 @@ impl ReplicaActor {
             Ok(ticket) => {
                 self.start = None;
                 self.staged = None;
-                self.pending = Some(PendingIo::Begin(
+                self.jobs.start(PendingIo::Begin(
                     self.journal
                         .begin_installation(ticket, self.config.installation)?,
                 ));
@@ -555,7 +556,7 @@ impl ReplicaActor {
             self.transfer = Some(transfer.again(now.saturating_add(self.config.timing.retransmit)));
             self.arenas.recycle(buffer)?;
         } else {
-            self.pending = Some(PendingIo::Chunk(
+            self.jobs.start(PendingIo::Chunk(
                 self.journal
                     .install_chunk(ticket, buffer)
                     .map_err(|rejected| rejected.reason)?,

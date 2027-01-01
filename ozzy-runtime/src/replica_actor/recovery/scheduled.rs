@@ -4,11 +4,10 @@ mod sessions;
 
 use super::{ActorError, ActorStatus, Outcome, RecoveryActor, SharedStatus, Transition};
 use crate::replica_actor::HistoryReason;
-use crate::replica_actor::{ScheduleError, ScheduledReplica};
+use crate::replica_actor::{ScheduleError, ScheduledReplica, seat::Seat};
 use futures::{FutureExt, future::LocalBoxFuture};
 use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{LinkSessionId, NodeId, PartitionIncarnation, directory::RouteState};
-use ozzy_replication::Configuration;
 use sessions::{set_session, switch_session};
 use std::{
     task::{Context, Poll},
@@ -27,8 +26,7 @@ enum Phase {
 /// broker must install normal services before polling the returned replica.
 pub struct ScheduledRecovery {
     phase: Phase,
-    configuration: Configuration,
-    local: NodeId,
+    seat: Seat,
     sessions: [LinkSessionId; 3],
     status: SharedStatus,
     owner: Option<crate::memory::Owner>,
@@ -40,7 +38,7 @@ pub struct ScheduledRecovery {
 impl std::fmt::Debug for ScheduledRecovery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScheduledRecovery")
-            .field("configuration", &self.configuration)
+            .field("seat", &self.seat)
             .field("status", &self.status.get())
             .field("active", &self.active)
             .finish_non_exhaustive()
@@ -52,8 +50,7 @@ impl ScheduledRecovery {
     /// Bind the empty transfer arena to a destination allowance before polling.
     pub fn new(actor: RecoveryActor) -> Self {
         Self {
-            configuration: actor.configuration,
-            local: actor.local,
+            seat: actor.seat,
             sessions: actor.config.sessions,
             status: actor.status.clone(),
             phase: Phase::Active(Box::new(actor)),
@@ -98,11 +95,14 @@ impl ScheduledRecovery {
     }
 
     pub(in crate::replica_actor) fn native_identity(&self) -> (NodeId, ozzy_proto::append::Policy) {
-        (self.local, ozzy_proto::append::Policy::QuorumDurable)
+        (self.seat.local(), ozzy_proto::append::Policy::QuorumDurable)
     }
 
     pub(in crate::replica_actor) fn authority_hint(&self) -> ozzy_proto::nack::AuthorityHint {
-        crate::replica_actor::response::authority_hint(self.configuration, self.status().scope)
+        crate::replica_actor::response::authority_hint(
+            self.seat.configuration(),
+            self.status().scope,
+        )
     }
 
     pub(in crate::replica_actor) fn route_state(
@@ -114,7 +114,7 @@ impl ScheduledRecovery {
             group: scope.group_id,
             config_epoch: scope.configuration_epoch,
             partition,
-            members: (*self.configuration.voters()).into(),
+            members: (*self.seat.configuration().voters()).into(),
             view: scope.view,
             leader: None,
         }
@@ -124,7 +124,7 @@ impl ScheduledRecovery {
         let scope = self.status().scope;
         if route.group != scope.group_id
             || route.config_epoch != scope.configuration_epoch
-            || route.members.as_ref() != self.configuration.voters()
+            || route.members.as_ref() != self.seat.configuration().voters()
         {
             return false;
         }
@@ -234,10 +234,8 @@ impl ScheduledRecovery {
         self.phase = Phase::Stopped;
         self.phase = match result? {
             Transition::Retry(mut actor) => {
-                for (slot, session) in self.sessions.iter().copied().enumerate() {
-                    if self.configuration.voters()[slot] != self.local {
-                        set_session(&mut actor, slot, session, Duration::ZERO)?;
-                    }
+                for (slot, _) in self.seat.peers() {
+                    set_session(&mut actor, slot, self.sessions[slot], Duration::ZERO)?;
                 }
                 if let Some(owner) = &self.owner {
                     actor
@@ -252,8 +250,8 @@ impl ScheduledRecovery {
             Transition::Normal(actor) => {
                 let prior = actor.config.sessions;
                 let mut actor = ScheduledReplica::new(*actor);
-                for (slot, &peer) in self.configuration.voters().iter().enumerate() {
-                    if peer == self.local || prior[slot] == self.sessions[slot] {
+                for (slot, peer) in self.seat.peers() {
+                    if prior[slot] == self.sessions[slot] {
                         continue;
                     }
                     switch_session(&mut actor, peer, prior[slot], self.sessions[slot], now)

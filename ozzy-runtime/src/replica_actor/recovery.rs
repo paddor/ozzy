@@ -8,9 +8,10 @@ mod scheduled;
 pub use scheduled::ScheduledRecovery;
 
 use super::fetching::{CheckpointFetch, Repeated};
+use super::seat::Seat;
 use super::{
-    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, CheckpointWait, Configuration,
-    Duration, NodeId, Prefix, ReplicaActor, Scope, SharedStatus,
+    ActorConfig, ActorError, ActorIds, ActorStatus, AppendBuffer, CheckpointWait, Duration, NodeId,
+    Prefix, ReplicaActor, Scope, SharedStatus,
 };
 use crate::replica_journal::{
     JournalCompletion, JournalError, OwnedRecoveryGenerations, PublishedRecovery, ReceivedChunk,
@@ -133,8 +134,7 @@ enum Transition {
 /// this actor never formats a missing path or overwrites an existing voter.
 #[derive(Debug)]
 pub struct RecoveryActor {
-    configuration: Configuration,
-    local: NodeId,
+    seat: Seat,
     config: ActorConfig,
     timing: RecoveryTiming,
     journal: ShardRecoveringJournal,
@@ -206,8 +206,7 @@ impl RecoveryActor {
             Repeated::new(request, timing)
         });
         Ok(Self {
-            configuration,
-            local,
+            seat: Seat::new(configuration, local),
             config,
             timing,
             journal,

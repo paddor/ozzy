@@ -6,7 +6,7 @@ use super::link::Link;
 use super::{
     ActorConfig, ActorError, ActorIds, ActorStatus, Duration, JournalGeneration, LogSource,
     NormalReplica, PipelineLimits, Prefix, ReplicaActor, ReplicaDriver, Scope, ingress,
-    maintenance, normal,
+    maintenance, normal, seat::Seat,
 };
 use crate::replica_journal::{AppendBuffer, JournalStartup, ReplicaJournal};
 use std::cell::Cell;
@@ -21,7 +21,7 @@ impl ReplicaActor {
         self.driver.shrink();
         self.work.shrink();
         self.ingress.shrink();
-        self.writes.shrink();
+        self.jobs.writes.shrink();
         self.arenas.shrink();
     }
 
@@ -78,8 +78,7 @@ impl ReplicaActor {
             catch_up: super::catch_up::CatchUp::new(&config.timing),
             donors: None,
             more_work: false,
-            configuration,
-            local,
+            seat: Seat::new(configuration, local),
             config: *config,
             status: initial_status(&driver),
             pin: super::election::ElectionPin::wanting(driver.scope(), source),
@@ -88,10 +87,7 @@ impl ReplicaActor {
             journal,
             payload: Vec::new(),
             arenas: super::arenas::Arenas::new(buffer),
-            pending: None,
-            pending_replay: None,
-            writes: super::io::Writes::default(),
-            storage: super::io::StorageProgress::default(),
+            jobs: super::io::Jobs::default(),
             promise: None,
             start: None,
             lookup: Lookup::default(),

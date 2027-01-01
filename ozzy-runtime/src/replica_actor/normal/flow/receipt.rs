@@ -57,11 +57,11 @@ impl ReplicaActor {
         {
             return Ok(());
         }
-        let primary = self.configuration.primary(report.channel.scope.view);
-        if primary == self.local {
+        let primary = self.seat.primary(report.channel.scope.view);
+        if primary == self.seat.local() {
             return Ok(());
         }
-        let voter = self.voter_slot(primary).ok_or_else(no_channel)?;
+        let voter = self.seat.slot(primary).ok_or_else(no_channel)?;
         self.send_flow_state(voter, report, None, None)?;
         self.work.flow.published = Some(report);
         self.work.flow.peer_data = false;
@@ -75,7 +75,7 @@ impl ReplicaActor {
         request_id: Option<ozzy_proto::RequestId>,
         repair_limit: Option<ozzy_replication::OpNumber>,
     ) -> Result<(), ActorError> {
-        let to = self.peer(voter);
+        let to = self.seat.voter(voter);
         let Some(session) = self.session(to) else {
             return Ok(());
         };
@@ -86,7 +86,7 @@ impl ReplicaActor {
         };
         crate::profiling::event(crate::profiling::Event::ReplicaReceipt);
         let encoded = wire::encode_flow_state(
-            self.local,
+            self.seat.local(),
             session,
             state,
             &mut self.link.metadata,

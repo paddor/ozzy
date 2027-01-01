@@ -18,7 +18,7 @@ impl ReplicaActor {
         if !self.application_ready()
             || positions.ticket.scope() != self.driver.scope()
             || request.scope != self.driver.scope()
-            || self.configuration.primary(request.scope.view) != self.local
+            || !self.seat.leads(request.scope.view)
             || !current
         {
             return Ok(());
@@ -42,7 +42,7 @@ impl ReplicaActor {
         let Some(buffer) = self.arenas.take() else {
             return Ok(());
         };
-        self.pending = Some(PendingIo::Fetch(
+        self.jobs.start(PendingIo::Fetch(
             self.journal
                 .fetch_history(request, buffer)
                 .map_err(|rejected| rejected.reason)?,
@@ -62,7 +62,7 @@ impl ReplicaActor {
             return Ok(());
         };
         let encoded = wire::encode_history_retired(
-            self.local,
+            self.seat.local(),
             session,
             wire::HistoryRetired {
                 scope,
@@ -86,7 +86,7 @@ impl ReplicaActor {
         }
         let behind = match notice.fence {
             wire::HistoryFence::Receive(epoch) => {
-                let told = from == self.configuration.primary(notice.scope.view)
+                let told = from == self.seat.primary(notice.scope.view)
                     && self.work.receive.ledger.report().channel.epoch == epoch;
                 let accepted = (self.driver.normal().filter(|_| told))
                     .map(|normal| normal.snapshot().accepted.op);
@@ -100,7 +100,7 @@ impl ReplicaActor {
             }
             wire::HistoryFence::Fetch(id) => self.retired_transfer(from, id, notice)?,
         };
-        if behind && self.primary() == self.local {
+        if behind && self.leads() {
             // Nobody offers a checkpoint to the primary of the view.
             self.driver.step_down(from, now)?;
         } else if behind {
@@ -135,7 +135,7 @@ impl ReplicaActor {
         {
             // The view went on without this copy, and the source retired all
             // that the view started with. Only a checkpoint bridges that gap.
-            return Ok(self.primary() != self.local);
+            return Ok(!self.leads());
         }
         let TransferPurpose::Lookup { op, .. } = transfer.purpose else {
             return self.retired_other(&transfer, notice);
@@ -233,7 +233,7 @@ impl ReplicaActor {
         if self.lookup.contradicted(request.source) {
             // Its checkpoint would replace the log of a backup as a whole. A
             // primary has nothing to expect from it in any view.
-            return Ok(self.primary() != self.local);
+            return Ok(!self.leads());
         }
         // No local log leads to the history after a checkpoint.
         let covered = ticket.anchor().is_none() && self.pin.reaches(notice.before.op);

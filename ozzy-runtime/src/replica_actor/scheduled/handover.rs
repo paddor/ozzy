@@ -53,13 +53,13 @@ impl ScheduledReplica {
         target: NodeId,
     ) -> Result<(), HandoverError> {
         let actor = &self.actor;
-        if !actor.application_ready() || actor.primary() != actor.local {
+        if !actor.application_ready() || !actor.leads() {
             return Err(HandoverError::NotLeader);
         }
         if self.handover.is_some() {
             return Err(HandoverError::Busy);
         }
-        if target == actor.local || actor.voter_slot(target).is_none() {
+        if actor.seat.peer_slot(target).is_none() {
             return Err(HandoverError::Target);
         }
         let connected = |session: ozzy_proto::LinkSessionId| session.as_bytes() != &[0; 16];

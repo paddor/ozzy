@@ -5,7 +5,7 @@ use std::time::Duration;
 /// When storage last completed something for a partition, or had no work for
 /// it. The driver takes a role from storage that has work and stands still.
 #[derive(Debug, Default)]
-pub(in crate::replica_actor) struct StorageProgress {
+pub(super) struct StorageProgress {
     /// From the first round.
     at: Option<Duration>,
     /// The storage lane's completed jobs at the last round.
@@ -37,7 +37,7 @@ impl StorageProgress {
 
     /// Whether the lane, with `jobs` completed by now, did any since the last
     /// round.
-    pub(in crate::replica_actor) const fn moved(&self, jobs: u64) -> bool {
+    pub(super) const fn moved(&self, jobs: u64) -> bool {
         jobs != self.jobs
     }
 }

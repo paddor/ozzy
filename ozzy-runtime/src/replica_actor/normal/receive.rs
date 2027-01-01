@@ -298,7 +298,7 @@ impl ReplicaActor {
             return Ok(Some((self.driver.begin_validation()?, buffer)));
         }
         assert!(self.work.receive.flight.is_none());
-        if self.writes.syncing() && self.work.coalescing(self.config.sync_batch_target) {
+        if self.jobs.writes.syncing() && self.work.coalescing(self.config.sync_batch_target) {
             return Ok(None);
         }
         let ticket = self.driver.begin_validation()?;

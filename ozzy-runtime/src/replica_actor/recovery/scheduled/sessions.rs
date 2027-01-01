@@ -39,12 +39,7 @@ impl ScheduledRecovery {
         now: Duration,
     ) -> Result<bool, ScheduleError> {
         self.observe(now)?;
-        let slot = self
-            .configuration
-            .voters()
-            .iter()
-            .position(|node| *node == peer && peer != self.local)
-            .ok_or(ScheduleError::Binding)?;
+        let slot = self.seat.peer_slot(peer).ok_or(ScheduleError::Binding)?;
         let current = self.sessions[slot];
         if current == replacement {
             return Ok(false);
@@ -67,11 +62,7 @@ impl ScheduledRecovery {
     }
 
     pub(super) fn session(&self, peer: NodeId) -> Option<LinkSessionId> {
-        let slot = self
-            .configuration
-            .voters()
-            .iter()
-            .position(|node| *node == peer)?;
+        let slot = self.seat.slot(peer)?;
         (self.sessions[slot].as_bytes() != &[0; 16]).then_some(self.sessions[slot])
     }
 }
@@ -98,12 +89,12 @@ pub(super) fn set_session(
     session: LinkSessionId,
     now: Duration,
 ) -> Result<(), ActorError> {
-    let peer = actor.configuration.voters()[slot];
+    let peer = actor.seat.voter(slot);
     actor.config.sessions[slot] = session;
     actor.link.bindings[slot] = if session.as_bytes() == &[0; 16] {
         None
     } else {
-        Some(PeerBinding::new(actor.configuration, peer, session)?)
+        Some(PeerBinding::new(actor.seat.configuration(), peer, session)?)
     };
     actor.link.discard(peer);
     actor.requests[slot].hasten(now);
