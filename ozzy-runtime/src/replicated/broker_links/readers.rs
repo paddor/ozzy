@@ -79,6 +79,7 @@ impl ReaderLinkLimits {
             .checked_add(receive.envelope.max_metadata_bytes.checked_add(256)?)?
             .checked_add(std::mem::size_of::<Result<driver::Reply, BrokerLinkError>>())?
             .checked_add(32768 + 2 * self.queue_messages * size_of::<Message>())?;
+        // A SUB may receive larger ones, which the driver drops at once.
         let transport = message
             .checked_add(4096)?
             .checked_mul(self.queue_messages)?

@@ -350,8 +350,8 @@ pub(crate) fn native_limits(checked: &CheckedConfig) -> Result<DataLimits, Start
         })?;
     Ok(DataLimits {
         envelope: ozzy_proto::EnvelopeLimits {
-            max_metadata_bytes: 64 * 1024,
             max_payload_bytes: payload,
+            ..ozzy_proto::EnvelopeLimits::PUBLICATION
         },
         max_records: records,
         max_parts: records,

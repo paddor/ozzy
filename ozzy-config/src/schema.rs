@@ -316,7 +316,7 @@ pub(crate) const fn default_producer_idle() -> u64 {
 }
 
 /// Maximum configured broker APPEND message and canonical body size.
-pub const MAX_APPEND_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_APPEND_BYTES: u64 = ozzy_proto::EnvelopeLimits::PUBLICATION.max_payload_bytes as u64;
 
 /// Upper bound on `limits.max_clients`.
 pub const MAX_CLIENTS: usize = 4096;

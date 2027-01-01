@@ -71,7 +71,9 @@
 - Records no longer reach a reader up to two seconds late because the brokers
   published them in a frame with more records or bytes than the reader's client
   takes at a time. The reader dropped such a frame without a word and noticed only
-  once nothing more came. It fetches the records at once now.
+  once nothing more came. It fetches the records at once now. A frame far above the
+  client's limits even closed its connection for published records, which delayed
+  those of all partitions of that broker.
 - Records that came at the end of a segment no longer take 50 ms longer when the
   broker has just deleted an old segment. It refused them until the next segment
   was ready, and the client sent them again after a pause. They wait for the

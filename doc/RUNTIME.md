@@ -288,7 +288,8 @@ Scalar failures use caller-owned output storage, including on virtual threads.
   the silence, took more messages.
 - A publication that finds the reader's own inbox full returns it to replay
   at once, and so does one with more records or bytes than the client's receive
-  limits. Any other lost publication shows as a gap when the next one comes,
+  limits. The SUB itself accepts the largest APPEND a topic may have: OMQ closes
+  the connection for a message above its limit. Any other lost publication shows as a gap when the next one comes,
   or as the silence after it.
 - Going live cancels only the replay stream, so the grant and the SUBSCRIBE
   stay. An acceptance after a reset or a quiet refresh renews the SUBSCRIBE,

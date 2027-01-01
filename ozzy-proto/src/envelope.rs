@@ -90,6 +90,15 @@ pub struct EnvelopeLimits {
     pub max_payload_bytes: usize,
 }
 
+impl EnvelopeLimits {
+    /// The largest frames that any broker publishes: those of a topic with the
+    /// largest APPENDs.
+    pub const PUBLICATION: Self = Self {
+        max_metadata_bytes: 64 * 1024,
+        max_payload_bytes: 8 * 1024 * 1024,
+    };
+}
+
 impl Default for EnvelopeLimits {
     fn default() -> Self {
         Self {

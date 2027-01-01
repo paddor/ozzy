@@ -385,7 +385,10 @@ async fn a_live_reader_fetches_publications_that_are_too_large_for_it() {
     };
     let mut smaller_frames = limits;
     smaller_frames.envelope.max_payload_bytes = limits.max_record_bytes;
-    for reader in [fewer_records, smaller_frames] {
+    // OMQ would refuse a whole message of the writer's size.
+    let mut smaller_messages = smaller_frames;
+    smaller_messages.envelope.max_metadata_bytes = 1024;
+    for reader in [fewer_records, smaller_frames, smaller_messages] {
         tokio::time::timeout(Duration::from_secs(20), fetches_too_large(reader))
             .await
             .unwrap();
