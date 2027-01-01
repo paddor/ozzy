@@ -111,7 +111,7 @@ keyless partition.
 - A partial reply keeps its request slot until all its records confirm.
 - Batching never changes retry identity.
 
-`SharedTopicWriterConfig::new` sets one outstanding APPEND per partition and a
+`SharedTopicWriterConfig::new` sets four outstanding APPENDs per partition and a
 64 KiB target.
 
 - Per-partition intake bounds add up over a producer's partitions.

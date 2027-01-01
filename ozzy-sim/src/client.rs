@@ -666,7 +666,7 @@ pub fn links_config(
             writers: 32,
             requests: 32,
             records: 32 * limits.max_records,
-            bytes: (256 * 1024 * 1024).max(2048 * limits.envelope.max_payload_bytes),
+            bytes: (1024 * 1024 * 1024).max(2048 * limits.envelope.max_payload_bytes),
         }),
         maximum_partitions: partitions,
         reader: Some(reader),

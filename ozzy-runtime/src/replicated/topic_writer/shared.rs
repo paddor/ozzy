@@ -44,7 +44,8 @@ pub struct SharedTopicWriterConfig {
     /// default of 1, [`SharedTopicWriter::try_clone`] fails.
     pub max_producers: usize,
     /// APPEND requests awaiting confirmation per partition, 1 to 64. Only full
-    /// batches and flushes use more than one. Default: 1.
+    /// batches and flushes use more than one, so this matters to a partition
+    /// that gets a batch sooner than it confirms one. Default: 4.
     pub inflight_appends: usize,
     /// Admitted, unconfirmed payload bytes one producer handle may hold across
     /// all partitions; `send` waits for confirmations beyond it. A record larger
@@ -95,7 +96,7 @@ impl SharedTopicWriterConfig {
         .reservation(reply_metadata_bytes)
     }
 
-    /// Zero intentional delay, adaptive compression, one caller, one request.
+    /// Zero intentional delay, adaptive compression, one caller, four requests.
     /// Callers choose finite request limits compatible with their memory budget.
     pub fn new(limits: DataLimits) -> Self {
         Self {
@@ -103,7 +104,7 @@ impl SharedTopicWriterConfig {
             compress_payloads: true,
             batch_target_bytes: (64 * 1024).min(limits.envelope.max_payload_bytes),
             max_producers: 1,
-            inflight_appends: 1,
+            inflight_appends: 4,
             pending_bytes: None,
         }
     }

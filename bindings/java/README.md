@@ -162,7 +162,7 @@ public API has Javadoc.
 - Canceling a future frees its handle. It never withdraws an admitted record.
 - `Capacity` defaults to one producer and one consumer per client. Raise it
   for more open handles.
-- `Batching` defaults to one 64 KiB APPEND in flight per partition. For
+- `Batching` defaults to four 64 KiB APPENDs in flight per partition. For
   throughput, raise its target and `inflightAppends` (up to 64), and for small
   records `Limits.records` (1,024 by default, at most 2,048). Full batches go out
   while earlier ones await confirmation.

@@ -35,6 +35,12 @@
 
 ### Changed
 
+- Producers keep up to four APPENDs in flight per partition by default, where it was
+  one. That capped a partition at one 64 KiB batch per confirmation, which was about
+  180 MB/s on one machine and is less over a network. One Python thread now writes
+  twice as many records of 1,000 bytes. Memory use stays the same, but a writer
+  reserves more of its links' budget: an `AppendLinkLimits` sized by hand, without
+  `link_reservation`, can be too small now.
 - Producers take less CPU under load. A record that joins a partial batch no longer
   wakes the SDK thread, which can send that batch only once it is full or an earlier
   one is confirmed.

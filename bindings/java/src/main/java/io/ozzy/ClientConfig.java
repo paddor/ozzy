@@ -143,8 +143,8 @@ public record ClientConfig(
      * all its partitions: {@code send} waits for confirmations beyond it, so a saturated client
      * holds a short queue instead of a long one.
      *
-     * <p>For throughput, raise the target and the APPENDs in flight, and with a higher target
-     * {@link Limits#records()} if records are small.
+     * <p>For throughput, raise the target, and with it {@link Limits#records()} if records are
+     * small. More APPENDs in flight help a partition that gets a batch sooner than it confirms one.
      *
      * @param targetBytes uncompressed APPEND payload target; a larger record goes alone
      * @param inflightAppends APPENDs awaiting confirmation per partition, 1 to 64
@@ -152,9 +152,9 @@ public record ClientConfig(
      *     partition only. A record larger than this still goes, once nothing else is pending
      */
     public record Batching(int targetBytes, int inflightAppends, long pendingBytes) {
-        /** Use a 64 KiB target, one APPEND in flight, and per-partition bounds only. */
+        /** Use a 64 KiB target, four APPENDs in flight, and per-partition bounds only. */
         public Batching() {
-            this(65536, 1);
+            this(65536, 4);
         }
 
         /**
