@@ -372,10 +372,7 @@ async fn a_command_leaves_a_broker_that_hangs_alone() {
     let works = "inproc://ozzy-pretended-working";
     pretend(&context, hangs, |_| None).await;
     pretend(&context, works, |request| match request {
-        Request::Version => Some(Reply::Version {
-            protocol: ozzy_proto::VERSION,
-            release: "1.2.3".into(),
-        }),
+        Request::Version => Some(Reply::version()),
         Request::Topics => Some(Reply::refused(RefusalKind::NotAllowed, "not allowed")),
         Request::DeleteGroup { .. } => Some(Reply::GroupDeleted(Some(WORKERS))),
         other => panic!("{other:?}"),

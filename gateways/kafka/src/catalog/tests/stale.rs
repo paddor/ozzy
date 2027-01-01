@@ -23,6 +23,7 @@ impl Behind {
         let (id, request) = decode_request(&message.iter().next().unwrap()).unwrap();
         let listed = self.ids.get(self.deleted.len()).copied();
         let reply = match request {
+            Request::Version => Reply::version(),
             Request::Topics => {
                 let events =
                     listed.map(|id| row("events", id, TopicOrigin::Created, TopicState::Ready, 1));
