@@ -136,7 +136,7 @@ async fn compact_pending_handles_preserve_writer_identity_after_owner_drop() {
 #[test]
 fn startup_rejects_invalid_identity_bounds_and_sequence_exhaustion() {
     let valid = config(4, 8);
-    assert!(valid.parameters_with_local_group(false).is_ok());
+    assert!(valid.validate(false).is_ok());
     for invalid in [
         WriterConfig {
             inflight_appends: 0,
@@ -179,7 +179,7 @@ fn startup_rejects_invalid_identity_bounds_and_sequence_exhaustion() {
         },
     ] {
         assert!(matches!(
-            invalid.parameters_with_local_group(false),
+            invalid.validate(false),
             Err(WriterError::Configuration)
         ));
     }

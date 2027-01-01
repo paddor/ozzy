@@ -51,7 +51,6 @@ pub(crate) fn validate_stream_request(
     validate_request(
         source,
         request.replacement,
-        &[],
         SuffixReplacementLimits {
             max_operations: limits.max_group_operations,
             max_body_bytes: limits.max_group_body_bytes,

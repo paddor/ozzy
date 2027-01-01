@@ -22,9 +22,7 @@ mod resolved;
 pub use resolved::{ResolvedAppendView, append_resolved_wire_record_batch, decode_resolved_append};
 mod view;
 pub use append_encoder::{AppendHeader, ValidatedWireAppend, WireBatch, append_wire_record_batch};
-pub use append_pack::{
-    AppendPackResult, AppendPackScratch, pack_append_payload, pack_validated_wire_append_payload,
-};
+pub use append_pack::{AppendPackResult, AppendPackScratch, pack_append_payload};
 pub use output::OperationOutput;
 pub use records::{AppendRecordList, RecordIter, RecordParts, RecordRef};
 pub use view::{

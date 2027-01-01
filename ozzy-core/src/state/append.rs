@@ -1,8 +1,8 @@
 //! Append admission for materialized records and validated metadata.
 
 use super::{
-    AppendCursor, CanonicalState, IdentityClaim, Mutation, Offset, PartitionIncarnation,
-    ProducerSequence, StateError, TransitionPlan, require_id,
+    AppendCursor, CanonicalState, Mutation, Offset, PartitionIncarnation, ProducerSequence,
+    StateError, TransitionPlan, require_id,
 };
 use ahash::AHashSet as HashSet;
 use ozzy_journal::operation::{
@@ -56,17 +56,13 @@ impl CanonicalState {
         )
     }
 
-    pub(super) fn prepare_append(
-        &self,
-        value: &Append<'_>,
-    ) -> Result<(Mutation, Vec<IdentityClaim>), StateError> {
+    pub(super) fn prepare_append(&self, value: &Append<'_>) -> Result<Mutation, StateError> {
         if value.batches.is_empty() {
             return Err(StateError::MalformedBody(
                 "append must contain at least one batch",
             ));
         }
         let mut cursors = SmallVec::with_capacity(value.batches.len());
-        let claims = Vec::new();
         let mut partitions = HashSet::new();
         for batch in &value.batches {
             if batch.records.is_empty() {
@@ -98,7 +94,7 @@ impl CanonicalState {
             cursors.push(cursor);
         }
         self.plan_retry_spans(&mut cursors)?;
-        Ok((Mutation::Append(cursors), claims))
+        Ok(Mutation::Append(cursors))
     }
 
     /// Validate schema-checked append metadata without materializing records.

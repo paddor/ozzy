@@ -66,7 +66,7 @@ pub(in crate::operation) fn read_descriptor_head(
         1 => ozzy_proto::data::Encoding::Lz4 {
             decoded_bytes: decoder.u32()?,
         },
-        _ => return Err(OperationCodecError::EmptyRecordParts),
+        _ => return Err(OperationCodecError::InvalidRecordEncoding),
     };
     Ok(DescriptorHead {
         id,
@@ -114,11 +114,11 @@ fn walk_append_descriptors(
         } = read_descriptor_head(decoder)?;
         nonzero_message_ids &= id != [0; 16];
         all_raw &= encoding == ozzy_proto::data::Encoding::Raw;
-        if !encoding.validate(part_count, limits.max_parts, limits.max_payload_bytes) {
-            return Err(OperationCodecError::EmptyRecordParts);
-        }
         if part_count == 0 {
             return Err(OperationCodecError::EmptyRecordParts);
+        }
+        if !encoding.validate(part_count, limits.max_parts, limits.max_payload_bytes) {
+            return Err(OperationCodecError::InvalidRecordEncoding);
         }
         totals.add_parts(part_count)?;
         for _ in 0..part_count {

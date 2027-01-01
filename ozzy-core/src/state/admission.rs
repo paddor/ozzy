@@ -30,7 +30,7 @@ impl CanonicalState {
             OperationBody::OpenProducer(value) => {
                 self.prepare_open(*value, op_number, identities)?
             }
-            OperationBody::Append(value) => self.prepare_append(value)?,
+            OperationBody::Append(value) => (self.prepare_append(value)?, Vec::new()),
             OperationBody::ResolvedAppend(value) => {
                 return self.prepare_resolved_append(op_number, value);
             }

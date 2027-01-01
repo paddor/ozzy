@@ -3,7 +3,7 @@
 use super::append_encoder::{CODEC_METADATA_BYTES, ONE_BATCH_HEADER_BYTES as HEADER_BYTES};
 use super::{
     BatchPayload, OperationCodecError, OperationLimits, PREPARED_PAYLOAD, TINY_RECORDS,
-    ValidatedWireAppend, decode_append_view,
+    decode_append_view,
 };
 use ozzy_proto::layout::{self, Fixed, Writer};
 
@@ -150,42 +150,6 @@ pub fn pack_append_payload(
     }
     let count = (header_count(body)? & !TINY_RECORDS) | PREPARED_PAYLOAD;
     packing.write(body, count, &scratch.encoded)
-}
-
-/// Adaptively pack a one-batch wire APPEND already validated by `ozzy-proto`.
-///
-/// The descriptor and payload sizes are proof carried with the immutable
-/// application-thread validation result. This checks their fixed canonical
-/// layout but does not rescan descriptors or revalidate an existing LZ4 block.
-pub fn pack_validated_wire_append_payload(
-    body: &mut Vec<u8>,
-    proof: &mut ValidatedWireAppend,
-    scratch: &mut AppendPackScratch,
-) -> Result<AppendPackResult, OperationCodecError> {
-    let (descriptor_end, count) = proof.check_layout(body)?;
-    if proof.payload_is_prepared() {
-        return Ok(AppendPackResult::Prepared);
-    }
-    let decoded_bytes = proof.decoded_bytes();
-    if decoded_bytes < ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD {
-        return Ok(AppendPackResult::Ineligible);
-    }
-    let payload = body
-        .get(descriptor_end..)
-        .ok_or(OperationCodecError::InvalidPreparedPayload)?;
-    let packing = Packing {
-        descriptor_end,
-        decoded_bytes,
-        encoded_bytes: scratch.compress(payload)?,
-    };
-    let Some(packed_body_bytes) = packing.shrunk_bytes(body.len())? else {
-        return Ok(packing.raw());
-    };
-    body.truncate(descriptor_end);
-    body.resize(packed_body_bytes, 0);
-    let result = packing.write(body, count | PREPARED_PAYLOAD, &scratch.encoded)?;
-    proof.packed(packing.encoded_bytes)?;
-    Ok(result)
 }
 
 /// One LZ4 block compressed from the payload after a body's descriptors.

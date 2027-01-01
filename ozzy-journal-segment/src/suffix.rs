@@ -105,7 +105,6 @@ impl OwnedOperation {
 pub(crate) fn validate_request(
     source: &Source<'_>,
     replacement: SuffixReplacement,
-    selected_suffix: &[CanonicalOperation<'_>],
     limits: SuffixReplacementLimits,
 ) -> Result<(), SuffixReplacementError> {
     validate_common_request(source, replacement, limits)?;
@@ -118,11 +117,7 @@ pub(crate) fn validate_request(
     {
         return Err(SuffixReplacementError::InvalidView);
     }
-    enforce_limit(
-        "selected suffix operations",
-        selected_suffix.len(),
-        limits.max_operations,
-    )
+    Ok(())
 }
 
 /// What every installation needs: usable limits, a journal whose commits come

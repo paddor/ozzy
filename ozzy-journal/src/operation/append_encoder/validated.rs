@@ -141,16 +141,6 @@ impl ValidatedWireAppend {
         self.record_count as usize
     }
 
-    pub(in crate::operation) fn packed(
-        &mut self,
-        encoded_bytes: usize,
-    ) -> Result<(), OperationCodecError> {
-        self.encoding = PayloadEncoding::Lz4;
-        self.encoded_bytes =
-            u32::try_from(encoded_bytes).map_err(|_| OperationCodecError::LengthOverflow)?;
-        Ok(())
-    }
-
     pub(in crate::operation) const fn nonzero_message_ids(self) -> bool {
         self.nonzero_message_ids
     }

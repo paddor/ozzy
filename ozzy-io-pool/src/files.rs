@@ -591,8 +591,3 @@ fn write(file: &File, mut offset: u64, data: &WriteBuffer, direct: bool) -> io::
     }
     Ok(written)
 }
-
-#[cfg(not(unix))]
-fn read(_: &File, _: &mut Vec<u8>, _: u64) -> io::Result<usize> {
-    Err(io::ErrorKind::Unsupported.into())
-}

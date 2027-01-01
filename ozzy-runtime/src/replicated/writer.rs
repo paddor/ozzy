@@ -83,7 +83,7 @@ pub struct WriterConfig {
 
 impl WriterConfig {
     pub(crate) fn validate_shared(&self) -> Result<(), WriterError> {
-        self.parameters_with_local_group(true).map(|_| ())
+        self.validate(true)
     }
 
     fn transport_backing_bytes(&self) -> usize {
@@ -104,7 +104,9 @@ impl WriterConfig {
         reservation::intake_bytes(self.limits, self.batch_target_bytes).unwrap_or(usize::MAX)
     }
 
-    fn parameters_with_local_group(&self, local_group: bool) -> Result<Parameters, WriterError> {
+    /// Check everything but the broker's own limits. `local_group` allows the
+    /// policy of a group with one copy.
+    fn validate(&self, local_group: bool) -> Result<(), WriterError> {
         let target_valid = self.partition.as_bytes() != &[0; 16]
             && (self.policy == Policy::QuorumDurable
                 || local_group && self.policy == Policy::LocalDurable);
@@ -130,11 +132,9 @@ impl WriterConfig {
         {
             return Err(WriterError::Configuration);
         }
-        let mut parameters = Parameters::streaming(self.limits, handshake::PRODUCER)
-            .map_err(|_| WriterError::Configuration)?;
-        parameters.capabilities |= handshake::OWNER_ROUTING;
-        parameters.required_capabilities |= handshake::OWNER_ROUTING;
-        Ok(parameters)
+        Parameters::streaming(self.limits, handshake::PRODUCER)
+            .map(drop)
+            .map_err(|_| WriterError::Configuration)
     }
 }
 
@@ -320,7 +320,7 @@ impl Writer {
             .ok_or(WriterError::Configuration)?;
         config.limits = broker_limits(routes.links(), &partition.members, config.limits);
         let local = partition.members.len() == 1;
-        config.parameters_with_local_group(local)?;
+        config.validate(local)?;
         if config.partition != partition.incarnation
             || config.policy != routes.metadata().policy()
             || !matches!(partition.members.len(), 1 | 3)

@@ -100,7 +100,7 @@ struct Shared {
     claimed: Vec<AtomicBool>,
     /// Per shard: what data and progress work hold.
     observed: Vec<[Observed; 2]>,
-    /// Notified when a charge drops or admission closes.
+    /// Rings when a charge drops or admission closes.
     changed: StateSignal,
 }
 

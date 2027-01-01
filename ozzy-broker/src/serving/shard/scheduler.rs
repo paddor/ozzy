@@ -71,7 +71,8 @@ impl State {
     }
 
     /// Compare every partition's broker sessions with the links after one
-    /// changed or a partition finished recovery, sixteen per turn.
+    /// changed, sixteen per turn. A partition that recovers has its sessions
+    /// too, and keeps them.
     fn sync_sessions(
         &mut self,
         cx: &mut Context<'_>,
@@ -175,8 +176,6 @@ impl State {
 
     fn install_recovered(&mut self, clients: &Binding) -> Result<(), StartupError> {
         while let Some(group) = self.actors.take_recovered() {
-            // Its broker sessions were not applied while it recovered.
-            self.synced.links = None;
             let partition = self
                 .partitions
                 .of_mut(group)
