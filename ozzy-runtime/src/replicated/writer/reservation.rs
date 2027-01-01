@@ -77,10 +77,7 @@ impl Bounds {
     }
 
     fn storage_bytes(&self) -> Option<usize> {
-        let records = self
-            .limits
-            .max_records
-            .max(1024)
+        let records = intake_records(self.limits)
             .checked_mul(self.inflight_appends)?
             .checked_mul(self.max_producers)?;
         let queue = records
@@ -114,6 +111,12 @@ impl Bounds {
             .checked_add(self.limits.envelope.max_metadata_bytes.checked_mul(2)?)?
             .checked_add(4 * 1024 * 1024)
     }
+}
+
+/// Records of one batch, and enough beside small batches to keep the next one
+/// filling.
+pub(super) fn intake_records(limits: DataLimits) -> usize {
+    limits.max_records.max(1024)
 }
 
 /// One batch plus the next record whose shape can close it. Part tables of

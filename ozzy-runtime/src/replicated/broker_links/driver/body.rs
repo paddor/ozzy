@@ -268,16 +268,18 @@ pub(super) fn group_rejection(
     hint: Option<nack::AuthorityHint>,
 ) -> BrokerLinkError {
     match reply.code {
-        6 if reply.retry == nack::RetryClass::Permanent && reply.detail.is_empty() => {
+        nack::code::FENCED
+            if reply.retry == nack::RetryClass::Permanent && reply.detail.is_empty() =>
+        {
             BrokerLinkError::Progress(super::super::super::ProgressError::Fenced)
         }
-        7 if reply.retry == nack::RetryClass::Permanent => {
+        nack::code::INVALID_POSITION if reply.retry == nack::RetryClass::Permanent => {
             match group::InitialPosition::decode(reply.detail) {
                 Ok(detail) => BrokerLinkError::InitialPosition(detail),
                 Err(_) => BrokerLinkError::Response,
             }
         }
-        6 | 7 => BrokerLinkError::Response,
+        nack::code::FENCED | nack::code::INVALID_POSITION => BrokerLinkError::Response,
         _ => reader_rejection(reply, false, hint),
     }
 }

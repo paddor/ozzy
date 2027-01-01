@@ -94,7 +94,7 @@ impl WriterConfig {
     /// One ready request keeps the pipeline supplied without multiplying
     /// prefetch latency by the number of requests awaiting confirmation.
     pub(super) fn lane_records(&self) -> usize {
-        self.limits.max_records.max(1024)
+        reservation::intake_records(self.limits)
     }
 
     /// Payload and multipart-table bytes one handle may admit before packing.
@@ -123,9 +123,7 @@ impl WriterConfig {
             || self.max_producers == 0
             || !(1..=ozzy_proto::append::RETAINED_APPENDS).contains(&self.inflight_appends)
             || self
-                .limits
-                .max_records
-                .max(1024)
+                .lane_records()
                 .checked_mul(self.inflight_appends)
                 .and_then(|records| records.checked_mul(self.max_producers))
                 .is_none()

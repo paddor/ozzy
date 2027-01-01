@@ -411,7 +411,7 @@ impl Driver {
     /// Restore sequence order after fair inproc fan-in. Preparation never
     /// changes tickets or releases aggregate admission capacity.
     pub(super) fn drain(&mut self) {
-        let limit = self.config.limits.max_records.max(1024);
+        let limit = self.config.lane_records();
         let mut bytes = 0;
         for drained in 1..=limit {
             if self.incoming_batch.is_empty() {
