@@ -310,11 +310,15 @@ impl Summary {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Copies {
     pub(crate) partitions: usize,
+    /// Those that serve clients.
     pub(crate) ready: usize,
+    /// Those with a journal action outstanding.
     pub(crate) disk_pending: usize,
+    /// Accepted and not applied yet.
     pub(crate) pending_operations: u64,
     pub(crate) pending_bytes: u64,
     pub(crate) segment_bytes: u64,
+    /// Removed by cleanup since each copy opened.
     pub(crate) reclaimed_bytes: u64,
 }
 

@@ -290,6 +290,10 @@ pub(crate) fn check_bound(
     Ok(())
 }
 
+/// Each device root of this broker, with the volume its identity expects there,
+/// in the order of the device names. Two devices must not share files, so a
+/// root may not be a symlink, name the directory of another root, or lie
+/// inside one.
 fn roots(
     checked: &CheckedConfig,
     identity: &BrokerIdentity,

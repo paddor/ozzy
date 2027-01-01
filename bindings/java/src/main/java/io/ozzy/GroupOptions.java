@@ -4,20 +4,25 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Consumer group membership options.
+ * How a {@link GroupConsumer} joins its group.
  *
- * @param member member identity, stable across restarts of one worker. A newer consumer with the
- *     same identity fences the older one.
+ * @param member nonzero ID of this member. A worker may keep it across restarts: joining with it
+ *     fences the earlier instance. Never run two members with one ID at a time, as both join again
+ *     when they are fenced, and so keep taking the partitions from each other
  * @param start first position of each partition when this join creates the group; an existing
  *     group keeps its stored progress
  */
 public record GroupOptions(UUID member, ReaderOptions.Start start) {
-    /** A new member identity; a group created by this join starts at the earliest record. */
+    /** A random member ID; a group created by this join starts at the earliest retained record. */
     public GroupOptions() {
         this(UUID.randomUUID(), ReaderOptions.Start.EARLIEST);
     }
 
-    /** Validate the member identity and start. */
+    /**
+     * Check the member ID.
+     *
+     * @throws IllegalArgumentException if it is zero
+     */
     public GroupOptions {
         Objects.requireNonNull(member);
         Objects.requireNonNull(start);

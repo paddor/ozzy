@@ -91,27 +91,44 @@ class Producer:
 
 @final
 class PendingRecord:
-    """Confirmation observer. Dropping it never cancels an admitted record."""
+    """A record that was sent, and the way to learn that it is stored.
+
+    The SDK sends it whether anyone asks or not: dropping this object or canceling a
+    wait withdraws nothing. It may be used from several threads at once, and after its
+    producer is closed.
+    """
 
     @property
     def topic_id(self) -> str:
-        """Topic UUID, formatted on access."""
+        """UUID of the topic. One created again under the same name has another."""
     @property
     def partition(self) -> int:
-        """Numeric destination partition selected before admission."""
+        """Partition the record goes to. It does not change on retries."""
     @property
     def sequence(self) -> int:
-        """Retry sequence within this producer and partition, independent of
-        batching."""
-    def confirmed(self, timeout: float | None = None) -> Receipt:
-        """Wait for a durable receipt, releasing the GIL while waiting.
+        """Number by which the brokers recognize a retry of this record.
 
-        Raises TimeoutError after timeout seconds; the record stays admitted.
+        It counts per producer and partition, and is not the record's offset: that comes
+        with the receipt.
+        """
+    def confirmed(self, timeout: float | None = None) -> Receipt:
+        """Wait until the record is stored durably: by the sole broker, or two of three.
+
+        The SDK retries through broken connections and leader changes for as long as it
+        takes, so this waits without a limit while the brokers are away. After timeout
+        seconds it raises `TimeoutError`, which stops only this wait. `OzzyError` means
+        that the record failed for good; it may be stored nevertheless.
+
+        Waiting for each record before sending the next makes a batch of every record.
+        Send several first, and then wait for them.
         """
     def aconfirmed(self) -> Coroutine[Any, Any, Receipt]:
-        """Await a durable receipt. Cancellation cancels only this observation."""
+        """As `confirmed()`, for asyncio. Canceling it stops only this wait."""
     def try_confirmed(self) -> Receipt | None:
-        """Return a receipt if ready, None if pending, or raise on failure."""
+        """The receipt, or None while the record is not confirmed yet.
+
+        Raises `OzzyError` if the record failed for good; it may be stored nevertheless.
+        """
 
 @final
 class Consumer:
@@ -133,72 +150,91 @@ class Checkpoint:
 
 @final
 class Record:
-    """Immutable delivered record with partition-global metadata and opaque payload.
+    """One record from a consumer. Partition and offset together say where it is.
 
-    Delivery advances the reader; it does not acknowledge application processing.
-    Payload parts are copied once on delivery, so a retained record never holds
-    Rust receive-frame capacity.
+    Its payload is a copy, so keeping a record does not occupy the SDK's receive
+    buffers, and it stays valid after the consumer is closed.
     """
 
     @property
     def topic_id(self) -> str:
-        """Topic UUID, formatted on access."""
+        """UUID of the topic. One created again under the same name has another."""
     @property
     def partition(self) -> int:
-        """Numeric partition containing this record."""
+        """Partition the record is stored in."""
     @property
     def incarnation(self) -> str:
-        """Partition incarnation UUID, formatted on access."""
+        """UUID of this creation of the partition."""
     @property
     def offset(self) -> int:
-        """Partition-global record offset."""
+        """Position of the record in its partition, counted from zero over all
+        producers.
+        """
     @property
     def message_id(self) -> str:
-        """Application event UUID, formatted on access."""
+        """Message ID the producer gave the record, or the SDK generated.
+
+        The same event sent twice has one ID, so it can serve to recognize a repeat.
+        """
     @property
     def parts(self) -> tuple[bytes, ...]:
-        """Tuple of payload bytes, copied once on delivery."""
+        """The payload's parts, as they were sent: one for a plain `bytes` payload."""
 
 @final
 class Receipt:
-    """Immutable durable confirmation. UUID strings are formatted only on access.
+    """Proof that a record is stored, and where.
 
-    Confirmation does not prove application processing.
+    It says nothing about consumers: they may get the record later, or more than once
+    after a restart.
     """
 
     @property
     def topic_id(self) -> str:
-        """Topic UUID."""
+        """UUID of the topic. One created again under the same name has another."""
     @property
     def partition(self) -> int:
-        """Numeric destination partition."""
+        """Partition the record is stored in."""
     @property
     def incarnation(self) -> str:
-        """Partition incarnation UUID, fencing older histories."""
+        """UUID of this creation of the partition."""
     @property
     def offset(self) -> int:
-        """Partition-global record offset, or the schedule sequence of a
-        scheduled record."""
+        """Position of the record in its partition, as `Record.offset` of a consumer.
+
+        For a `scheduled` record it is the schedule sequence instead; the record gets
+        its offset when it is released.
+        """
     @property
     def message_id(self) -> str:
-        """Application event UUID used for record identity."""
+        """Message ID of the record: the one sent with it, or the one generated."""
     @property
     def producer_id(self) -> str:
-        """UUID of the producer that submitted this record."""
+        """UUID of the producer that sent the record."""
     @property
     def producer_epoch(self) -> int:
-        """Fencing epoch of the submitting producer."""
+        """Generation of the producer on this partition. A takeover advances it."""
     @property
     def owner_epoch(self) -> int:
-        """Partition owner epoch that confirmed the record."""
+        """Ownership fence of the partition that the record was sent under.
+
+        It does not change with the partition's leader.
+        """
     @property
     def sequence(self) -> int:
-        """Retry sequence within this producer and partition, independent of
-        batching."""
+        """The record's `PendingRecord.sequence`."""
     @property
     def disposition(self) -> str:
-        """'stored' for a new event, 'duplicate' for an existing deduplicated
-        event, or 'scheduled' for a record held until its due time."""
+        """What the brokers did with the record.
+
+        `stored`: it is a new record. `duplicate`: it was not stored again, as the
+        partition has one with the same message ID, whose offset this receipt has; only
+        on a topic with deduplication, and within its window. `scheduled`: it is stored,
+        but held back from consumers until its due time.
+        """
     @property
     def policy(self) -> str:
-        """Durability boundary: 'local_durable' or 'quorum_durable'."""
+        """Which copies were durable when the record was confirmed.
+
+        `local_durable`: that of the only broker, without failover. `quorum_durable`:
+        those of two of the three brokers.
+        """

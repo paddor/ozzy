@@ -198,6 +198,8 @@ impl Producer {
         }
     }
 
+    /// Take a decision other than the first [`What::Open`] of a transaction.
+    /// `false` if it does not follow from the phase.
     fn take(&mut self, what: &What, at: Place) -> bool {
         match (what, &mut self.phase) {
             (What::Idle(idle), Phase::Idle | Phase::Ended { .. } | Phase::Over { .. }) => {
@@ -211,6 +213,8 @@ impl Producer {
                 transaction.groups.extend(group.clone());
             }
             (What::End { commit, epoch }, Phase::Open(transaction, held)) => {
+                // Those of an aborted transaction are used up too: its epoch can
+                // go on.
                 for (topic, spans) in &transaction.spans {
                     let next = self.next.entry(topic.clone()).or_default();
                     next.extend(spans.iter().map(|(number, span)| (*number, span.end)));

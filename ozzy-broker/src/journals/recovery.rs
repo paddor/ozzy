@@ -245,6 +245,8 @@ async fn shortage(
     Ok(shortage)
 }
 
+/// A copy's store, open to recover. The copy has no vote until the actor made
+/// from this is done.
 pub(crate) struct OpenedRecovery {
     owner: OwnedRecoveringJournal,
     startup: RecoveryStartup,
@@ -253,6 +255,8 @@ pub(crate) struct OpenedRecovery {
 }
 
 impl PartitionJournal {
+    /// Open this copy's store as `intent` says. From then on the store is marked
+    /// as recovering, also across a restart, until the recovery is published.
     pub(crate) async fn recover(
         self,
         io: ozzy_io::Local,

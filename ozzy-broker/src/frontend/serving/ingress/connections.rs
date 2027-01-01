@@ -11,7 +11,9 @@ pub(super) struct Connections {
 }
 
 impl Connections {
-    /// Track or retire one peer connection of a socket for `source`.
+    /// Track or retire one peer connection of a socket for `source`. Each change
+    /// of a control connection ends the peer's session, so that a new connection
+    /// never continues the old one's.
     pub(super) fn apply(
         &mut self,
         (peer, connection): (NodeId, u64),

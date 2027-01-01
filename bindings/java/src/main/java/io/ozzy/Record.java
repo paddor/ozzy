@@ -6,8 +6,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Immutable delivered record. Ordering and offsets are per partition. UUIDs are materialized on
- * access.
+ * One record from a {@link Consumer} or {@link GroupConsumer}. Partition and offset together say
+ * where it is in the topic. Its payload is a copy on the Java heap, so it stays valid after the
+ * next receive and after the consumer is closed.
  */
 public final class Record {
     private final long[] metadata;
@@ -19,7 +20,7 @@ public final class Record {
     }
 
     /**
-     * Exact topic incarnation UUID.
+     * ID of the topic, which a topic created again under the same name does not share.
      *
      * @return the topic UUID
      */
@@ -28,7 +29,7 @@ public final class Record {
     }
 
     /**
-     * Numeric partition.
+     * Partition the record is stored in.
      *
      * @return the partition number
      */
@@ -37,7 +38,7 @@ public final class Record {
     }
 
     /**
-     * Partition incarnation UUID.
+     * ID of this creation of the partition.
      *
      * @return the partition incarnation UUID
      */
@@ -46,7 +47,7 @@ public final class Record {
     }
 
     /**
-     * Partition-global offset, represented as unsigned long bits.
+     * Position of the record in its partition, counted from zero over all producers.
      *
      * @return the offset as unsigned long bits
      */
@@ -55,16 +56,18 @@ public final class Record {
     }
 
     /**
-     * Application event UUID.
+     * Message ID the producer gave the record, or the SDK generated. The same event sent twice has
+     * one ID, so it can serve to recognize a repeat.
      *
-     * @return the event UUID
+     * @return the message ID
      */
     public UUID messageId() {
         return new UUID(metadata[6], metadata[7]);
     }
 
     /**
-     * Read-only payload views with independent positions. These survive client closure.
+     * The record's parts, as they were sent. Every call returns new buffers with positions of their
+     * own, over the same bytes.
      *
      * @return one read-only buffer per part, in order
      */
@@ -73,9 +76,11 @@ public final class Record {
     }
 
     /**
-     * Read-only view of a single-part record, rejecting multipart records.
+     * The payload of a record with a single part, which is what {@link Producer#send(byte[])}
+     * makes.
      *
      * @return a read-only buffer of the only part
+     * @throws IllegalStateException if the record has several parts; use {@link #parts()}
      */
     public ByteBuffer body() {
         if (payload.length != 1) throw new IllegalStateException("record is multipart");

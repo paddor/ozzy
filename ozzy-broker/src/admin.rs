@@ -48,6 +48,8 @@ pub(crate) struct Admin {
     public: IdentitySocket,
     shards: shards::Shards,
     hooks: Hooks,
+    /// The facts of the configuration. Replies add the uptime and the runtime
+    /// topics to a copy.
     broker: Broker,
     started: Instant,
     devices: devices::Devices,
@@ -193,7 +195,8 @@ impl Admin {
         }
     }
 
-    /// The reply, or `None` when it goes out later.
+    /// The reply, or `None` when a job that runs beside the other requests sends
+    /// it.
     async fn answer(&mut self, asker: &Asker, request: Request) -> Option<Reply> {
         let asker = || asker.clone();
         Some(match request {
@@ -419,6 +422,7 @@ impl Admin {
 pub(crate) struct Hooks {
     lane: Endpoint,
     clients: Arc<OnceLock<(Links, ClockTrust)>>,
+    /// Never set without other brokers.
     brokers: Arc<OnceLock<Links>>,
     arrivals: Arrivals,
 }

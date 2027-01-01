@@ -30,6 +30,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
 
 pub(super) fn draw_replication(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let brokers = app.cluster.brokers().len() as u16;
+    // A box takes three lines beside its rows: its borders and the titles.
     let [top, list, below] = Layout::vertical([
         Constraint::Length((brokers.max(REPAIRS.len() as u16)) + 3),
         Constraint::Min(0),

@@ -1,4 +1,33 @@
-"""Blocking Ozzy SDK. See ozzy.asyncio for the asyncio API."""
+"""Blocking producers and consumers for Ozzy, a partitioned log that brokers own.
+
+ozzy.asyncio has the same API with coroutines. Ozzy's Rust SDK does the work in
+a native extension: routing, batching, retries, gap repair, and transport.
+
+    from ozzy import BrokerAddress, Client, ClientConfig
+
+    config = ClientConfig([BrokerAddress(node_id, peer, data_peer)])
+    with Client(config) as client:
+        with client.producer("orders") as producer:
+            pending = [producer.send(b"order", key=b"customer-17") for _ in range(3)]
+            receipts = [record.confirmed() for record in pending]  # durable
+        with client.consumer("orders") as consumer:
+            record = consumer.next(timeout=5)
+            checkpoint = consumer.checkpoint()  # save after processing
+
+Calls that wait release the GIL. Their timeout is in seconds: None waits without
+a limit, 0 tries once. Running out raises TimeoutError, and a negative or
+non-finite one ValueError. Ctrl-C ends a wait as a timeout does.
+
+A Producer or Consumer runs one operation at a time. A call that overlaps
+another one, usually from another thread, does not queue: it raises BusyError.
+Waiting for a confirmation or a flush does not occupy the producer.
+
+Failures of the SDK or a broker raise OzzyError; ClosedError and BusyError are
+subclasses. A refused argument raises ValueError or TypeError.
+
+After os.fork(), handles of the parent raise OzzyError in the child. Create a
+new client there.
+"""
 
 from collections.abc import Iterator, Sequence
 from types import TracebackType
@@ -48,12 +77,21 @@ __all__ = [
 
 
 class Producer:
-    """One topic writer. Obtain it from Client.producer(), then close or use with.
+    """Writes records to one topic. Get it from Client.producer().
 
-    Calls admit individual records into bounded Rust queues. Admission does not
-    prove persistence; observe a pending confirmation or call flush(). One send
-    or close may be active on this handle at a time; an overlapping call raises
-    BusyError. flush() does not hold the handle.
+    Use it in a with statement, or call close(), which waits for what was sent.
+
+    send() only hands a record over to the SDK, which batches it and sends it
+    on, again if it has to. The record is stored once its PendingRecord is
+    confirmed; until then a crash of this process can lose it.
+
+    Records to the same partition are stored in the order they were sent. While
+    a send waits for room, every other call on the producer raises BusyError.
+    Waiting in flush() or for a confirmation does not occupy it.
+
+    If brokers refuse a partition's records for good, for example because
+    another process took this producer's identity over, every later send to that
+    partition fails, and so do flush() and close().
     """
 
     def __init__(self, native: _native.Producer, config: ClientConfig) -> None:
@@ -62,12 +100,19 @@ class Producer:
 
     @property
     def identity(self) -> bytes:
-        """Opaque 32-byte resume identity. Persist it to reopen this producer."""
+        """Opaque 32 bytes for the identity argument of Client.producer().
+
+        They do not change, so saving them once is enough.
+        """
         return self._native.identity
 
     @property
     def partition_count(self) -> int:
-        """Number of partitions in this writer's topic metadata."""
+        """Number of partitions of the topic that this producer knows.
+
+        It grows when the topic gets more, and a key may then lead to another
+        partition than before.
+        """
         return self._native.partition_count
 
     def send(
@@ -80,15 +125,36 @@ class Producer:
         due_millis: int | None = None,
         timeout: float | None = None,
     ) -> PendingRecord:
-        """Admit one record, waiting for capacity; return its confirmation handle.
+        """Send one record: copy it into the SDK's queue for its partition.
 
-        Supply either key for stable routing or an exact partition number.
-        With neither, Rust selects a partition. id is a nonzero UUID; omission
-        generates one. Mutable payloads are copied before admission. Reuse the
-        same id when retrying the same application event after an unknown result.
-        due_millis, an absolute Unix time in milliseconds, holds the record
-        until then on a topic with delay; its receipt is then 'scheduled'.
-        A timeout in seconds raises TimeoutError and admits nothing.
+        If that queue is full, this waits for room, as long as it takes or until
+        timeout seconds have passed. A full queue usually means that the brokers
+        are slower than the sender, or away. The record is not stored when this
+        returns; wait for that with confirmed() of the result, or with flush().
+        After a TimeoutError or BusyError the record was not accepted, and will
+        not be sent.
+
+        payload is one bytes-like object, or a sequence of them for a record
+        with several parts, which consumers get as the same parts.
+
+        key sends to the partition that its hash selects, so that records with
+        the same key keep their order; it is not stored with the record.
+        partition names the partition, from 0 to partition_count - 1. With
+        neither, the SDK picks one, and stays on it for about a batch.
+
+        id is the record's message ID, a nonzero UUID, generated if omitted. Give
+        the same one when you send an event again after an unknown outcome: a
+        topic with deduplication then stores it once, if the copies come within
+        its window and go to the same partition. Other topics store both.
+
+        due_millis, an absolute Unix time in milliseconds, holds the record back
+        from consumers until then; its receipt says 'scheduled'. The topic needs
+        a delay configured, and the time has to be within its maximum.
+
+        A payload over the client's limits raises ValueError. OzzyError means
+        that there is no such partition, that the record or its due time is over
+        the topic's or broker's limits, or that the partition refuses this
+        producer for good.
         """
         return self._native.send(
             parts(payload, self._config),
@@ -98,15 +164,24 @@ class Producer:
         )
 
     def flush(self, timeout: float | None = None) -> None:
-        """Wait until all records admitted before this call are confirmed.
+        """Wait until every record sent before this call is confirmed.
 
-        Other threads may keep sending meanwhile. A timeout in seconds raises
-        TimeoutError; the captured records still go out.
+        Batches go out on their own, so this is not needed to get records sent.
+        Other threads may keep sending meanwhile. A TimeoutError stops only the
+        waiting; the records still go out. OzzyError means that a partition failed
+        for good, and that the outcome of its unconfirmed records is unknown.
         """
         self._native.flush(timeout)
 
     def close(self) -> None:
-        """Seal admission, drain confirmations, and release this writer; idempotent."""
+        """Refuse new records, wait for those sent, and release the producer.
+
+        There is no time limit: with the brokers away, this waits for them. To
+        bound the wait, call flush() with a timeout first. Ctrl-C gives up:
+        unconfirmed records are then abandoned, and their outcome is unknown.
+        OzzyError means that a record failed for good, and BusyError that a send
+        still waits in another thread. Closing again does nothing.
+        """
         self._native.close()
 
     def __enter__(self) -> Self:
@@ -122,21 +197,34 @@ class Producer:
 
 
 class Consumer(Iterator[Record]):
-    """One ordered topic reader, obtained from Client.consumer().
+    """Reads the partitions of one topic. Get it from Client.consumer().
 
-    Ordering and offsets are per partition. Delivery is not acknowledgment of
-    application processing. Use a checkpoint only after processing succeeds.
-    One receive or close may be active on this handle at a time; an
-    overlapping call raises BusyError.
+    Use it in a with statement, or call close().
+
+    Brokers keep no progress for it: to go on after a restart, save a
+    checkpoint() and open the next consumer with it.
+
+    It delivers each partition's records in the order of their offsets, each
+    once and without a gap, also across broken connections and leader changes.
+    Records of different partitions have no order between them.
+
+    If records that come next have expired under the topic's retention, the
+    consumer does not skip them: the receive raises OzzyError. After a receive
+    has raised one that is not a BusyError, the consumer delivers nothing more.
+    Close it and open another.
+
+    Iterating calls next(). There is no end of the topic: after the last record
+    the loop waits for new ones. While a receive or close runs, every other call
+    raises BusyError.
     """
 
     def __init__(self, native: _native.Consumer) -> None:
         self._native = native
 
     def next(self, timeout: float | None = None) -> Record:
-        """Wait for the next record and advance the delivered checkpoint.
+        """Wait for the next record, as long as it takes or for timeout seconds.
 
-        A timeout in seconds raises TimeoutError without consuming a record.
+        A TimeoutError loses nothing: the next call goes on from there.
         """
         return self._native.next(timeout)
 
@@ -144,19 +232,30 @@ class Consumer(Iterator[Record]):
         return self._native.next(None)
 
     def try_next(self) -> Record | None:
-        """Return an available record and advance, or None without waiting."""
+        """Take a record that has arrived, without waiting for one.
+
+        None does not mean that the topic has no more: the first calls only start
+        the subscriptions, and later ones may come before the records do.
+        """
         return self._native.try_next()
 
     def checkpoint(self) -> Checkpoint:
-        """Snapshot each partition's first undelivered offset, without committing it."""
+        """How far this consumer has delivered; also available after close().
+
+        It counts every record handed out, whether or not it has been processed,
+        so save it only when they all are.
+        """
         return Checkpoint._from_native(self._native.checkpoint())
 
     def stats(self) -> ConsumerStats:
-        """Return cumulative delivery counters, including final counters after close."""
+        """Counters since the consumer was opened; also available after close()."""
         return ConsumerStats(*self._native.stats())
 
     def close(self) -> None:
-        """Stop delivery and release subscriptions; idempotent."""
+        """Stop reading and release the subscriptions. Closing again does nothing.
+
+        BusyError means that a receive still waits in another thread.
+        """
         self._native.close()
 
     def __enter__(self) -> Self:
@@ -172,10 +271,18 @@ class Consumer(Iterator[Record]):
 
 
 class Client:
-    """Connect immediately and share bounded Rust broker links among handles.
+    """The connections to the brokers, shared by its producers and consumers.
 
-    Use as a context manager or call close(). Close producers and consumers
-    before their client. Construct a fresh client after fork.
+    Creating one starts the SDK and begins connecting. That does not wait for a
+    broker to answer, so a client is no proof that one is up: opening a producer
+    or consumer is the first call that fails then. Connections are made again in
+    the background whenever they break. An invalid configuration raises
+    ValueError, and a broker host name that does not resolve OzzyError.
+
+    Use it in a with statement, or call close(). Close its producers and
+    consumers first: what is still open then fails, and the outcome of records
+    that were not confirmed by then is unknown. Several threads may use a client
+    at once.
     """
 
     def __init__(self, config: ClientConfig) -> None:
@@ -186,10 +293,19 @@ class Client:
     def producer(
         self, topic: str, *, identity: bytes | None = None, takeover: bool = False
     ) -> Producer:
-        """Open a topic producer, optionally resuming its saved opaque identity.
+        """Open a producer: a new one, or one resumed from a saved identity.
 
-        takeover requires identity and fences the previous producer epoch.
-        A failed takeover may already have fenced some partitions.
+        The topic has to exist. Looking it up raises OzzyError if there is none,
+        no broker answers within ClientConfig.request_timeout, or the client's
+        capacity is used up.
+
+        With identity, the producer continues its retry sequences. That needs the
+        same topic, not one created again under its name, and a process with that
+        identity must have stopped. takeover=True has the brokers fence that
+        process first, so that its later sends fail. Both ask the leader of every
+        partition in turn, and wait as long as one has none. A failed takeover may
+        already have fenced some partitions; repeating it is safe. Records that
+        the old process did not see confirmed are not sent again by this.
         """
         return Producer(self._native.producer(topic, identity, takeover), self._config)
 
@@ -201,11 +317,22 @@ class Client:
         checkpoint: Checkpoint | None = None,
         partitions: Sequence[int] | None = None,
     ) -> Consumer:
-        """Open a reader from retained history, the current end, or a checkpoint.
+        """Open a consumer at the earliest record, at the end, or at a checkpoint.
 
-        checkpoint requires start='earliest' (the default). partitions restricts
-        delivery to those numeric partitions; None selects all. A checkpoint
-        cannot recover history that the broker has already retired.
+        start='earliest' reads everything the partitions still have, then new
+        records. start='latest' reads only records confirmed after the consumer
+        has subscribed. It subscribes to each partition with its first receive
+        call, not when it is opened, so records sent between the two are skipped.
+        checkpoint resumes where it was taken, and requires start='earliest'.
+
+        partitions names the partitions to read, and a checkpoint then has to
+        cover exactly these. None reads the whole topic, and also partitions it
+        gets later, from their first record on; a checkpoint may then lack only
+        partitions added since it was taken.
+
+        OzzyError means that there is no such topic or partition, that the
+        checkpoint does not fit, that no broker answered within
+        ClientConfig.request_timeout, or that the client's capacity is used up.
         """
         return Consumer(
             self._native.consumer(
@@ -219,7 +346,11 @@ class Client:
         )
 
     def close(self) -> None:
-        """Shut down shared broker links and the native runtime; idempotent."""
+        """Close the connections and stop the SDK's threads.
+
+        Does not wait for confirmations: close the producers first. Closing again
+        does nothing.
+        """
         self._native.close()
 
     def __enter__(self) -> Self:

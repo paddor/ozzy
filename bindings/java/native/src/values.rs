@@ -15,6 +15,7 @@ pub(crate) fn uuid(bytes: &[u8; 16]) -> [u64; 2] {
         b.iter().fold(0, |n, b| (n << 8) | u64::from(*b)),
     ]
 }
+/// A record's words as Java's `Record` reads them, with the part count at 8.
 pub(crate) fn record(record: &TopicRecord) -> [u64; 16] {
     let mut words = [0; 16];
     words[..2].copy_from_slice(&uuid(record.topic.as_bytes()));
@@ -25,6 +26,7 @@ pub(crate) fn record(record: &TopicRecord) -> [u64; 16] {
     words[8] = record.payload.len() as u64;
     words
 }
+/// A receipt's words as Java's `Receipt` reads them.
 pub(crate) fn receipt(receipt: &SharedTopicReceipt) -> [u64; 16] {
     let mut words = [0; 16];
     words[..2].copy_from_slice(&uuid(receipt.topic.as_bytes()));
@@ -48,6 +50,8 @@ pub(crate) fn receipt(receipt: &SharedTopicReceipt) -> [u64; 16] {
     };
     words
 }
+/// A pending record's topic, partition, and sequence. Word 4 is left for the
+/// observer pointer of a downcall.
 pub(crate) fn pending(pending: &SharedTopicPendingRecord) -> [u64; 16] {
     let mut words = [0; 16];
     words[..2].copy_from_slice(&uuid(pending.topic().as_bytes()));
@@ -65,6 +69,7 @@ pub(crate) const fn failure(error: &Error) -> i32 {
     }
 }
 
+/// Hand `result` to the Java future, which completes only after the release.
 pub(crate) fn deliver(
     env: &mut JNIEnv<'_>,
     future: &JObject<'_>,

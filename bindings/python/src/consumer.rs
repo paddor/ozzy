@@ -10,6 +10,8 @@ use ozzy_bindings::Open;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use sync_wrapper::SyncWrapper;
 
+/// A topic reader. Its closed state is the reader's own, which still answers
+/// `checkpoint` and `stats` then.
 #[pyclass(module = "ozzy._native")]
 #[derive(Debug)]
 pub(crate) struct Consumer(SyncWrapper<Slot<TopicReader>>);
@@ -59,6 +61,7 @@ impl Consumer {
     #[pyo3(signature = (timeout=None))]
     fn next(slf: Py<Self>, py: Python<'_>, timeout: Option<f64>) -> PyResult<Record> {
         let timeout = self::timeout(timeout)?;
+        // A record at hand costs one borrow and no lease.
         let buffered = {
             let mut this = borrow(slf.bind(py))?;
             this.slot().get_mut()?.try_next().map_err(sdk_error)?

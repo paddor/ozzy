@@ -98,6 +98,9 @@ impl State {
         Ok(())
     }
 
+    /// Give the partition the broker sessions of the current links: replace those
+    /// that changed, and end those without a link. Does nothing for a partition
+    /// without other copies.
     pub(super) fn sync_group(
         &mut self,
         group: GroupId,
@@ -287,6 +290,9 @@ impl State {
         Ok(())
     }
 
+    /// Take in up to one turn of `lane`: sixteen inputs or 2 MiB. An input that
+    /// the partition has no room for stays in `pending`, and the later ones of
+    /// the lane wait behind it, which keeps their order.
     fn receive_data(
         &mut self,
         cx: &mut Context<'_>,
@@ -318,6 +324,8 @@ impl State {
                 link.binding == input.binding
                     && self.routes.route(&input.message, input.binding).ok() == Some(input.route)
             });
+            // Its session ended or its partition left the shard while it was
+            // queued.
             if !current {
                 continue;
             }

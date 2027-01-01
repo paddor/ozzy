@@ -15,6 +15,9 @@ use std::time::Duration;
 mod recovered;
 pub(super) use recovered::{RecoveredServices, recovered_log, recovered_services};
 
+/// Open every configured partition placed on the shard and assemble the
+/// shard's state. Returns it with the log handles of those partitions. If one
+/// partition fails to open, those opened before it are shut down first.
 pub(super) async fn build(
     shard: &ShardContext,
     journals: &JournalPlan,
@@ -23,6 +26,8 @@ pub(super) async fn build(
 ) -> Result<(State, Handles), StartupError> {
     let topologies = topologies(&config)?;
     let (root, segment_bytes) = journals.device(&shard.plan.device)?;
+    // Without a class there is no `RuntimeLogs` to read the records, so look
+    // here whether the device still holds logs or topics that need one.
     if journals.logs.is_none() {
         let directory = root.join(ozzy_config::LOG_DIRECTORY);
         let records = crate::logs::registry::load(&shard.io, &directory).await?;

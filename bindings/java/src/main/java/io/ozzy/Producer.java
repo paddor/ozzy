@@ -5,7 +5,20 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
-/** One topic writer. Admission is not durable confirmation. Use try-with-resources. */
+/**
+ * Writes records to one topic. {@link #send(byte[], SendOptions) send} only hands a record over to
+ * the SDK, which batches it and sends it on, again if it has to. The record is stored once its
+ * {@link PendingRecord} is confirmed; until then a crash of this process can lose it.
+ *
+ * <p>Records to the same partition are stored in the order they were sent. While a send waits for
+ * room, every other call on the producer throws {@link BusyException}. Waiting for a {@link
+ * #flush()} or a confirmation does not occupy it. Use try-with-resources, as {@link #close()} waits
+ * for what was sent.
+ *
+ * <p>If brokers refuse a partition's records for good, for example because another process took
+ * this producer's identity over, every later send to that partition fails, and so do flush and
+ * close.
+ */
 public final class Producer implements AutoCloseable {
     final NativeResource resource;
     private final ClientConfig config;
@@ -16,7 +29,8 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Opaque 32-byte resume identity. Persist once, then resume after the old process stops.
+     * Opaque identity for {@link Client#producer(String, byte[], boolean)}. It does not change, so
+     * saving it once is enough.
      *
      * @return the 32-byte resume identity
      */
@@ -30,7 +44,8 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Number of topic partitions. It grows when the topic gets more.
+     * Number of partitions of the topic that this producer knows. It grows when the topic gets
+     * more, and a key may then lead to another partition than before.
      *
      * @return the topic's partition count
      */
@@ -44,7 +59,7 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit one buffer using automatic routing; waits for bounded capacity.
+     * {@link #send(byte[], SendOptions)} to a partition that the SDK picks.
      *
      * @param body record bytes
      * @return an observer of the admitted record
@@ -54,18 +69,31 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit bytes with explicit routing and optional ID; input is snapshotted before return.
+     * Send one record: copy it into the SDK's queue for its partition. If that queue is full, or
+     * the producer's {@linkplain ClientConfig.Batching#pendingBytes() unconfirmed bytes} are used
+     * up, this waits for room, as long as it takes. A full queue usually means that the brokers are
+     * slower than the sender, or away.
      *
-     * @param body record bytes
-     * @param options routing and optional event UUID
+     * <p>The record is not stored when this returns. An interrupted send was not accepted, and will
+     * not be sent.
+     *
+     * @param body record bytes, copied; the array may be reused at once
+     * @param options destination, message ID, and due time
      * @return an observer of the admitted record
+     * @throws IllegalArgumentException if the record is larger than the client's {@linkplain
+     *     ClientConfig.Limits limits}
+     * @throws BusyException if another send is waiting; the record was not accepted
+     * @throws ClosedException if the producer is closed or closing
+     * @throws OzzyException if the partition does not exist, the record or its due time is over the
+     *     topic's or broker's limits, or the partition refuses this producer for good
      */
     public PendingRecord send(byte[] body, SendOptions options) {
         return send(ByteBuffer.wrap(body), options);
     }
 
     /**
-     * Admit the buffer's remaining bytes using automatic routing.
+     * {@link #send(byte[], SendOptions)} of a buffer's remaining bytes, to a partition that the SDK
+     * picks.
      *
      * @param body buffer whose remaining bytes form the record
      * @return an observer of the admitted record
@@ -75,9 +103,9 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit multipart data using automatic routing.
+     * {@link #send(List, SendOptions)} to a partition that the SDK picks.
      *
-     * @param parts nonempty record parts, in order
+     * @param parts at least one part, in order
      * @return an observer of the admitted record
      */
     public PendingRecord send(List<ByteBuffer> parts) {
@@ -85,10 +113,11 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit the buffer's remaining bytes without changing its position.
+     * {@link #send(byte[], SendOptions)} of a buffer's remaining bytes, heap or direct. They are
+     * copied, and the buffer's position does not change.
      *
      * @param body buffer whose remaining bytes form the record
-     * @param options routing and optional event UUID
+     * @param options destination, message ID, and due time
      * @return an observer of the admitted record
      */
     public PendingRecord send(ByteBuffer body, SendOptions options) {
@@ -100,10 +129,11 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit nonempty multipart data, preserving empty parts.
+     * {@link #send(byte[], SendOptions)} of one record with several parts. Consumers get the same
+     * parts, empty ones included.
      *
-     * @param parts nonempty record parts, in order
-     * @param options routing and optional event UUID
+     * @param parts at least one part, in order; copied without changing positions
+     * @param options destination, message ID, and due time
      * @return an observer of the admitted record
      */
     public PendingRecord send(List<ByteBuffer> parts, SendOptions options) {
@@ -111,7 +141,7 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Asynchronous automatic-route admission. Ready calls stay inline.
+     * {@link #sendAsync(byte[], SendOptions)} to a partition that the SDK picks.
      *
      * @param body record bytes
      * @return a future that completes once the record is admitted
@@ -121,10 +151,15 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Asynchronous byte admission. Cancel before admission assigns no sequence.
+     * {@link #send(byte[], SendOptions)} without blocking. With room in the queue the returned
+     * future is complete already. Otherwise it completes once there is room, and no other send may
+     * start before that: wait for it, or cancel it, which withdraws the record.
      *
-     * @param body record bytes
-     * @param options routing and optional event UUID
+     * <p>The future's completion does not mean that the record is stored; see {@link
+     * PendingRecord#confirmedAsync()}.
+     *
+     * @param body record bytes, copied; the array may be reused at once
+     * @param options destination, message ID, and due time
      * @return a future that completes once the record is admitted
      */
     public CompletableFuture<PendingRecord> sendAsync(byte[] body, SendOptions options) {
@@ -132,7 +167,7 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit remaining buffer bytes asynchronously using automatic routing.
+     * {@link #sendAsync(ByteBuffer, SendOptions)} to a partition that the SDK picks.
      *
      * @param body buffer whose remaining bytes form the record
      * @return a future that completes once the record is admitted
@@ -142,9 +177,9 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Admit multipart data asynchronously using automatic routing.
+     * {@link #sendAsync(List, SendOptions)} to a partition that the SDK picks.
      *
-     * @param parts nonempty record parts, in order
+     * @param parts at least one part, in order
      * @return a future that completes once the record is admitted
      */
     public CompletableFuture<PendingRecord> sendAsync(List<ByteBuffer> parts) {
@@ -152,10 +187,11 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Asynchronous admission of remaining buffer bytes, preserving position.
+     * {@link #sendAsync(byte[], SendOptions)} of a buffer's remaining bytes. They are copied before
+     * this returns, and the buffer's position does not change.
      *
      * @param body buffer whose remaining bytes form the record
-     * @param options routing and optional event UUID
+     * @param options destination, message ID, and due time
      * @return a future that completes once the record is admitted
      */
     public CompletableFuture<PendingRecord> sendAsync(ByteBuffer body, SendOptions options) {
@@ -203,10 +239,10 @@ public final class Producer implements AutoCloseable {
     }
 
     /**
-     * Snapshot and admit multipart data asynchronously through the same Rust SDK path.
+     * {@link #sendAsync(byte[], SendOptions)} of one record with several parts.
      *
-     * @param parts nonempty record parts, in order
-     * @param options routing and optional event UUID
+     * @param parts at least one part, in order; copied before this returns
+     * @param options destination, message ID, and due time
      * @return a future that completes once the record is admitted
      */
     public CompletableFuture<PendingRecord> sendAsync(List<ByteBuffer> parts, SendOptions options) {
@@ -257,14 +293,20 @@ public final class Producer implements AutoCloseable {
                 };
     }
 
-    /** Wait for all admitted records to receive durable confirmation. */
+    /**
+     * Wait until every record sent before this call is confirmed. It waits as long as the brokers
+     * take. Batches go out on their own, so this is not needed to get records sent.
+     *
+     * @throws OzzyException if a partition failed for good; the outcome of its unconfirmed records
+     *     is unknown
+     */
     public void flush() {
         NativeFuture.await(flushAsync());
     }
 
     /**
-     * Wait asynchronously; canceling this observation leaves the writer usable. The captured
-     * prefix does not hold the producer, so sends may continue while it waits.
+     * {@link #flush()} without blocking. Sends may go on while it waits; it covers only the records
+     * before it. Canceling it stops the waiting and nothing else.
      *
      * @return a future that completes once the captured records are confirmed
      */
@@ -279,16 +321,28 @@ public final class Producer implements AutoCloseable {
         }
     }
 
-    /** Seal admission and drain admitted records; idempotent. */
+    /**
+     * Refuse new records, wait until all that were sent are confirmed or failed, and release the
+     * producer. There is no time limit: with the brokers away, this waits for them. Closing again
+     * does nothing.
+     *
+     * <p>An interrupt gives up: unconfirmed records are then abandoned, their outcome is unknown,
+     * and the producer stays closed for sends.
+     *
+     * @throws BusyException if a send is still waiting in another thread; the producer stays open
+     * @throws OzzyException if a record failed for good
+     */
     @Override
     public void close() {
         NativeFuture.await(closeAsync());
     }
 
     /**
-     * Seal and drain asynchronously. Cancellation leaves the writer sealed.
+     * {@link #close()} without blocking. Canceling it, also by {@code orTimeout}, abandons the
+     * records that are not confirmed yet and leaves the producer closed for sends. To bound the
+     * wait without that, bound a {@link #flushAsync()} first.
      *
-     * @return a future that completes once admitted records drain
+     * @return a future that completes once the sent records are confirmed or failed
      */
     public CompletableFuture<Void> closeAsync() {
         return resource.closeAsync(null);

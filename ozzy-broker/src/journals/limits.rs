@@ -313,10 +313,13 @@ fn reader_limits(
     }
 }
 
+/// What a partition gets of its device and its shard.
 struct Execution {
+    /// Of the whole controller. The shard has the share of `lane`.
     backend: ozzy_io::Limits,
     lane: usize,
     direct: bool,
+    /// Most operations in flight.
     operations: usize,
     resident_operations: usize,
     resident_bytes: usize,

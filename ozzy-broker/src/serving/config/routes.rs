@@ -26,6 +26,9 @@ pub(super) fn peer_endpoints(
         .collect()
 }
 
+/// Where to hear and repair from every other broker, and which identities its
+/// repair connections to this one have. Those are derived, not configured, so
+/// it fails when one equals a broker's or another repair connection's.
 pub(super) fn follower_routes(
     checked: &CheckedConfig,
     local: NodeId,

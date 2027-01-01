@@ -88,6 +88,7 @@ impl Payload {
     }
 }
 
+/// A topic writer, `None` once its close began.
 #[pyclass(module = "ozzy._native")]
 #[derive(Debug)]
 pub(crate) struct Producer(SyncWrapper<Slot<Option<SharedTopicWriter>>>);
@@ -121,6 +122,7 @@ impl Producer {
     }
 }
 
+/// A record's routing key or its partition; neither leaves it to the SDK.
 type Destination = (Option<Vec<u8>>, Option<u32>);
 
 /// A record's message ID and due time, each optional.
@@ -271,6 +273,8 @@ impl Producer {
             Ok(crate::awaitable::none())
         }))
     }
+    /// The writer leaves the slot first, so an interrupted close drops it and
+    /// gives its unconfirmed records up, and later calls find a closed handle.
     fn close(slf: &Bound<'_, Self>) -> PyResult<()> {
         let writer = {
             let mut this = borrow(slf)?;
@@ -296,29 +300,46 @@ impl Producer {
     }
 }
 
-/// Confirmation observer. Dropping it never cancels an admitted record.
+/// A record that was sent, and the way to learn that it is stored.
+///
+/// The SDK sends it whether anyone asks or not: dropping this object or
+/// canceling a wait withdraws nothing. It may be used from several threads at
+/// once, and after its producer is closed.
 #[pyclass(module = "ozzy._native", frozen)]
 #[derive(Debug)]
 pub(crate) struct PendingRecord(Slot<Arc<SharedTopicPendingRecord>, false>);
 
 #[pymethods]
 impl PendingRecord {
-    /// Topic UUID, formatted on access.
+    /// UUID of the topic. One created again under the same name has another.
     #[getter]
     fn topic_id(&self) -> PyResult<String> {
         Ok(self.0.get()?.topic().to_string())
     }
-    /// Numeric destination partition selected before admission.
+    /// Partition the record goes to. It does not change on retries.
     #[getter]
     fn partition(&self) -> PyResult<u32> {
         Ok(self.0.get()?.partition())
     }
-    /// Retry sequence within this producer and partition, independent of batching.
+    /// Number by which the brokers recognize a retry of this record.
+    ///
+    /// It counts per producer and partition, and is not the record's offset:
+    /// that comes with the receipt.
     #[getter]
     fn sequence(&self) -> PyResult<u64> {
         Ok(self.0.get()?.sequence())
     }
-    /// Wait for a durable receipt, releasing the GIL while waiting.
+    /// Wait until the record is stored durably: by the sole broker, or two of
+    /// three.
+    ///
+    /// The SDK retries through broken connections and leader changes for as
+    /// long as it takes, so this waits without a limit while the brokers are
+    /// away. After timeout seconds it raises `TimeoutError`, which stops only
+    /// this wait. `OzzyError` means that the record failed for good; it may be
+    /// stored nevertheless.
+    ///
+    /// Waiting for each record before sending the next makes a batch of every
+    /// record. Send several first, and then wait for them.
     #[pyo3(signature = (timeout=None))]
     fn confirmed(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Receipt> {
         let timeout = self::timeout(timeout)?;
@@ -329,7 +350,7 @@ impl PendingRecord {
         };
         result.map(Receipt::from).map_err(sdk_error)
     }
-    /// Await a durable receipt. Cancellation cancels only this observation.
+    /// As `confirmed()`, for asyncio. Canceling it stops only this wait.
     fn aconfirmed(&self) -> PyResult<Awaitable> {
         let pending = self.0.get()?.clone();
         Ok(Awaitable::hot(async move {
@@ -337,7 +358,10 @@ impl PendingRecord {
             Python::attach(|py| Py::new(py, Receipt::from(receipt)).map(Py::into_any))
         }))
     }
-    /// Return a receipt if ready, None if pending, or raise on failure.
+    /// The receipt, or None while the record is not confirmed yet.
+    ///
+    /// Raises `OzzyError` if the record failed for good; it may be stored
+    /// nevertheless.
     fn try_confirmed(&self) -> PyResult<Option<Receipt>> {
         self.0
             .get()?

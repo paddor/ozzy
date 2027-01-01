@@ -7,6 +7,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
+/**
+ * The JNI calls, which start operations and inspect handles, and the library's loading. {@link
+ * Fast} has the calls of the hot paths.
+ */
 final class Native {
     static {
         if (!Boolean.getBoolean("ozzy.native.registered")) load();
@@ -54,6 +58,12 @@ final class Native {
             long[] settings,
             String keyFile);
 
+    /**
+     * Start an operation and return its abort token, or 0 if it ended within the call. Operations:
+     * 1 opens a producer, 2 a consumer, 3 sends, 4 flushes, 5 receives, 6 waits for a confirmation,
+     * and 7 closes. 3, 5, and 7 keep the handle until the future's release. The handle is a pending
+     * record for 6, and the client for the opens. Arguments an operation does not use are null.
+     */
     static native long start(
             long handle,
             int operation,
@@ -68,16 +78,24 @@ final class Native {
     static native long group(
             long client, NativeFuture<?> future, String topic, String group, long[] options);
 
+    /** Abort an operation if it still runs, and free its token, which is used up by this. */
     static native void cancel(long token);
 
+    /** Drop a client, producer, or consumer without waiting for anything. */
     static native void release(long handle);
 
+    /** Addresses of the functions that {@link Fast} calls, in the order it expects. */
     static native long[] addresses();
 
+    /**
+     * Read a handle's state. Kinds: 0 a producer's partition count, 1 a consumer's checkpoint as
+     * topic ID and pairs of partition and offset, 2 its counters, 3 a group consumer's partitions.
+     */
     static native long[] inspect(long handle, int kind);
 
     static native byte[] identity(long handle);
 
+    /** The Java value of a native result. It owns the handle, which is released if this throws. */
     static Object wrap(
             int kind,
             long handle,
@@ -120,6 +138,7 @@ final class Native {
         };
     }
 
+    /** Release a handle that was opened for a future which ended without it. */
     static void discard(Object value) {
         if (value instanceof Client c) c.resource.discard();
         else if (value instanceof Producer p) p.resource.discard();

@@ -14,11 +14,13 @@ type MessageId = UUID | str
 
 
 class ConsumerStats(NamedTuple):
-    """Cumulative counters from one reader, preserved after close.
+    """How one consumer got its records, counted since it was opened.
 
-    live_records counts live PUB delivery; replayed_records counts PEER repair
-    and history. Their sum counts records returned to the application.
-    live_gaps counts transitions into repair, not missing records.
+    live_records are those the brokers published as they were stored.
+    replayed_records were read from the brokers' logs: history, and what the
+    consumer missed live. Their sum is all that were delivered. live_gaps counts
+    the times live delivery had a gap that replay then repaired. No record is
+    lost, and it is not their number.
     """
 
     live_records: int
@@ -28,12 +30,15 @@ class ConsumerStats(NamedTuple):
 
 @dataclass(frozen=True)
 class BrokerAddress:
-    """Persistent broker identity and its two configured OMQ endpoints.
+    """One broker to connect to: its identity and its two endpoints.
 
-    node_id is the nonzero UUID from the broker identity file. peer carries
-    control; data_peer carries records and replay. Use matching endpoint schemes,
-    for example tcp:// or lz4+tcp://. Clients never bind broker endpoints.
-    public_key is the key the broker has to prove, in a deployment with keys.
+    All of it comes from the deployment. node_id is the nonzero UUID from the
+    broker's identity file. peer is its control endpoint, for lookups,
+    subscriptions, and confirmations. data_peer is the one for records that are
+    sent or replayed, and not the same. The endpoint's scheme selects transport
+    compression, for example tcp:// or lz4+tcp://. public_key is the key the
+    broker has to prove. Either every broker has one and the client a key_file,
+    or neither.
     """
 
     node_id: UUID | str
@@ -44,25 +49,47 @@ class BrokerAddress:
 
 @dataclass(frozen=True)
 class ClientConfig:
-    """Finite Rust SDK windows shared by this client's handles.
+    """Brokers and bounds of one client, shared by every handle it opens.
 
-    brokers lists broker identities and endpoints. max_partitions bounds topic
-    metadata, with the partitions a topic may get later; max_producers and
-    max_consumers reserve handle capacity.
-    max_packet_bytes bounds an envelope payload; max_record_bytes bounds one
-    uncompressed record. max_records and max_parts bound outbound batches.
-    reader_max_records and reader_max_parts independently bound inbound frames.
-    reader_queue_messages (1..64) bounds OMQ publication buffering.
-    request_timeout is positive seconds; compression is 'lz4', 'zstd'
-    (experimental), or 'raw'.
-    owner_threads (1..64) SDK threads share the partition writers; reads and
-    control stay on the first.
-    key_file names this client's secret key file, which `ozzy keygen` creates.
-    A deployment with keys needs it, with a public_key on every broker.
+    brokers are the sole broker, or all three of a quorum deployment.
 
-    Bounds reserve memory before opening. Invalid or overflowing configurations
-    raise ValueError, OverflowError, or OzzyError when constructing a client.
-    Transport compression is selected separately by endpoint scheme.
+    Room for handles. The client reserves enough for max_producers producers and
+    max_consumers consumers that each use all of max_partitions at once, so
+    handles on smaller topics leave room for more of them. Opening one beyond
+    that raises OzzyError; closing one makes room again. max_partitions counts
+    the partitions of all topics the client uses while it is open, together with
+    those the topics may get later. A topic that does not fit cannot be opened.
+
+    Bounds of records, in uncompressed bytes. max_record_bytes bounds one record,
+    all parts together; a larger one raises ValueError. max_packet_bytes bounds
+    the payload of one request sent or frame received, and a record has to fit.
+    max_records and max_parts bound one request, which holds a batch of records
+    for one partition, so max_parts also bounds one record. Raise max_records for
+    throughput with small records; at most 2048 are used. reader_max_records and
+    reader_max_parts bound a received frame. They do not depend on the former:
+    brokers may put records of several requests into one frame. The brokers have
+    limits of their own, and a record above theirs fails its send.
+
+    reader_queue_messages (1 to 64) is how many published frames are held per
+    partition until the application takes them. A consumer that is further behind
+    loses nothing: it reads on from the brokers' logs.
+
+    request_timeout, in seconds, is how long one request to a broker may take,
+    such as looking up the topic when a handle opens. It does not limit sending,
+    confirmations, or receiving, which go on once the brokers are back.
+
+    compression is how producers pack their batches, which the brokers also store
+    that way: 'lz4', 'zstd' (experimental), or 'raw'. Consumers read all of them.
+    Use 'raw' over lz4+tcp:// endpoints, which compress on their own.
+
+    owner_threads (1 to 64) is the number of Rust SDK threads. Partition writers
+    take them in turn; reads and control stay on the first.
+
+    key_file names this client's secret key file, which `ozzy keygen` creates. A
+    deployment with keys needs it, with a public_key on every broker.
+
+    Nothing is checked here. Creating a client raises ValueError, OverflowError,
+    or OzzyError for a configuration that is invalid or does not fit together.
     """
 
     brokers: Sequence[BrokerAddress]
@@ -112,11 +139,17 @@ class ClientConfig:
 
 @dataclass(frozen=True)
 class Checkpoint:
-    """Topic UUID and (numeric partition, first undelivered offset) pairs.
+    """How far a Consumer has delivered, for an application to keep its progress.
 
-    Persist only after processing succeeds. This value does not commit progress
-    to the broker and cannot restore records removed by retention. Positions
-    describe partition-global offsets, not a producer's retry sequence.
+    topic_id is the topic's UUID. positions has a pair for every partition the
+    consumer reads: its number, and the offset of its first undelivered record.
+    Ozzy does not store it. Save it once every record delivered before it is
+    processed, and pass an equal one to Client.consumer() to resume. Records
+    processed after the last saved checkpoint are delivered again after a crash.
+
+    A topic deleted and created again under the same name refuses it. It does not
+    hold records back from retention: if the next record of a partition has
+    expired meanwhile, reading fails rather than skipping ahead.
     """
 
     topic_id: str

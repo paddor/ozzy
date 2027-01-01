@@ -6,6 +6,8 @@ use loom::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// The groups of the shard and the dispatcher threads. A failure in one stops
+/// both and is the result of both, but each finishes by itself.
 pub(crate) fn startup_groups(shards: usize, dispatchers: usize) -> (Registration, Registration) {
     let application = State::new(shards);
     let mut frontend = State::new(dispatchers);
@@ -17,16 +19,21 @@ pub(crate) fn startup_groups(shards: usize, dispatchers: usize) -> (Registration
     )
 }
 
+/// A group of owner threads that start, fail, and stop together.
 #[derive(Debug)]
 pub(crate) struct State {
     pub(crate) stop: CloseSignal,
+    /// Closed once the last `Registration` is gone.
     pub(crate) finished: CloseSignal,
     pub(crate) threads: usize,
+    /// Registrations that live.
     active: AtomicUsize,
+    /// The first failure, which is the result of the group.
     error: Arc<OnceLock<Failure>>,
     owned: ozzy_io::OwnedThreads,
 }
 
+/// The part of a [`StartupError`] that can be cloned for each observer.
 #[derive(Debug, Clone)]
 enum Failure {
     Shard(u32, String),
@@ -79,6 +86,8 @@ impl State {
     }
 }
 
+/// Keeps a group from finishing. Each thread holds one until it ends, and the
+/// starter holds one until all threads have theirs.
 pub(crate) struct Registration(Arc<State>);
 impl Registration {
     pub(crate) fn new(state: Arc<State>) -> Self {

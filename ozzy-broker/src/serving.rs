@@ -47,6 +47,7 @@ pub struct Broker {
     frontend: Frontend,
     devices: DeviceDrain,
     registered: Registered,
+    /// Whether the wall clock agrees with the other brokers.
     clock: ozzy_runtime::frontend::ClockTrust,
     logs: logs::Runtime,
     replacement: crate::replacement::Replacement,
@@ -74,6 +75,8 @@ enum Standing {
     Voting,
 }
 
+/// What a shard hands over once it has opened its partitions. The dispatchers
+/// bind when every shard has sent its own.
 struct Registration {
     id: u32,
     standing: tokio::sync::watch::Receiver<Standing>,

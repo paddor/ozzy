@@ -23,9 +23,12 @@ impl StorageOwner for DevicePools {
     }
 }
 
+/// The broker's hold on its drain. Dropping it requests the drain.
 #[derive(Debug)]
 pub(super) struct DeviceDrain(pub(super) Arc<Drain>);
 
+/// Stops a broker in order: the shards and dispatchers, then the devices they
+/// used. Its own thread does that, so it ends even if nobody waits for it.
 #[derive(Debug)]
 pub(super) struct Drain {
     pub(super) application: Arc<State>,
@@ -35,8 +38,10 @@ pub(super) struct Drain {
     /// and the catalog owner thread, when it has runtime topics. They stop
     /// with the application owners.
     owners: ozzy_io::OwnedThreads,
+    /// Only the first request starts the drain thread.
     started: AtomicBool,
     finished: CloseSignal,
+    /// Why the drain itself failed. The owners' errors are in their states.
     error: OnceLock<String>,
 }
 
@@ -93,6 +98,7 @@ impl DeviceDrain {
 }
 
 impl Drain {
+    /// Ask all owners to stop and start to drain. Returns at once.
     pub(super) fn request(self: &Arc<Self>) {
         self.frontend.stop.close();
         self.application.stop.close();
@@ -130,6 +136,8 @@ impl Drain {
         self.pools.drain();
     }
 
+    /// Wait for the end of a requested drain. Reports its own failure before
+    /// that of an owner.
     pub(super) async fn closed(&self) -> Result<(), StartupError> {
         self.finished.closed().await;
         if let Some(error) = self.error.get() {

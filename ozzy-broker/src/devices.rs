@@ -43,6 +43,8 @@ impl DevicePools {
         Self::start_with(plan, initializer)
     }
 
+    /// Check every controller before the first one starts a thread. The lanes
+    /// come back ordered by shard.
     fn start_with(
         plan: &BrokerPlan,
         initialize: impl Fn(&ControllerPlan) -> Initializer,

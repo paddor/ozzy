@@ -235,11 +235,13 @@ pub const OVERHEAD: usize = 61;
 /// One uncompressed batch of format 2, built a record at a time.
 #[derive(Debug, Default)]
 pub struct Builder {
+    /// The offsets of its first and last record.
     first: i64,
     last: i64,
     base_timestamp: i64,
     max_timestamp: i64,
     count: i32,
+    /// The batch so far, behind [`OVERHEAD`] bytes for its fields.
     records: Vec<u8>,
 }
 

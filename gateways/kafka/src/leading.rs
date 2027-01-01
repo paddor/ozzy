@@ -123,6 +123,7 @@ struct State<K> {
     routes: Option<TopicRoutes>,
     /// The partitions this gateway's broker leads.
     led: BTreeMap<u32, Phase<K>>,
+    /// Loads begun so far. Each has the next number.
     loads: u64,
 }
 
@@ -130,7 +131,9 @@ struct State<K> {
 type Source<K> = Pin<Box<dyn Future<Output = (u32, u64, Read<K>)>>>;
 
 enum Read<K> {
+    /// What the partition held when it was opened, and the reader to go on with.
     Loaded(Result<(Box<K>, TopicReader), String>),
+    /// The records that came since.
     Followed(TopicReader, Result<Vec<TopicRecord>, String>),
 }
 

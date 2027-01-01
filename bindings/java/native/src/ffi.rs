@@ -26,6 +26,8 @@ use std::{
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("Ozzy Java requires a 64-bit JVM");
 
+/// Run a JNI call's `work`. A failure or panic becomes a pending Java exception
+/// and the default value.
 fn boundary<T: Default>(
     env: &mut JNIEnv<'_>,
     work: impl FnOnce(&mut JNIEnv<'_>) -> Result<T, Error>,
@@ -258,6 +260,9 @@ pub(crate) extern "system" fn Java_io_ozzy_Native_identity(
     })
 }
 
+/// Run a downcall's `work`, which returns 1 with a result in `output` and 0
+/// without. A failure or panic returns a negative status and leaves in `output`
+/// the message's length as `u32`, then up to 124 bytes of it.
 fn fast(output: *mut [u64; 16], work: impl FnOnce() -> Result<i32, Error>) -> i32 {
     match catch_unwind(AssertUnwindSafe(work)) {
         Ok(Ok(value)) => value,
