@@ -43,8 +43,9 @@ impl BrokerLinks {
     }
 
     /// [`Self::topic`] by a client that has heard of this many `partitions`. A
-    /// broker that has just started may not have heard of them all yet: the
-    /// other connected ones get to answer then, and the most count.
+    /// broker that has just started may not have heard of them all yet, or has no
+    /// room for them: the others get to answer then, also those not connected
+    /// yet, and the most count.
     pub(in crate::replicated) async fn topic_with(
         &self,
         name: &str,
@@ -81,9 +82,12 @@ impl BrokerLinks {
                 Err(error) => return Err(error),
             }
             // What was answered stands once no connected broker is left to ask.
+            // A client that has heard of more partitions waits for every broker:
+            // another one has them.
             let refused = matches!(failure, BrokerLinkError::Rejected { .. });
+            let mut left = waiting.iter();
             if (refused || fewer.is_some())
-                && !waiting.iter().any(|&other| self.session(other).is_some())
+                && !left.any(|&other| partitions > 0 || self.session(other).is_some())
             {
                 break;
             }

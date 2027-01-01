@@ -675,8 +675,9 @@ groups, retention, deduplication, delay.
   partitions gets an error from the next call.
 - A broker that is behind answers a lookup with the count it has. A client that
   heard of more, or whose checkpoint or filter names more, waits for the other
-  connected brokers and takes the largest count. Otherwise it starts with what it
-  was told and gets the rest as added partitions, read from their first record.
+  brokers, also for those it is not connected to yet, until its request timeout, and
+  takes the largest count. Otherwise it starts with what it was told and gets the
+  rest as added partitions, read from their first record.
 - A request answers once its entry is confirmed and the answering broker
   applied it. The other brokers follow; a new topic serves once two
   copies of a partition exist. The same create again answers the same.

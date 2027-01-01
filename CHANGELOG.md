@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A reader whose checkpoint or filter names partitions that its topic got later no
+  longer fails with "invalid topic reader configuration" right after its client
+  started, when the first broker it reached does not have them yet. It asks the
+  others too, also while it still connects to them.
+
 ## [0.18.0] - 2027-01-01
 
 ### Breaking
