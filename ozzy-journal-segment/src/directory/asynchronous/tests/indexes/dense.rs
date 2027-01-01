@@ -35,7 +35,6 @@ fn dense_body(batch: u32, partition: PartitionIncarnation) -> Vec<u8> {
                 append_timestamp_millis: batch_time(batch),
                 records: (first..first + BATCH_RECORDS)
                     .map(|offset| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: id(offset),
                         parts: vec![payload.as_slice()].into(),
                     })

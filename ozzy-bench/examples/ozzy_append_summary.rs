@@ -49,7 +49,6 @@ fn body(batches: usize, records: u128) -> BenchResult<Vec<u8>> {
         append_timestamp_millis: 42,
         records: (0..records)
             .map(|index| AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes((index + 1).to_be_bytes()),
                 parts: std::iter::once(payload.as_slice()).collect(),
             })

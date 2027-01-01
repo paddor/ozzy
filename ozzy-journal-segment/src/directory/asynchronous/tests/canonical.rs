@@ -66,7 +66,6 @@ fn append(id: u8, sequence: u64, offset: u64) -> OperationBody<'static> {
             first_offset: Offset::new(offset),
             append_timestamp_millis: 100,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([0x40; 16]),
                 parts: vec![b"payload".as_slice()].into(),
             }]

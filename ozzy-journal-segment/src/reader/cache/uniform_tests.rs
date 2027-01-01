@@ -83,7 +83,7 @@ impl Fixture {
         let trusted = proof.batch(&body, OperationLimits::default()).unwrap();
         let ordinary = decode_append_batches(&body, OperationLimits::default()).unwrap();
         for batch in std::iter::once(trusted).chain(ordinary) {
-            assert_eq!(batch.uniform_raw_record_bytes(), self.uniform);
+            assert_eq!(batch.uniform_record_bytes(), self.uniform);
             let cached = cache_batch(&body, &batch).unwrap();
             assert_eq!(cached.records.retained_bytes() == 0, self.uniform.is_some());
             assert!(cached.records.get(self.records.len(), &body).is_none());

@@ -401,11 +401,6 @@ impl RecordView<'_> {
         (self.shared_backing_bytes? <= maximum).then(|| (self.body, self.record.parts.iter()))
     }
 
-    /// Payload representation, without decoding its bytes.
-    pub fn encoding(&self) -> ozzy_proto::data::Encoding {
-        self.record.encoding
-    }
-
     /// Stable identity of this validated selected record.
     #[inline]
     pub fn message_id(&self) -> MessageId {
@@ -456,7 +451,6 @@ impl RecordView<'_> {
     fn with_parts(&self, parts: SmallVec<[Bytes; 2]>) -> IndexedRecord {
         let summary = self.batch.summary;
         IndexedRecord {
-            encoding: self.record.encoding,
             partition: summary.partition,
             owner_epoch: summary.owner_epoch,
             producer_id: summary.producer_id,

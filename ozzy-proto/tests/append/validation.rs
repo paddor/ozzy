@@ -5,7 +5,6 @@ use super::*;
 #[test]
 fn append_routing_reads_only_fixed_destination_and_writer_prefix() {
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &[b"abcd"],
     }];
@@ -45,7 +44,6 @@ fn append_routing_reads_only_fixed_destination_and_writer_prefix() {
 #[test]
 fn append_rejects_truncation_trailing_bytes_forged_counts_and_sequence_overflow() {
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &[b"abcd"],
     }];
@@ -103,7 +101,6 @@ fn append_rejects_truncation_trailing_bytes_forged_counts_and_sequence_overflow(
 #[test]
 fn append_requires_request_correlation_session_and_directional_limits() {
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &[b"abcd"],
     }];
@@ -186,7 +183,6 @@ fn append_requires_request_correlation_session_and_directional_limits() {
 #[test]
 fn encoding_reuses_its_buffer() {
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &[b"abcd"],
     }];
@@ -208,7 +204,6 @@ fn encoding_reuses_its_buffer() {
 #[test]
 fn encoding_preserves_the_previous_frame_on_every_bound_failure() {
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &[b"ab", b"", b"cd"],
     }];
@@ -288,17 +283,14 @@ fn encoding_preserves_the_previous_frame_on_every_bound_failure() {
 fn record_iterators_are_independent_and_preserve_empty_records() {
     let records = [
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([7; 16]),
             parts: &[b"a", b"b"],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([8; 16]),
             parts: &[b""],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([9; 16]),
             parts: &[b"c", b"", b"d"],
         },

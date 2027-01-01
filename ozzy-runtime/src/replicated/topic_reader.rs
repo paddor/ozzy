@@ -5,7 +5,6 @@ mod config;
 use config::check_refresh;
 pub use config::{PartitionPosition, ReaderStart, TopicCheckpoint, TopicReaderConfig};
 mod cursor;
-mod decoder;
 mod parked;
 mod sweep;
 use super::{
@@ -15,7 +14,6 @@ use super::{
 use bytes::Bytes;
 use closing::Closing;
 use cursor::{Cursor, Observed, VisitTime};
-use decoder::Decoder;
 pub use ozzy_proto::data::RecordPayload;
 pub use ozzy_proto::reader::IdPolicy;
 use ozzy_proto::{MessageId, Offset, PartitionIncarnation, TopicId};
@@ -90,7 +88,6 @@ pub struct TopicReader {
     /// The wait for the earliest cursor deadline, kept across `next` calls.
     timer: OwnerTimer,
     sweep: Sweep,
-    decoder: Decoder,
     parked: Parked,
     failed: bool,
     closed: bool,
@@ -154,7 +151,6 @@ impl TopicReader {
             input: std::sync::Arc::default(),
             timer: OwnerTimer::default(),
             sweep: Sweep::default(),
-            decoder: Decoder::default(),
             parked: Parked::default(),
             failed: false,
             closed: false,
@@ -449,7 +445,7 @@ impl TopicReader {
                 continue;
             }
             let observed = Observed { routes, now: &now };
-            match cursor.poll(&self.routes, &mut self.decoder, observed, cx) {
+            match cursor.poll(&self.routes, observed, cx) {
                 Poll::Ready(Ok(record)) => {
                     self.sweep.took(index);
                     return Poll::Ready(Ok(record));

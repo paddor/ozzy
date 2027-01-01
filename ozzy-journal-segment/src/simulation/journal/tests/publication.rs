@@ -134,7 +134,6 @@ fn append_body() -> Vec<u8> {
                 first_offset: Offset::ZERO,
                 append_timestamp_millis: 0,
                 records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([3; 16]),
                     parts: vec![payload.as_slice()].into(),
                 }]

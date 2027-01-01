@@ -27,8 +27,6 @@ pub use cache::{
 /// One canonical Append record copied from its authoritative segment entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedRecord {
-    /// Payload representation.
-    pub encoding: ozzy_proto::data::Encoding,
     /// Exact partition record incarnation.
     pub partition: PartitionIncarnation,
     /// Partition ownership fence at canonical admission.

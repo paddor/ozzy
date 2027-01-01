@@ -23,10 +23,6 @@ async fn typed_intake_stays_raw_until_the_sdk_groups_records() {
     driver.settle();
     assert_eq!(driver.inbox.used(), 2);
     assert_eq!(driver.admission.records.len(), 2);
-    assert_eq!(
-        driver.admission.records[0].encoding,
-        ozzy_proto::data::Encoding::Raw
-    );
     assert_eq!(driver.admission.records[1].body.bytes(), b"tiny");
     assert_eq!((large.sequence(), small.sequence()), (0, 1));
     confirm(&mut driver, 1, 100).unwrap();

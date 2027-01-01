@@ -67,11 +67,10 @@ impl<'a> FromIterator<AppendRecord<'a>> for AppendRecordList<'a> {
 impl PartialEq for AppendRecordList<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len()
-            && self.iter().zip(other.iter()).all(|(a, b)| {
-                a.encoding == b.encoding
-                    && a.message_id == b.message_id
-                    && a.parts.iter().eq(b.parts.iter())
-            })
+            && self
+                .iter()
+                .zip(other.iter())
+                .all(|(a, b)| a.message_id == b.message_id && a.parts.iter().eq(b.parts.iter()))
     }
 }
 
@@ -89,8 +88,6 @@ impl<'a, 'data> IntoIterator for &'a AppendRecordList<'data> {
 /// A record view without payload ownership or per-record scratch storage.
 #[derive(Debug, Clone, Copy)]
 pub struct RecordRef<'a> {
-    /// Payload representation, preserved through persistence and replay.
-    pub encoding: ozzy_proto::data::Encoding,
     /// Application record identity preserved through retry and replay.
     pub message_id: MessageId,
     /// Opaque payload parts in record order.
@@ -101,7 +98,6 @@ impl<'a> RecordRef<'a> {
     #[inline]
     fn described(record: &'a AppendRecord<'_>) -> Self {
         Self {
-            encoding: record.encoding,
             message_id: record.message_id,
             parts: RecordParts::Described(&record.parts),
         }
@@ -110,7 +106,6 @@ impl<'a> RecordRef<'a> {
     #[inline]
     fn owned(record: &'a OwnedRecord) -> Self {
         Self {
-            encoding: record.encoding,
             message_id: record.message_id,
             parts: RecordParts::Owned(&record.payload),
         }

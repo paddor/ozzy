@@ -170,7 +170,6 @@ fn append_body(args: &Args, sequence: u64) -> Result<Vec<u8>> {
         .chunks_exact(args.record_bytes)
         .enumerate()
         .map(|(i, part)| AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes((u128::from(sequence) + i as u128 + 1).to_be_bytes()),
             parts: [part].into_iter().collect(),
         })

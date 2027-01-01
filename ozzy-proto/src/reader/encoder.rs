@@ -229,7 +229,7 @@ impl<'a> RecordsEncoder<'a> {
     /// On failure, this chunk leaves the output unchanged.
     pub fn extend<'b, I, P>(&mut self, records: I) -> Result<(), CodecError>
     where
-        I: ExactSizeIterator<Item = (crate::MessageId, data::Encoding, P)>,
+        I: ExactSizeIterator<Item = (crate::MessageId, P)>,
         P: Iterator<Item = &'b [u8]>,
     {
         if self.has_encoded_payload() {
@@ -272,23 +272,17 @@ impl<'a> RecordsEncoder<'a> {
     /// removes.
     fn write_entries<'b, P>(
         &mut self,
-        records: impl Iterator<Item = (crate::MessageId, data::Encoding, P)>,
+        records: impl Iterator<Item = (crate::MessageId, P)>,
     ) -> Result<usize, CodecError>
     where
         P: Iterator<Item = &'b [u8]>,
     {
         let mut total_parts = 0;
-        for (id, encoding, parts) in records {
-            let count_at = self.begin_entry(id, encoding)?;
+        for (id, parts) in records {
+            let count_at = self.begin_entry(id)?;
             let mut record_bytes = 0_usize;
             let mut count = 0_u32;
             for part in parts {
-                if encoding
-                    .frame_offset(part, self.limits.max_parts, self.limits.max_record_bytes)
-                    .is_none()
-                {
-                    return Err(CodecError::Length);
-                }
                 total_parts = data::add(total_parts, 1)?;
                 data::count(total_parts)?;
                 if data::add(self.parts, total_parts)? > self.limits.max_parts {
@@ -297,30 +291,18 @@ impl<'a> RecordsEncoder<'a> {
                 self.push_part(part, &mut record_bytes)?;
                 count = count.checked_add(1).ok_or(CodecError::Length)?;
             }
-            if !encoding.validate(
-                count as usize,
-                self.limits.max_parts,
-                self.limits.max_record_bytes,
-            ) {
+            if count == 0 {
                 return Err(CodecError::Parts);
             }
-            layout::patch(
-                self.metadata,
-                count_at,
-                (count | encoding.tag()).to_be_bytes(),
-            )?;
+            layout::patch(self.metadata, count_at, count.to_be_bytes())?;
         }
         Ok(total_parts)
     }
 
     /// Write one descriptor head within the frame limit. Returns where its
     /// part count goes once the parts are known.
-    fn begin_entry(
-        &mut self,
-        id: crate::MessageId,
-        encoding: data::Encoding,
-    ) -> Result<usize, CodecError> {
-        let header_end = data::add(self.metadata.len(), encoding.head_bytes())?;
+    fn begin_entry(&mut self, id: crate::MessageId) -> Result<usize, CodecError> {
+        let header_end = data::add(self.metadata.len(), data::DESCRIPTOR_HEAD_BYTES)?;
         frame_capacity(
             self.metadata,
             header_end,
@@ -329,10 +311,6 @@ impl<'a> RecordsEncoder<'a> {
         self.metadata.extend_from_slice(id.as_bytes());
         let count_at = self.metadata.len();
         self.metadata.extend_from_slice(&[0; 4]);
-        if let data::Encoding::Lz4 { decoded_bytes } = encoding {
-            self.metadata
-                .extend_from_slice(&decoded_bytes.to_be_bytes());
-        }
         Ok(count_at)
     }
 

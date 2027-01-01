@@ -32,7 +32,6 @@ pub(super) fn body(shape: Shape, count: usize, first: u64) -> Result<Vec<u8>> {
                     .iter()
                     .enumerate()
                     .map(|(i, p)| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes(
                             ((0x9e37_79b9_7f4a_7c15_u128 << 64) | u128::from(first + i as u64))
                                 .to_be_bytes(),

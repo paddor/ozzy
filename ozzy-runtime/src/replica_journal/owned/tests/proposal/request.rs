@@ -73,7 +73,6 @@ pub(in crate::replica_journal::owned::tests) fn prepare_wire(
         .records
         .iter()
         .map(|record| Record {
-            encoding: record.encoding,
             message_id: record.message_id,
             parts: &record.parts,
         })

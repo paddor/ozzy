@@ -73,12 +73,10 @@ fn populated_state() -> CanonicalState {
                 append_timestamp_millis: 123,
                 records: vec![
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x30; 16]),
                         parts: vec![b"a".as_slice(), b"bc".as_slice()].into(),
                     },
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x31; 16]),
                         parts: vec![b"def".as_slice()].into(),
                     },

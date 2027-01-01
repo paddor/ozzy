@@ -24,7 +24,6 @@ fn fixture(part_count: usize) -> Vec<u8> {
             append_timestamp_millis: 42,
             records: (0_u128..1_000)
                 .map(|index| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes(index.to_be_bytes()),
                     parts: std::iter::repeat_n(b"payload".as_slice(), part_count).collect(),
                 })

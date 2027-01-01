@@ -26,7 +26,6 @@ fn native_large_proposal_yields_before_admission_and_keeps_local_durability() {
         producer_epoch: template.producer_epoch,
         first_sequence: template.first_sequence,
         records: vec![ozzy_journal::operation::AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: ozzy_proto::MessageId::from_bytes([1; 16]),
             parts: vec![payload.as_slice()].into(),
         }],

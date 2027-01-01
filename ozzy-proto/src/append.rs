@@ -198,13 +198,6 @@ pub fn encode_append(
         append.owner_epoch,
         append.key,
     )?;
-    if append
-        .records
-        .iter()
-        .any(|record| record.encoding != crate::data::Encoding::Raw)
-    {
-        return Err(CodecError::Profile);
-    }
     let (descriptors, decoded_bytes) =
         super::data::records_size(append.records, append.key.first_sequence, limits)?;
     let (profile, due_bytes) = profile(append)?;

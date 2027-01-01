@@ -11,7 +11,7 @@ use omq_tokio::{Message, TrySendError};
 use ozzy_proto::{
     Envelope, EnvelopeLimits, LinkSessionId, NodeId, Opcode, Packet, RequestId,
     append::{self, Authority, Policy},
-    data::{DataLimits, Encoding},
+    data::DataLimits,
     decode_packet, handshake,
     producer::{self, Mode, Open},
 };
@@ -147,7 +147,6 @@ fn append_due(
 ) -> Message {
     let records: Vec<_> = (0..count)
         .map(|index| append::Record {
-            encoding: Encoding::Raw,
             message_id: ozzy_proto::MessageId::from_bytes([writer + first as u8 + index; 16]),
             parts: &[b"opaque"],
         })

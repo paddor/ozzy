@@ -36,12 +36,10 @@ fn append_body(second: u8) -> OperationBody<'static> {
                 append_timestamp_millis: 123,
                 records: vec![
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x40; 16]),
                         parts: vec![b"header".as_slice(), b"payload".as_slice()].into(),
                     },
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x41; 16]),
                         parts: vec![b"second".as_slice()].into(),
                     },
@@ -57,7 +55,6 @@ fn append_body(second: u8) -> OperationBody<'static> {
                 first_offset: Offset::new(80),
                 append_timestamp_millis: 123,
                 records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([0x42; 16]),
                     parts: vec![b"third".as_slice()].into(),
                 }]

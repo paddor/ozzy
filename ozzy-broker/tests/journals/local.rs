@@ -176,7 +176,6 @@ async fn append_records(actor: &mut LocalActor, incarnation: ozzy_proto::Partiti
                 append_timestamp_millis: 777,
                 records: (0..count)
                     .map(|index| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes(
                             (first + index + 1)
                                 .to_be_bytes()

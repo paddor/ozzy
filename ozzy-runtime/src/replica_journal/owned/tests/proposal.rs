@@ -26,7 +26,6 @@ pub(super) fn request(writer: u8, first: u64, count: usize) -> ProducerAppend<'s
         first_sequence: ProducerSequence::new(first),
         records: (0..count)
             .map(|i| AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([(first + i as u64 + 1) as u8; 16]),
                 parts: vec![b"opaque".as_slice(), b"\0\xff".as_slice()].into(),
             })

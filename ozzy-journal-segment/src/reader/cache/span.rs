@@ -163,18 +163,10 @@ mod tests {
         Append, AppendBatch, AppendRecord, OperationBody, OperationLimits, decode_append_batches,
         encode_operation_body,
     };
-    use ozzy_proto::data::{DataLimits, Encoding, Record};
+    use ozzy_proto::data::{DataLimits, Record};
     use ozzy_proto::{
         MessageId, OwnerEpoch, PartitionIncarnation, ProducerEpoch, ProducerId, ProducerSequence,
     };
-
-    fn encoding(i: usize) -> Encoding {
-        if i == 5 {
-            Encoding::Lz4 { decoded_bytes: 7 }
-        } else {
-            Encoding::Raw
-        }
-    }
 
     fn id(i: usize) -> MessageId {
         MessageId::from_bytes([i as u8 + 1; 16])
@@ -184,7 +176,7 @@ mod tests {
         let parts: Vec<Vec<Vec<u8>>> = (0..12)
             .map(|i| {
                 if i == 5 {
-                    vec![vec![0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0xff]]
+                    vec![vec![0xff; 13]]
                 } else {
                     vec![vec![], vec![i as u8; i * 37], vec![]]
                 }
@@ -205,7 +197,6 @@ mod tests {
                             .iter()
                             .enumerate()
                             .map(|(i, parts)| AppendRecord {
-                                encoding: encoding(i),
                                 message_id: id(i),
                                 parts: parts.iter().map(Vec::as_slice).collect(),
                             })
@@ -281,7 +272,6 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, parts)| Record {
-                        encoding: encoding(start + i),
                         message_id: id(start + i),
                         parts,
                     })
@@ -383,7 +373,6 @@ mod tests {
                 record.message_id(),
                 MessageId::from_bytes(((index + 1) as u128).to_be_bytes())
             );
-            assert_eq!(record.encoding(), Encoding::Raw);
             assert_eq!(record.payload_bytes(), 128);
             assert_eq!(
                 record.parts().collect::<Vec<_>>(),

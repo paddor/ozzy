@@ -322,7 +322,6 @@ fn async_range_reads_each_enclosing_append_once() {
     let payload = [0x42; 256];
     append.batches[0].records = (0..3)
         .map(|number| AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([number + 1; 16]),
             parts: vec![payload.as_slice()].into(),
         })

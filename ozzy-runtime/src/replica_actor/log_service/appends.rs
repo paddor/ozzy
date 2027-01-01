@@ -111,7 +111,6 @@ fn prepare(
         .records
         .iter()
         .map(|record| AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: record.id,
             parts: record.parts.iter().map(AsRef::as_ref).collect(),
         })

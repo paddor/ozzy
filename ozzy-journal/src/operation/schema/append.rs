@@ -10,8 +10,6 @@ use smallvec::SmallVec;
 /// One record within a canonical append sub-batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppendRecord<'a> {
-    /// Payload representation, preserved through persistence and replay.
-    pub encoding: ozzy_proto::data::Encoding,
     /// Application record identity preserved through retry and replay.
     pub message_id: MessageId,
     /// Opaque payload parts in record order.

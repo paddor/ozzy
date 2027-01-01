@@ -2,7 +2,7 @@
 //! are retained; identities, encodings and part lengths stay in the body.
 
 use super::{AppendBatchView, IndexedReadError, MessageId, Range};
-use ozzy_proto::data::Encoding;
+use ozzy_proto::data::DESCRIPTOR_HEAD_BYTES;
 use ozzy_proto::layout::{self, Reader};
 
 /// Where the descriptor and the payload of one record start.
@@ -15,7 +15,7 @@ pub(super) struct RecordStart {
 /// Where the records of one batch lie, in the smallest form that fits them.
 #[derive(Debug)]
 pub(super) enum CachedRecords {
-    /// Raw records of one part, all with `record_bytes`.
+    /// Records of one part, all with `record_bytes`.
     Uniform {
         count: usize,
         descriptor: usize,
@@ -28,7 +28,7 @@ pub(super) enum CachedRecords {
         /// Of all records.
         parts: usize,
     },
-    /// A compact batch: one raw part for each record, at the position of its
+    /// A compact batch: one part for each record, at the position of its
     /// ID. `offsets` has one more entry, the end of the last one.
     Packed {
         ids: Vec<MessageId>,
@@ -45,7 +45,7 @@ impl CachedRecords {
         descriptor: usize,
         payload: usize,
     ) -> Result<Self, IndexedReadError> {
-        if let Some(record_bytes) = batch.uniform_raw_record_bytes() {
+        if let Some(record_bytes) = batch.uniform_record_bytes() {
             return Ok(Self::Uniform {
                 count: batch.summary.record_count,
                 descriptor,
@@ -64,7 +64,7 @@ impl CachedRecords {
             let count = record.part_lengths.len();
             next.descriptor = count
                 .checked_mul(4)
-                .and_then(|lengths| lengths.checked_add(record.encoding.head_bytes()))
+                .and_then(|lengths| lengths.checked_add(DESCRIPTOR_HEAD_BYTES))
                 .and_then(|bytes| next.descriptor.checked_add(bytes))
                 .ok_or(IndexedReadError::InvalidSelector)?;
             parts = parts
@@ -147,7 +147,6 @@ impl CachedRecords {
                 let descriptor = descriptor + index * 24;
                 let payload = payload + index * record_bytes;
                 Some(RecordRef {
-                    encoding: Encoding::Raw,
                     message_id: MessageId::from_bytes(*layout::record(body, descriptor).ok()?),
                     parts: Parts::Single(payload..payload + record_bytes),
                 })
@@ -158,24 +157,16 @@ impl CachedRecords {
                 // The table was validated, so no read below fails.
                 let mut descriptor = Reader::new(body.get(start.descriptor..end.descriptor)?);
                 let message_id = MessageId::from_bytes(descriptor.array().ok()?);
-                let encoding = match descriptor.u32().ok()? >> 24 {
-                    0 => Encoding::Raw,
-                    1 => Encoding::Lz4 {
-                        decoded_bytes: descriptor.u32().ok()?,
-                    },
-                    _ => return None,
-                };
+                descriptor.u32().ok()?;
                 Some(RecordRef {
-                    encoding,
                     message_id,
-                    parts: Parts::Encoded {
+                    parts: Parts::Listed {
                         lengths: descriptor.rest().as_chunks::<4>().0,
                         payload: start.payload..end.payload,
                     },
                 })
             }
             Self::Packed { ids, offsets } => Some(RecordRef {
-                encoding: Encoding::Raw,
                 message_id: *ids.get(index)?,
                 parts: Parts::Single(*offsets.get(index)?..*offsets.get(index + 1)?),
             }),
@@ -195,7 +186,6 @@ impl CachedRecords {
 
 #[derive(Debug)]
 pub(super) struct RecordRef<'a> {
-    pub(super) encoding: Encoding,
     pub(super) message_id: MessageId,
     pub(super) parts: Parts<'a>,
 }
@@ -203,7 +193,7 @@ pub(super) struct RecordRef<'a> {
 #[derive(Debug)]
 pub(super) enum Parts<'a> {
     Single(Range<usize>),
-    Encoded {
+    Listed {
         lengths: &'a [[u8; 4]],
         payload: Range<usize>,
     },
@@ -213,7 +203,7 @@ impl Parts<'_> {
     pub(super) fn bytes(&self) -> usize {
         match self {
             Self::Single(range) => range.len(),
-            Self::Encoded { payload, .. } => payload.len(),
+            Self::Listed { payload, .. } => payload.len(),
         }
     }
 
@@ -221,7 +211,7 @@ impl Parts<'_> {
     pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = Range<usize>> + Clone {
         let (single, lengths, start) = match self {
             Self::Single(range) => (Some(range.clone()), [].iter(), 0),
-            Self::Encoded { lengths, payload } => (None, lengths.iter(), payload.start),
+            Self::Listed { lengths, payload } => (None, lengths.iter(), payload.start),
         };
         PartRanges {
             single,

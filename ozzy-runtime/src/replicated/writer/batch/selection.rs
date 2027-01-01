@@ -1,7 +1,7 @@
 //! Pure request sizing. No payload ownership, queues, sockets, or clocks.
 
 use super::{DataLimits, Error};
-use ozzy_proto::data::Encoding;
+use ozzy_proto::data::DESCRIPTOR_HEAD_BYTES;
 
 /// Records sized for one request, with running totals so a partial selection
 /// resumes with records queued later instead of sizing its records again.
@@ -17,9 +17,6 @@ pub(super) struct Selection {
     /// Metadata bytes, including the request's fixed part.
     metadata: usize,
     parts: usize,
-    /// As `bytes`, but encoded records count decoded. This is what the target
-    /// size bounds.
-    logical: usize,
 }
 
 impl Selection {
@@ -32,53 +29,46 @@ impl Selection {
             scheduled: None,
             metadata: fixed,
             parts: 0,
-            logical: 0,
         }
     }
 
     /// Add the shapes that follow the selected records until one does not fit.
-    /// Shapes are (wire bytes, part count, encoding, scheduled). A soft target
+    /// Shapes are (bytes, part count, scheduled). A soft target
     /// never splits a record; hard packet limits also apply to singletons. A
     /// change between scheduled and immediate records ends the request.
     pub(super) fn extend(
         &mut self,
-        shapes: impl Iterator<Item = (usize, usize, Encoding, bool)>,
+        shapes: impl Iterator<Item = (usize, usize, bool)>,
         limits: DataLimits,
         target_bytes: usize,
         cap: usize,
     ) -> Result<(), Error> {
         let payload_limit = limits.envelope.max_payload_bytes;
         let metadata_limit = limits.envelope.max_metadata_bytes;
-        for (bytes, record_parts, encoding, scheduled) in shapes {
+        for (bytes, record_parts, scheduled) in shapes {
             if self.scheduled.is_some_and(|kind| kind != scheduled) {
                 self.full = true;
                 break;
             }
-            let original = match encoding {
-                Encoding::Raw => bytes,
-                Encoding::Lz4 { decoded_bytes } => decoded_bytes as usize,
-            };
             // A scheduled record also carries its due time.
             let descriptors = record_parts
                 .checked_mul(4)
-                .and_then(|bytes| bytes.checked_add(encoding.head_bytes()))
+                .and_then(|bytes| bytes.checked_add(DESCRIPTOR_HEAD_BYTES))
                 .and_then(|bytes| bytes.checked_add(if scheduled { 8 } else { 0 }))
                 .ok_or(Error::Configuration)?;
             let metadata_room = metadata_limit.saturating_sub(self.metadata);
             if self.records == 0
-                && (!encoding.validate(record_parts, limits.max_parts, limits.max_record_bytes)
-                    || record_parts > limits.max_parts
+                && (!(1..=limits.max_parts).contains(&record_parts)
                     || descriptors > metadata_room
                     || bytes > payload_limit.min(limits.max_record_bytes))
             {
                 return Err(Error::Configuration);
             }
             if self.records == cap
-                || original > limits.max_record_bytes
                 || bytes > limits.max_record_bytes
                 || (self.records != 0
-                    && (self.logical >= target_bytes
-                        || original > target_bytes.saturating_sub(self.logical)))
+                    && (self.bytes >= target_bytes
+                        || bytes > target_bytes.saturating_sub(self.bytes)))
                 || record_parts > limits.max_parts.saturating_sub(self.parts)
                 || descriptors > metadata_room
                 || bytes > payload_limit.saturating_sub(self.bytes)
@@ -89,12 +79,11 @@ impl Selection {
             self.scheduled = Some(scheduled);
             self.records += 1;
             self.bytes += bytes;
-            self.logical += original;
             self.metadata += descriptors;
             self.parts += record_parts;
         }
         self.full |= self.records == cap
-            || self.logical >= target_bytes
+            || self.bytes >= target_bytes
             || self.parts == limits.max_parts
             || self.bytes == payload_limit
             || self.metadata == metadata_limit;
@@ -128,7 +117,7 @@ mod tests {
 
     /// (records, bytes, full) of one walk over immediate `shapes`.
     fn collect(
-        shapes: impl Iterator<Item = (usize, usize, Encoding)>,
+        shapes: impl Iterator<Item = (usize, usize)>,
         limits: DataLimits,
         target_bytes: usize,
         cap: usize,
@@ -140,9 +129,9 @@ mod tests {
     }
 
     fn immediate(
-        shapes: impl Iterator<Item = (usize, usize, Encoding)>,
-    ) -> impl Iterator<Item = (usize, usize, Encoding, bool)> {
-        shapes.map(|(bytes, parts, encoding)| (bytes, parts, encoding, false))
+        shapes: impl Iterator<Item = (usize, usize)>,
+    ) -> impl Iterator<Item = (usize, usize, bool)> {
+        shapes.map(|(bytes, parts)| (bytes, parts, false))
     }
 
     fn limits() -> DataLimits {
@@ -159,7 +148,7 @@ mod tests {
 
     #[test]
     fn target_preserves_large_singleton_but_hard_limits_still_bound_it() {
-        let shapes = [(512, 1, Encoding::Raw), (16, 1, Encoding::Raw)];
+        let shapes = [(512, 1), (16, 1)];
         let selected = collect(shapes.into_iter(), limits(), 128, 8, 100).unwrap();
         assert_eq!(selected, (1, 512, true));
         let mut hard = limits();
@@ -169,55 +158,25 @@ mod tests {
 
     #[test]
     fn empty_parts_charge_descriptors_and_part_limits() {
-        let selected = collect(
-            [(0, 4, Encoding::Raw), (0, 5, Encoding::Raw)].into_iter(),
-            limits(),
-            128,
-            8,
-            100,
-        )
-        .unwrap();
+        let selected = collect([(0, 4), (0, 5)].into_iter(), limits(), 128, 8, 100).unwrap();
         assert_eq!(selected, (1, 0, true));
         let mut bounds = limits();
         bounds.envelope.max_metadata_bytes = 135;
-        assert!(collect([(0, 4, Encoding::Raw)].into_iter(), bounds, 128, 8, 100).is_err());
+        assert!(collect([(0, 4)].into_iter(), bounds, 128, 8, 100).is_err());
     }
 
     #[test]
     fn sparse_batch_is_ready_and_renegotiated_oversize_is_rejected_when_first() {
-        let selected =
-            collect([(16, 1, Encoding::Raw)].into_iter(), limits(), 128, 8, 100).unwrap();
+        let selected = collect([(16, 1)].into_iter(), limits(), 128, 8, 100).unwrap();
         assert_eq!(selected, (1, 16, false));
-        let selected = collect(
-            [(16, 1, Encoding::Raw), (1025, 1, Encoding::Raw)].into_iter(),
-            limits(),
-            4096,
-            8,
-            100,
-        )
-        .unwrap();
+        let selected = collect([(16, 1), (1025, 1)].into_iter(), limits(), 4096, 8, 100).unwrap();
         assert_eq!(selected.0, 1);
-        assert!(
-            collect(
-                [(1025, 1, Encoding::Raw)].into_iter(),
-                limits(),
-                4096,
-                8,
-                100
-            )
-            .is_err()
-        );
+        assert!(collect([(1025, 1)].into_iter(), limits(), 4096, 8, 100).is_err());
     }
 
     #[test]
     fn resumed_selection_matches_one_walk_over_the_same_records() {
-        let shapes = [
-            (100, 1, Encoding::Raw),
-            (40, 2, Encoding::Lz4 { decoded_bytes: 90 }),
-            (0, 3, Encoding::Raw),
-            (200, 1, Encoding::Raw),
-            (16, 1, Encoding::Raw),
-        ];
+        let shapes = [(100, 1), (40, 2), (0, 3), (200, 1), (16, 1)];
         for target in [64, 300, 4096] {
             let whole = collect(shapes.into_iter(), limits(), target, 8, 100).unwrap();
             // Records arrive one at a time; each pass sizes only new ones.
@@ -242,24 +201,20 @@ mod tests {
             assert!(!selection.full);
             selection.full_at(limits, 128, 8)
         };
-        assert_eq!(
-            full_at((16, 1, Encoding::Raw, false), 3, limits()),
-            (8, 128)
-        );
+        assert_eq!(full_at((16, 1, false), 3, limits()), (8, 128));
         // Two records of three parts leave room for two parts. Admission charges
         // their six lengths; those of one part have none, so count four.
-        let parts = full_at((16, 3, Encoding::Raw, false), 2, limits());
+        let parts = full_at((16, 3, false), 2, limits());
         assert_eq!(parts, (3, 128 + 4 * 4));
         // Each record takes 24 bytes of metadata.
         let mut small = limits();
         small.envelope.max_metadata_bytes = 24 * 5 + 1;
-        assert_eq!(full_at((16, 1, Encoding::Raw, false), 2, small), (5, 128));
+        assert_eq!(full_at((16, 1, false), 2, small), (5, 128));
     }
 
     #[test]
     fn scheduled_records_never_share_a_request_with_immediate_ones() {
-        let raw = Encoding::Raw;
-        let shapes = [(16, 1, raw, true), (16, 1, raw, true), (16, 1, raw, false)];
+        let shapes = [(16, 1, true), (16, 1, true), (16, 1, false)];
         let mut selection = Selection::new(100);
         selection
             .extend(shapes.into_iter(), limits(), 4096, 8)

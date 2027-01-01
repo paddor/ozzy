@@ -48,7 +48,7 @@ impl RecordsEncoder<'_> {
         }
         let first =
             (self.first_offset.checked_add(self.records as u64)).ok_or(CodecError::Length)?;
-        let entries = data::validate_raw_record_entries(
+        let entries = data::validate_record_entries(
             block.descriptors,
             count,
             block.decoded_bytes,

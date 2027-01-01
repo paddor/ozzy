@@ -165,12 +165,10 @@ mod tests {
                         append_timestamp_millis: 123_456,
                         records: vec![
                             AppendRecord {
-                                encoding: ozzy_proto::data::Encoding::Raw,
                                 message_id: MessageId::from_bytes([17; 16]),
                                 parts: vec![b"\0\xff".as_slice(), b"", b"tail"].into(),
                             },
                             AppendRecord {
-                                encoding: ozzy_proto::data::Encoding::Raw,
                                 message_id: MessageId::from_bytes([18; 16]),
                                 parts: vec![b"".as_slice()].into(),
                             },

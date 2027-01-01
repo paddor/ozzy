@@ -199,15 +199,14 @@ payloads.
 | Append timestamp, Unix milliseconds | 8 |
 | Record count; high bit compact lengths, next bit encoded payload | 4 |
 
-Raw single-part payloads of at most 255 bytes use contiguous message IDs
+Single-part payloads of at most 255 bytes use contiguous message IDs
 (`16*N` bytes), lengths (`N` bytes), then payloads. Zero length means one empty
 part. General descriptors use:
 
 | Field | Bytes |
 | --- | ---: |
 | Message ID | 16 |
-| Tagged part count; high byte codec 0/raw or 1/LZ4 | 4 |
-| LZ4 only: original payload bytes | 4 |
+| Part count | 4 |
 | Part lengths | 4/part |
 
 - Sequence and offset equal the batch's first values plus the record index.

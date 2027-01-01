@@ -128,10 +128,10 @@ impl LogService {
 fn batch(read: &ReadPartition) -> ReadBatch {
     let bytes = read
         .records()
-        .map(|(_, _, parts)| parts.map(<[u8]>::len).sum::<usize>())
+        .map(|(_, parts)| parts.map(<[u8]>::len).sum::<usize>())
         .sum();
     let mut copy = BytesMut::with_capacity(bytes);
-    for (_, _, parts) in read.records() {
+    for (_, parts) in read.records() {
         for part in parts {
             copy.extend_from_slice(part);
         }
@@ -141,7 +141,7 @@ fn batch(read: &ReadPartition) -> ReadBatch {
     let records = read
         .records()
         .zip(read.times())
-        .map(|((id, _, parts), time_millis)| StoredRecord {
+        .map(|((id, parts), time_millis)| StoredRecord {
             time_millis,
             record: LogRecord {
                 id,

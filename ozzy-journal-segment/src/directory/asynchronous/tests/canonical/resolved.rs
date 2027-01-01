@@ -13,7 +13,6 @@ fn resolved<'a>(
     let results = AppendResults::classified(time, outcomes, proofs, limits().operations).unwrap();
     let records = (0..results.stored())
         .map(|index| AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([0x50 + index as u8; 16]),
             parts: vec![b"payload".as_slice()].into(),
         })

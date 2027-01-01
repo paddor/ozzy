@@ -204,27 +204,19 @@ fn copy_records(
             break;
         }
         let shared = match record.payload_backing(output.shared_backing_limit()) {
-            Some((body, ranges)) => {
-                output.push_shared(record.message_id(), record.encoding(), body, ranges)
-            }
+            Some((body, ranges)) => output.push_shared(record.message_id(), body, ranges),
             None => Ok(false),
         };
         let encoded = if shared == Ok(true) {
             Ok(())
         } else if shared.is_err() {
             shared.map(|_| ())
-        } else if let Some(part) = (record.encoding() == ozzy_proto::data::Encoding::Raw
-            && parts == 1)
-            .then(|| record.parts().next())
-            .flatten()
+        } else if parts == 1
+            && let Some(part) = record.parts().next()
         {
             output.push_raw(record.message_id(), part)
         } else {
-            output.extend(std::iter::once((
-                record.message_id(),
-                record.encoding(),
-                record.parts(),
-            )))
+            output.extend(std::iter::once((record.message_id(), record.parts())))
         };
         if encoded.is_err() {
             return Err(PartitionReadError::Limits);

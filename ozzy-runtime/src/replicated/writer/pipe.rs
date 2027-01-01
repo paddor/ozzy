@@ -115,11 +115,10 @@ impl Receiver {
 mod tests {
     use super::*;
     use crate::replicated::writer::payload::Body;
-    use ozzy_proto::{MessageId, data::Encoding};
+    use ozzy_proto::MessageId;
 
     fn record(sequence: u64, body: Vec<u8>) -> Queued {
         Queued {
-            encoding: Encoding::Raw,
             due_millis: None,
             admitted_at: None,
             sequence,

@@ -76,7 +76,6 @@ fn message(binding: Binding, target: Placement, control: bool) -> Message {
                 policy: append::Policy::LocalDurable,
                 due_millis: None,
                 records: &[append::Record {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([5; 16]),
                     parts: &[payload],
                 }],

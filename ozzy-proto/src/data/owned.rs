@@ -8,8 +8,6 @@ use crate::{MessageId, layout::Fixed};
 /// One owned record; multipart bytes may share immutable input or received frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedRecord {
-    /// Payload representation.
-    pub encoding: super::Encoding,
     /// Stable application identity.
     pub message_id: MessageId,
     /// Opaque payload parts, including empty parts.
@@ -95,15 +93,15 @@ pub struct OwnedRecordIter(OwnedRecords);
 impl Iterator for OwnedRecordIter {
     type Item = OwnedRecord;
 
-    // Inlined into readers in other crates: the raw single-part path runs
-    // once per delivered record.
+    // Inlined into readers in other crates: the single-part path runs once
+    // per delivered record.
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let count = self.0.count.checked_sub(1)?;
         if let Some(entry) = self.0.descriptors.first_chunk::<24>()
             && entry.array::<16, 4>() == [0, 0, 0, 1]
         {
-            // Raw, single-part records have one fixed 24-byte descriptor.
+            // Single-part records have one fixed 24-byte descriptor.
             // The collection was validated before ownership was retained.
             let message_id = MessageId::from_bytes(entry.array::<0, 16>());
             let bytes = entry.u32_at::<20>() as usize;
@@ -114,7 +112,6 @@ impl Iterator for OwnedRecordIter {
             retain_tail(&mut self.0.payload, payload_left);
             self.0.count = count;
             return Some(OwnedRecord {
-                encoding: super::Encoding::Raw,
                 message_id,
                 payload: payload.into(),
             });
@@ -128,12 +125,11 @@ impl Iterator for OwnedRecordIter {
 }
 
 impl OwnedRecordIter {
-    /// Encoded or multipart records, through the general descriptor cursor.
+    /// Multipart records, through the general descriptor cursor.
     fn next_general(&mut self) -> Option<OwnedRecord> {
         let mut cursor = self.0.borrowed();
         let record = cursor.next()?;
         let record = OwnedRecord {
-            encoding: record.encoding,
             message_id: record.message_id,
             payload: record
                 .parts
@@ -143,7 +139,7 @@ impl OwnedRecordIter {
         let remaining = (
             cursor.descriptors.rest().len(),
             cursor.payload.len(),
-            cursor.remaining,
+            cursor.len(),
         );
         // Returned parts retain their original owners. Advancing the cursor
         // itself needs no new owners or atomic reference-count round trips.
@@ -196,17 +192,14 @@ mod tests {
     fn input(bytes: &[u8]) -> (OwnedRecords, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let records = [
             Record {
-                encoding: crate::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([1; 16]),
                 parts: &[b"", bytes, b""],
             },
             Record {
-                encoding: crate::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([2; 16]),
                 parts: &[b""],
             },
             Record {
-                encoding: crate::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([3; 16]),
                 parts: &[b"", b""],
             },
@@ -224,30 +217,24 @@ mod tests {
 
     #[test]
     fn mixed_descriptors_keep_owned_and_borrowed_iteration_identical() {
-        let encoded = [0, 0, 0, 1, 0, 0, 0, 4, 0x40, 1, 2, 3, 4];
         let records = [
             Record {
-                encoding: super::super::Encoding::Raw,
                 message_id: MessageId::from_bytes([1; 16]),
                 parts: &[b""],
             },
             Record {
-                encoding: super::super::Encoding::Raw,
                 message_id: MessageId::from_bytes([2; 16]),
                 parts: &[b"first"],
             },
             Record {
-                encoding: super::super::Encoding::Lz4 { decoded_bytes: 4 },
                 message_id: MessageId::from_bytes([3; 16]),
-                parts: &[&encoded],
+                parts: &[b"two", b"parts"],
             },
             Record {
-                encoding: super::super::Encoding::Raw,
                 message_id: MessageId::from_bytes([4; 16]),
                 parts: &[b"", b"middle", b""],
             },
             Record {
-                encoding: super::super::Encoding::Raw,
                 message_id: MessageId::from_bytes([5; 16]),
                 parts: &[b"last"],
             },
@@ -261,7 +248,6 @@ mod tests {
         let mut owned = borrowed.to_owned(&metadata, &payload).into_records();
         for expected in borrowed.iter() {
             let actual = owned.next().unwrap();
-            assert_eq!(actual.encoding, expected.encoding);
             assert_eq!(actual.message_id, expected.message_id);
             assert!(actual.payload.iter().map(Bytes::as_ref).eq(expected.parts));
         }
@@ -275,7 +261,6 @@ mod tests {
             for size in [0, 128, 1024] {
                 let (body, drops) = tracked(vec![7; size]);
                 let record = OwnedRecord {
-                    encoding: crate::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([9; 16]),
                     payload: (0..count).map(|_| body.slice(..)).collect(),
                 };
@@ -318,7 +303,6 @@ mod tests {
                 let mut payload = Vec::new();
                 encode_records(
                     &[Record {
-                        encoding: crate::data::Encoding::Raw,
                         message_id: id,
                         parts: &parts,
                     }],

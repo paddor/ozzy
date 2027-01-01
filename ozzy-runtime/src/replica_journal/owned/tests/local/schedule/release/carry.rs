@@ -37,7 +37,6 @@ fn carry(
             records: records
                 .iter()
                 .map(|(id, _)| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([*id; 16]),
                     parts: vec![b"opaque".as_slice(), b"\0\xff".as_slice()].into(),
                 })

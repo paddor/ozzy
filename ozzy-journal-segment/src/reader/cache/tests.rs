@@ -18,7 +18,6 @@ pub(super) fn body(offset: u64, sequence: u64) -> Bytes {
                     append_timestamp_millis: 77,
                     records: (0..2)
                         .map(|_| AppendRecord {
-                            encoding: ozzy_proto::data::Encoding::Raw,
                             message_id: MessageId::new(),
                             parts: [b"".as_slice(), b"payload"].into_iter().collect(),
                         })
@@ -79,7 +78,6 @@ fn wide_materialization_reuses_descriptor_capacity_without_pinning_payloads() {
                     first_offset: Offset::new(20),
                     append_timestamp_millis: 77,
                     records: vec![AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::new(),
                         parts: parts.into_iter().collect(),
                     }]

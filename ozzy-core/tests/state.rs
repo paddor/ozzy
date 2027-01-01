@@ -106,7 +106,6 @@ fn append(first_offset: u64, message: u8) -> OperationBody<'static> {
             first_offset: Offset::new(first_offset),
             append_timestamp_millis: 123,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([message; 16]),
                 parts: vec![b"payload".as_slice()].into(),
             }]
@@ -341,12 +340,10 @@ fn all_canonical_operations_apply_deterministically() {
             append_timestamp_millis: 123,
             records: vec![
                 AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([0x40; 16]),
                     parts: vec![b"one".as_slice()].into(),
                 },
                 AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([0x41; 16]),
                     parts: vec![b"two".as_slice(), b"".as_slice()].into(),
                 },
@@ -565,12 +562,10 @@ fn repeated_message_ids_are_metadata_even_within_one_batch() {
             append_timestamp_millis: 123,
             records: vec![
                 AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id,
                     parts: vec![b"one".as_slice()].into(),
                 },
                 AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id,
                     parts: vec![b"two".as_slice()].into(),
                 },
@@ -607,7 +602,6 @@ fn multi_partition_append_is_atomic_and_message_ids_are_partition_scoped() {
             first_offset: Offset::ZERO,
             append_timestamp_millis: 123,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: shared_message_id,
                 parts: vec![b"one".as_slice()].into(),
             }]
@@ -622,7 +616,6 @@ fn multi_partition_append_is_atomic_and_message_ids_are_partition_scoped() {
             first_offset: Offset::ZERO,
             append_timestamp_millis: 123,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: shared_message_id,
                 parts: vec![b"two".as_slice()].into(),
             }]

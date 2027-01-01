@@ -224,9 +224,9 @@ impl<'a> AppendBatchView<'a> {
         super::codec::append::materialize_batch::<true>(self)
     }
     /// Part length for a general descriptor table containing only single-part
-    /// raw records of that length. Packed tables and mixed shapes return `None`.
+    /// records of that length. Packed tables and mixed shapes return `None`.
     /// The validating walk establishes this property without a second scan.
-    pub const fn uniform_raw_record_bytes(&self) -> Option<usize> {
+    pub const fn uniform_record_bytes(&self) -> Option<usize> {
         self.uniform_part_bytes
     }
     /// Independently iterable records when canonical payload bytes are raw.

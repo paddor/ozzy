@@ -37,7 +37,7 @@ use ozzy_proto::{
     Envelope, EnvelopeLimits, LinkSessionId, MessageId, NodeId, Opcode, OperationId, ProducerId,
     RequestId,
     append::{self, AppendDisposition, AppendKey, Authority, Policy},
-    data::{DataLimits, Encoding, Record},
+    data::{DataLimits, Record},
     decode_packet, handshake,
     nack::{self, AuthorityHint, RetryClass},
     producer::{self, Mode, Open},
@@ -441,7 +441,6 @@ impl Producers {
                     .iter()
                     .zip(&parts)
                     .map(|(body, parts)| Record {
-                        encoding: Encoding::Raw,
                         message_id: MessageId::from_bytes(*body),
                         parts,
                     })

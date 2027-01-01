@@ -115,7 +115,6 @@ impl PartitionReadCursor {
 
 #[derive(Debug)]
 pub(super) struct ReadRecord {
-    pub(super) encoding: ozzy_proto::data::Encoding,
     pub(super) id: MessageId,
     pub(super) time_millis: u64,
     pub(super) parts: Range<usize>,
@@ -143,17 +142,11 @@ impl ReadPartition {
     /// Exact IDs and parts borrowing the bounded lease. No full operation pin.
     pub fn records(
         &self,
-    ) -> impl ExactSizeIterator<
-        Item = (
-            MessageId,
-            ozzy_proto::data::Encoding,
-            impl ExactSizeIterator<Item = &[u8]> + Clone,
-        ),
-    > + Clone {
+    ) -> impl ExactSizeIterator<Item = (MessageId, impl ExactSizeIterator<Item = &[u8]> + Clone)> + Clone
+    {
         self.buffer.records().iter().map(|record| {
             (
                 record.id,
-                record.encoding,
                 self.buffer.parts()[record.parts.clone()]
                     .iter()
                     .map(|range| &self.buffer.read_bytes()[range.clone()]),

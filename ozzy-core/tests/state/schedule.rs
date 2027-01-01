@@ -15,7 +15,6 @@ fn create_delayed() -> OperationBody<'static> {
 
 fn record(message: u8, payload: &'static [u8]) -> AppendRecord<'static> {
     AppendRecord {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([message; 16]),
         parts: vec![payload].into(),
     }

@@ -169,7 +169,6 @@ impl PartitionReadLease {
             arena.parts.push(arena.buffer.push_read_part(part)?);
         }
         arena.records.push(ReadRecord {
-            encoding: record.encoding(),
             id: record.message_id(),
             time_millis,
             parts: first..arena.parts.len(),

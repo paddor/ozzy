@@ -125,7 +125,6 @@ impl Retry {
             || actual.producer_epoch != self.batch.producer_epoch
             || actual.producer_sequence.get() != self.batch.first_sequence.get() + index as u64
             || actual.offset != self.offset(index)?
-            || actual.encoding != expected.encoding
             || actual.message_id != expected.message_id
             || actual.parts.len() != expected.parts.len()
             || !actual

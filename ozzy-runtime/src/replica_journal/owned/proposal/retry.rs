@@ -391,10 +391,9 @@ fn history_mismatch() -> JournalError {
     JournalIndexError::Read(ozzy_journal_segment::IndexedReadError::RecordMismatch).into()
 }
 
-/// Same codec, identity, and part bytes.
+/// Same identity and part bytes.
 fn same_record(actual: &RecordRef<'_>, expected: &RecordRef<'_>) -> bool {
-    actual.encoding == expected.encoding
-        && actual.message_id == expected.message_id
+    actual.message_id == expected.message_id
         && actual.parts.len() == expected.parts.len()
         && actual.parts.iter().eq(expected.parts.iter())
 }

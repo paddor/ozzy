@@ -59,7 +59,6 @@ fn delayed_publication_restores_global_order_across_window_wraps() {
         writer
             .sender
             .try_send(state::Queued {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 due_millis: None,
                 admitted_at: None,
                 sequence,

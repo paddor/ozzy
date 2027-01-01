@@ -346,7 +346,6 @@ pub(super) fn packed_append_body(
             first_offset: Offset::ZERO,
             append_timestamp_millis: 123,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([14; 16]),
                 parts: vec![payload].into(),
             }]

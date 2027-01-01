@@ -43,10 +43,7 @@ pub(in crate::operation) fn encode_append_batch(
     totals: &mut AppendTotals,
     encoder: &mut Encoder<'_, impl OperationOutput>,
 ) -> Result<(), OperationCodecError> {
-    let records = batch
-        .records
-        .iter()
-        .map(|r| (r.message_id, r.encoding, r.parts.iter()));
+    let records = batch.records.iter().map(|r| (r.message_id, r.parts.iter()));
     let tiny = records_are_tiny(records.clone());
     AppendHeader::from(batch).encode(
         batch.records.len(),
@@ -58,11 +55,10 @@ pub(in crate::operation) fn encode_append_batch(
 }
 
 fn records_are_tiny<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
-    records: impl Iterator<Item = (MessageId, ozzy_proto::data::Encoding, P)>,
+    records: impl Iterator<Item = (MessageId, P)>,
 ) -> bool {
-    records.into_iter().all(|(_, encoding, mut parts)| {
-        encoding == ozzy_proto::data::Encoding::Raw
-            && parts.len() == 1
+    records.into_iter().all(|(_, mut parts)| {
+        parts.len() == 1
             && parts
                 .next()
                 .is_some_and(|part| u8::try_from(part.len()).is_ok())
@@ -72,14 +68,13 @@ fn records_are_tiny<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
 /// Write all descriptors, then all payloads. The compact form also has the
 /// lengths in a column of their own, so it walks the records once more.
 fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
-    records: impl Iterator<Item = (MessageId, ozzy_proto::data::Encoding, P)> + Clone,
+    records: impl Iterator<Item = (MessageId, P)> + Clone,
     tiny: bool,
     totals: &mut AppendTotals,
     encoder: &mut Encoder<'_, impl OperationOutput>,
 ) -> Result<(), OperationCodecError> {
-    let limits = totals.limits();
-    for (id, encoding, mut parts) in records.clone() {
-        if !encoding.validate(parts.len(), limits.max_parts, limits.max_payload_bytes) {
+    for (id, mut parts) in records.clone() {
+        if parts.len() == 0 {
             return Err(OperationCodecError::EmptyRecordParts);
         }
         totals.add_parts(parts.len())?;
@@ -90,13 +85,10 @@ fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
             descriptor[..16].copy_from_slice(id.as_bytes());
             let count =
                 u32::try_from(parts.len()).map_err(|_| OperationCodecError::LengthOverflow)?;
-            descriptor[16..20].copy_from_slice(&(count | encoding.tag()).to_be_bytes());
-            let single = if parts.len() == 1 && encoding == ozzy_proto::data::Encoding::Raw {
-                parts.next()
-            } else {
-                None
-            };
-            if let Some(part) = single {
+            descriptor[16..20].copy_from_slice(&count.to_be_bytes());
+            if parts.len() == 1
+                && let Some(part) = parts.next()
+            {
                 totals.add_payload(part.len())?;
                 let len =
                     u32::try_from(part.len()).map_err(|_| OperationCodecError::LengthOverflow)?;
@@ -104,9 +96,6 @@ fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
                 encoder.bytes(&descriptor)?;
             } else {
                 encoder.bytes(&descriptor[..20])?;
-                if let ozzy_proto::data::Encoding::Lz4 { decoded_bytes } = encoding {
-                    encoder.u32(decoded_bytes)?;
-                }
                 for part in parts {
                     totals.add_payload(part.len())?;
                     encoder.length(part.len())?;
@@ -115,14 +104,14 @@ fn encode_append_records<'a, P: ExactSizeIterator<Item = &'a [u8]>>(
         }
     }
     if tiny {
-        for (_, _, mut parts) in records.clone() {
+        for (_, mut parts) in records.clone() {
             let part = parts.next().ok_or(OperationCodecError::EmptyRecordParts)?;
             totals.add_payload(part.len())?;
             encoder
                 .u8(u8::try_from(part.len()).map_err(|_| OperationCodecError::LengthOverflow)?)?;
         }
     }
-    for (_, _, parts) in records {
+    for (_, parts) in records {
         for part in parts {
             encoder.payload(part)?;
         }
@@ -183,9 +172,6 @@ pub(in crate::operation) fn decode_append_batch<
     header.admit(record_count, totals)?;
 
     let descriptors = decode_record_descriptors(decoder, record_count, tiny, totals)?;
-    if prepared && !descriptors.all_raw {
-        return Err(OperationCodecError::InvalidPreparedPayload);
-    }
     let payload = if prepared {
         BatchPayload::Prepared(decode_prepared_payload(decoder, descriptors.payload_bytes)?)
     } else {
@@ -217,8 +203,7 @@ struct BatchDescriptors<'a> {
     lengths: Option<&'a [u8]>,
     payload_bytes: usize,
     nonzero_message_ids: bool,
-    all_raw: bool,
-    /// The part length, if every record is one raw part of the same length. Not
+    /// The part length, if every record is one part of the same length. Not
     /// known for a compact table.
     uniform_part_bytes: Option<usize>,
 }
@@ -233,7 +218,7 @@ fn decode_record_descriptors<'a>(
     // Validate it once, then reread those immutable bytes only when constructing
     // output records. This avoids a temporary Vec for every record's lengths.
     let mut descriptors = *decoder;
-    let (payload_bytes, nonzero_message_ids, all_raw, lengths, uniform_part_bytes) = if tiny {
+    let (payload_bytes, nonzero_message_ids, lengths, uniform_part_bytes) = if tiny {
         let ids = decoder.take(
             record_count
                 .checked_mul(16)
@@ -242,11 +227,11 @@ fn decode_record_descriptors<'a>(
         let lengths = decoder.take(record_count)?;
         let (bytes, nonzero) =
             validate_tiny_descriptors(TinyTable::new(ids, lengths, record_count)?, totals)?;
-        (bytes, nonzero, true, Some(lengths), None)
+        (bytes, nonzero, Some(lengths), None)
     } else {
-        let (bytes, nonzero, all_raw, uniform_part_bytes) =
+        let (bytes, nonzero, uniform_part_bytes) =
             validate_append_descriptors(decoder, record_count, totals)?;
-        (bytes, nonzero, all_raw, None, uniform_part_bytes)
+        (bytes, nonzero, None, uniform_part_bytes)
     };
     let descriptor_bytes = descriptors
         .take(decoder.offset() - descriptors.offset() - lengths.map_or(0, <[u8]>::len))?;
@@ -255,7 +240,6 @@ fn decode_record_descriptors<'a>(
         lengths,
         payload_bytes,
         nonzero_message_ids,
-        all_raw,
         uniform_part_bytes,
     })
 }
@@ -271,7 +255,6 @@ pub(in crate::operation) fn materialize_batch<'a, const MATERIALIZE: bool>(
         BatchPayload::Raw(records) => records
             .clone()
             .map(|record| AppendRecord {
-                encoding: record.encoding,
                 message_id: record.message_id,
                 parts: record.parts.collect(),
             })
@@ -313,7 +296,7 @@ fn decode_prepared_payload<'a>(
 }
 
 /// Decompress the payload and cut it into the parts of `descriptors`, which
-/// must use up all of it. Every record must be raw.
+/// must use up all of it.
 fn materialize_prepared_records<'a>(
     descriptors: AppendRecordDescriptors<'_>,
     prepared: PreparedAppendPayload<'_>,
@@ -327,9 +310,6 @@ fn materialize_prepared_records<'a>(
     let mut offset = 0_usize;
     let mut records = Vec::with_capacity(descriptors.len());
     for descriptor in descriptors {
-        if descriptor.encoding != ozzy_proto::data::Encoding::Raw {
-            return Err(OperationCodecError::InvalidPreparedPayload);
-        }
         let mut parts = SmallVec::<[Bytes; 2]>::new();
         for length in descriptor.part_lengths {
             let end = offset
@@ -340,7 +320,6 @@ fn materialize_prepared_records<'a>(
             offset = end;
         }
         records.push(ozzy_proto::data::OwnedRecord {
-            encoding: descriptor.encoding,
             message_id: descriptor.message_id,
             payload: parts.into_iter().collect(),
         });
