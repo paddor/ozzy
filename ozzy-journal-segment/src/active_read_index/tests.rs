@@ -39,7 +39,6 @@ fn append_body(first: u64, records: usize) -> OperationBody<'static> {
             append_timestamp_millis: 1,
             records: (0..records)
                 .map(|index| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([index as u8 + 1; 16]),
                     parts: smallvec![b"x".as_slice()],
                 })

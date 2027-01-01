@@ -18,7 +18,6 @@ fn reader_routing_preserves_shared_partition_source_without_decoding_records() {
             first_offset: 0,
         },
         &[Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([1; 16]),
             parts: &[b"record"],
         }],

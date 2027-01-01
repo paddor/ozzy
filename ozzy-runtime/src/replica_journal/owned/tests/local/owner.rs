@@ -28,7 +28,6 @@ fn owned(
             Offset::new(first_offset),
             (first_id..first_id + count)
                 .map(|id| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([id; 16]),
                     parts: vec![b"owned".as_slice()].into(),
                 })

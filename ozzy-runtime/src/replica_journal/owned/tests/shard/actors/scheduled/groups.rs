@@ -108,7 +108,6 @@ fn seed(buffer: &mut ProposalBuffer, phase: Phase) {
                 append_timestamp_millis: 123,
                 records: (1..=3)
                     .map(|id| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: ozzy_proto::MessageId::from_bytes([id; 16]),
                         parts: vec![b"opaque".as_slice()].into(),
                     })

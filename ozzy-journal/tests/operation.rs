@@ -164,12 +164,10 @@ fn bodies() -> Vec<OperationBody<'static>> {
                 append_timestamp_millis: 1_700_000_000_123,
                 records: vec![
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x41; 16]),
                         parts: vec![b"ab".as_slice(), b"".as_slice(), b"c".as_slice()].into(),
                     },
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x42; 16]),
                         parts: vec![b"xyz".as_slice()].into(),
                     },
@@ -245,12 +243,10 @@ fn bodies() -> Vec<OperationBody<'static>> {
                 append_timestamp_millis: 1_700_000_000_123,
                 records: vec![
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x43; 16]),
                         parts: vec![b"de".as_slice()].into(),
                     },
                     AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x44; 16]),
                         parts: vec![b"f".as_slice()].into(),
                     },
@@ -270,7 +266,6 @@ fn bodies() -> Vec<OperationBody<'static>> {
                 first_offset: Offset::new(42),
                 append_timestamp_millis: 1_700_000_060_123,
                 records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([0x43; 16]),
                     parts: vec![b"de".as_slice()].into(),
                 }]
@@ -291,7 +286,6 @@ fn bodies() -> Vec<OperationBody<'static>> {
                 first_offset: Offset::ZERO,
                 append_timestamp_millis: 1_700_000_120_123,
                 records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([0x44; 16]),
                     parts: vec![b"f".as_slice()].into(),
                 }]
@@ -539,7 +533,6 @@ fn body_decoder_rejects_trailing_bytes_and_unknown_kinds() {
 
 #[test]
 fn release_body_is_its_frame_plus_each_record_size() {
-    use ozzy_proto::data::Encoding;
     static LONG: [u8; 300] = [7; 300];
     let bodies = bodies();
     let [.., OperationBody::Release(release), _] = bodies.as_slice() else {
@@ -547,19 +540,15 @@ fn release_body_is_its_frame_plus_each_record_size() {
     };
     let long = &LONG;
     let records = [
-        (Encoding::Raw, vec![long.as_slice()]),
-        (
-            Encoding::Raw,
-            vec![b"ab".as_slice(), long.as_slice(), b"c".as_slice()],
-        ),
-        (Encoding::Lz4 { decoded_bytes: 900 }, vec![long.as_slice()]),
+        vec![long.as_slice()],
+        vec![b"ab".as_slice(), long.as_slice(), b"c".as_slice()],
+        vec![b"".as_slice(), long.as_slice()],
     ];
     for count in 1..=records.len() {
         let mut release = release.clone();
         release.batch.records = records[..count]
             .iter()
-            .map(|(encoding, parts)| AppendRecord {
-                encoding: *encoding,
+            .map(|parts| AppendRecord {
                 message_id: MessageId::from_bytes([0x43; 16]),
                 parts: parts.iter().copied().collect(),
             })
@@ -570,7 +559,7 @@ fn release_body_is_its_frame_plus_each_record_size() {
                 .unwrap();
         let sizes = records[..count]
             .iter()
-            .map(|(encoding, parts)| encoded_record_bytes(*encoding, parts.iter().copied()))
+            .map(|parts| encoded_record_bytes(parts.iter().copied()))
             .sum::<usize>();
         assert_eq!(body.len(), RELEASE_FRAME_BYTES + sizes, "{count} records");
     }
@@ -580,9 +569,7 @@ fn release_body_is_its_frame_plus_each_record_size() {
         OperationLimits::default(),
     )
     .unwrap();
-    assert!(
-        body.len() < RELEASE_FRAME_BYTES + encoded_record_bytes(Encoding::Raw, [b"de".as_slice()])
-    );
+    assert!(body.len() < RELEASE_FRAME_BYTES + encoded_record_bytes([b"de".as_slice()]));
 }
 
 #[test]

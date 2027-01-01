@@ -15,7 +15,6 @@ fn owner_append(first_offset: u64, count: u8) -> OperationBody<'static> {
             append_timestamp_millis: 77,
             records: (1..=count)
                 .map(|message| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([message; 16]),
                     parts: vec![b"owned".as_slice()].into(),
                 })
@@ -92,7 +91,6 @@ fn owner_batches_are_fenced_by_offset_epoch_and_ids() {
         unreachable!()
     };
     zero.batches[0].records = vec![AppendRecord {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([0; 16]),
         parts: vec![b"owned".as_slice()].into(),
     }]

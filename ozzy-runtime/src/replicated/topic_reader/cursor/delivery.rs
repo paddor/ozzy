@@ -1,8 +1,8 @@
 //! Private delivery buffers and individual checkpoint advancement.
 
 use super::{
-    BrokerLinkError, BrokerLinks, Cursor, Decoder, Duration, FrameRecords, Message, Offset,
-    Publication, Replayed, TopicReaderError, TopicRecord, TopicRoutes, reader,
+    BrokerLinkError, BrokerLinks, Cursor, Duration, Message, Offset, Publication, Replayed,
+    TopicReaderError, TopicRecord, TopicRoutes, batch, reader,
 };
 use crate::replicated::retry::classify;
 use crate::transport::Frames;
@@ -15,15 +15,13 @@ impl Cursor {
     #[inline]
     pub(super) fn deliver(
         &mut self,
-        links: &BrokerLinks,
         routes: &TopicRoutes,
-        decoder: &mut Decoder,
     ) -> Result<Option<TopicRecord>, TopicReaderError> {
         let Some(pending) = self.staged.pending.as_mut() else {
             return Ok(None);
         };
         let started = crate::profiling::start();
-        let Some(record) = pending.next(decoder, links.reader_parameters().receive)? else {
+        let Some(record) = pending.next() else {
             return Ok(None);
         };
         let partition = routes
@@ -95,20 +93,14 @@ impl Cursor {
             Replayed::Ignore => return Ok(()),
             Replayed::Deliver { skip } => skip,
             Replayed::DeliverThenHeld { skip, held } => {
-                if let Some(frame) = self.staged.held.take() {
-                    self.staged.ready = held.map(|skip| frame.into_batch(skip));
+                if let Some(records) = self.staged.held.take() {
+                    self.staged.ready = held.map(|skip| batch::after(&records, skip));
                 }
                 skip
             }
         };
-        self.staged.pending = Some(
-            FrameRecords::new(
-                delivery.records,
-                delivery.payload_encoding,
-                frames[0].clone(),
-            )
-            .into_batch(skip),
-        );
+        let records = batch::held(delivery.records, delivery.payload_encoding, &frames[0]);
+        self.staged.pending = Some(batch::after(&records, skip));
         self.staged.pending_live = false;
         Ok(())
     }
@@ -179,27 +171,17 @@ impl Cursor {
             )
             .map_err(|_| BrokerLinkError::Response)?;
         self.wait_from(now);
+        let records = batch::held(delivery.records, delivery.payload_encoding, &frames[0]);
         match decision {
             Publication::Drop => {}
             Publication::Hold => {
                 self.staged.live_gaps += u64::from(live);
-                self.staged.held = Some(FrameRecords::new(
-                    delivery.records,
-                    delivery.payload_encoding,
-                    frames[0].clone(),
-                ));
+                self.staged.held = Some(records);
                 // A known gap needs repair now, independent of quiet refresh.
                 self.due = now;
             }
             Publication::Deliver { skip } => {
-                self.staged.pending = Some(
-                    FrameRecords::new(
-                        delivery.records,
-                        delivery.payload_encoding,
-                        frames[0].clone(),
-                    )
-                    .into_batch(skip),
-                );
+                self.staged.pending = Some(batch::after(&records, skip));
                 self.staged.pending_live = true;
             }
         }

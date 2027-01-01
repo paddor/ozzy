@@ -18,12 +18,10 @@ fn incremental_part_budget_survives_failed_chunk_without_extra_record_pass() {
     };
     let records = [
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([1; 16]),
             parts: &[b"a", b""],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([2; 16]),
             parts: &[b"bc"],
         },
@@ -46,26 +44,18 @@ fn incremental_part_budget_survives_failed_chunk_without_extra_record_pass() {
         records[..1]
             .iter()
             .inspect(|_| visits.set(visits.get() + 1))
-            .map(|record| {
-                (
-                    record.message_id,
-                    record.encoding,
-                    record.parts.iter().copied(),
-                )
-            })
+            .map(|record| (record.message_id, record.parts.iter().copied()))
     };
     encoder.extend(first()).unwrap();
     assert_eq!(visits.get(), 1, "validate and encode in the same pass");
     assert!(encoder.extend(first()).is_err());
     assert_eq!(encoder.len(), 1);
     encoder
-        .extend(records[1..].iter().map(|record| {
-            (
-                record.message_id,
-                record.encoding,
-                record.parts.iter().copied(),
-            )
-        }))
+        .extend(
+            records[1..]
+                .iter()
+                .map(|record| (record.message_id, record.parts.iter().copied())),
+        )
         .unwrap();
     let wire_header = encoder.finish().unwrap();
     let mut expected_metadata = Vec::with_capacity(4096);
@@ -99,7 +89,6 @@ fn late_reader_chunk_errors_preserve_bytes_capacity_and_credit() {
         first_offset: 7,
     };
     let kept = Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([1; 16]),
         parts: &[b"a"],
     };
@@ -154,7 +143,6 @@ fn late_reader_chunk_errors_preserve_bytes_capacity_and_credit() {
         encoder
             .extend(std::iter::once((
                 kept.message_id,
-                kept.encoding,
                 kept.parts.iter().copied(),
             )))
             .unwrap();
@@ -170,11 +158,11 @@ fn late_reader_chunk_errors_preserve_bytes_capacity_and_credit() {
         ];
         assert!(
             encoder
-                .extend(chunk.iter().map(|record| (
-                    record.message_id,
-                    record.encoding,
-                    record.parts.iter().copied()
-                )))
+                .extend(
+                    chunk
+                        .iter()
+                        .map(|record| (record.message_id, record.parts.iter().copied()))
+                )
                 .is_err(),
             "case {failure}"
         );
@@ -204,17 +192,14 @@ fn incremental_records_match_single_encoding_and_failed_chunks_preserve_output()
     };
     let records = [
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::new(),
             parts: &[b"first", b""],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::new(),
             parts: &[b"second"],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::new(),
             parts: &[b"", b"\0\xff"],
         },
@@ -236,7 +221,7 @@ fn incremental_records_match_single_encoding_and_failed_chunks_preserve_output()
         .extend(
             records[..1]
                 .iter()
-                .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
+                .map(|r| (r.message_id, r.parts.iter().copied())),
         )
         .unwrap();
     assert_eq!(output.len(), 1);
@@ -245,7 +230,7 @@ fn incremental_records_match_single_encoding_and_failed_chunks_preserve_output()
             .extend(
                 records
                     .iter()
-                    .map(|r| (r.message_id, r.encoding, r.parts.iter().copied()))
+                    .map(|r| (r.message_id, r.parts.iter().copied()))
             )
             .is_err()
     );
@@ -254,7 +239,7 @@ fn incremental_records_match_single_encoding_and_failed_chunks_preserve_output()
         .extend(
             records[1..]
                 .iter()
-                .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
+                .map(|r| (r.message_id, r.parts.iter().copied())),
         )
         .unwrap();
     let encoded = output.finish().unwrap();
@@ -283,12 +268,10 @@ fn raw_single_reader_records_match_generic_encoding() {
         let bytes = vec![0x7e; size];
         let records = [
             Record {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([1; 16]),
                 parts: &[b"prefix"],
             },
             Record {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([2; 16]),
                 parts: &[&bytes],
             },
@@ -344,7 +327,6 @@ fn rejected_raw_single_reader_record_preserves_prefix_and_credit() {
             first_offset: 7,
         };
         let kept = Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([1; 16]),
             parts: &[b"a"],
         };

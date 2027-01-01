@@ -83,7 +83,6 @@ fn raw(
 fn append_wire_preserves_multipart_identity_without_assigned_offsets() {
     let parts: [&[u8]; 3] = [b"ab", b"", b"cd"];
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &parts,
     }];
@@ -134,12 +133,10 @@ fn compressed_group_validates_once_and_restores_clear_record_boundaries() {
     let large = vec![b'x'; 2048];
     let records = [
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([7; 16]),
             parts: &[b"", &large],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([8; 16]),
             parts: &[&large, b"end"],
         },
@@ -200,7 +197,6 @@ fn compressed_group_validates_once_and_restores_clear_record_boundaries() {
 fn compressed_group_rejects_bad_codec_lengths_syntax_and_trailing_input() {
     let body = vec![7; 4096];
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([7; 16]),
         parts: &[&body],
     }];
@@ -301,12 +297,10 @@ fn scheduled_append_carries_one_due_time_per_record() {
     let parts: [&[u8]; 1] = [b"ab"];
     let records = [
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([7; 16]),
             parts: &parts,
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([8; 16]),
             parts: &parts,
         },

@@ -27,7 +27,6 @@ fn body_with_payload(number: u64, payload: &[u8]) -> Vec<u8> {
                 first_offset: Offset::new(number - 1),
                 append_timestamp_millis: 1,
                 records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes(u128::from(number).to_be_bytes()),
                     parts: vec![payload].into(),
                 }]

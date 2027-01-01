@@ -254,7 +254,6 @@ fn generated_multipart_bodies_preserve_ids_parts_and_payload_borrows() {
             let batch = &mut append.batches[0];
             batch.records = (0..record_count)
                 .map(|record| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([record; 16]),
                     parts: (0..part_count)
                         .map(|part| {

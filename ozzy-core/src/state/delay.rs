@@ -500,6 +500,6 @@ fn is_broker_batch(batch: &AppendBatch<'_>) -> bool {
 }
 
 fn record_bytes(record: ozzy_journal::operation::RecordRef<'_>) -> Result<u32, StateError> {
-    let total = ozzy_journal::operation::encoded_record_bytes(record.encoding, record.parts.iter());
+    let total = ozzy_journal::operation::encoded_record_bytes(record.parts.iter());
     u32::try_from(total).map_err(|_| StateError::LimitExceeded("record bytes"))
 }

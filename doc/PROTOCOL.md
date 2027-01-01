@@ -178,13 +178,12 @@ Link rules:
   configuration fixes the policy; requests cannot weaken it.
 
 `Records = count:u32 + descriptors`. Descriptor:
-`message_id:u128, tagged_part_count:u32, decoded_bytes:u32 (LZ4 only), lengths:u32[]`.
+`message_id:u128, part_count:u32, lengths:u32[part_count]`.
 
-- Low 24 count bits give the wire parts; the high byte is codec 0 raw or 1 LZ4.
 - Each record has at least one part. The payload concatenates parts exactly;
   empty parts remain distinct.
-- An LZ4 record has one wire part: original `u32` count and `u32` lengths,
-  then a raw LZ4 block. Readers restore the exact output and part boundaries.
+- Single records are never compressed by themselves, only whole payloads: the
+  message says with which codec.
 
 ## Command allocation
 

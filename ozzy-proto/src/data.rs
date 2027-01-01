@@ -1,25 +1,19 @@
 //! Shared bounded data-command fields and multipart records.
 
 use super::{Envelope, EnvelopeError, EnvelopeLimits, Opcode};
-use crate::{
-    GroupId, MessageId,
-    layout::{LayoutError, Reader},
-};
+use crate::{GroupId, MessageId, layout::LayoutError};
 
 mod descriptors;
-mod encoding;
-mod records;
-pub use encoding::Encoding;
 mod owned;
 mod payload;
-pub(super) use descriptors::validate_raw_record_entries;
+mod records;
+pub(super) use descriptors::validate_record_entries;
 pub use descriptors::{
-    RecordDescriptor, RecordDescriptorIter, RecordDescriptors, SingleRawParts,
+    RecordDescriptor, RecordDescriptorIter, RecordDescriptors, SingleParts,
     decode_record_descriptors,
 };
 pub use owned::{OwnedRecord, OwnedRecordIter, OwnedRecords};
 pub use payload::RecordPayload;
-pub(super) use records::validate_record_entries;
 pub use records::{DecodedRecord, Parts, RecordIter, Records, decode_records};
 
 /// Group membership and primary generation, not proof of serving authority.
@@ -84,14 +78,12 @@ mod record_limit_tests {
         let payload = vec![7; 600 * 1024];
         let parts = [payload.as_slice()];
         let records = [Record {
-            encoding: crate::data::Encoding::Raw,
             message_id: MessageId::new(),
             parts: &parts,
         }; 2];
         assert!(records_size(&records, 0, limits).is_ok());
         let large_parts = [payload.as_slice(), payload.as_slice()];
         let large = [Record {
-            encoding: crate::data::Encoding::Raw,
             message_id: MessageId::new(),
             parts: &large_parts,
         }];
@@ -123,11 +115,13 @@ impl Default for DataLimits {
     }
 }
 
+/// Bytes of a record's descriptor before its part lengths of 4 bytes each: the
+/// message ID and the part count.
+pub const DESCRIPTOR_HEAD_BYTES: usize = 20;
+
 /// Borrowed application record supplied to the encoder.
 #[derive(Debug, Clone, Copy)]
 pub struct Record<'a> {
-    /// Payload representation; brokers preserve it without decoding.
-    pub encoding: Encoding,
     /// Stable record identity; retries retain it along with multipart bytes.
     pub message_id: MessageId,
     /// Ordered parts. At least one part is required; a part may be empty.
@@ -146,16 +140,12 @@ pub(super) fn records_size(
     let mut payload = 0_usize;
     let mut parts = 0_usize;
     for record in records {
-        let encoding = record.encoding;
-        metadata = add(metadata, encoding.head_bytes())?;
+        metadata = add(metadata, DESCRIPTOR_HEAD_BYTES)?;
+        if record.parts.is_empty() {
+            return Err(CodecError::Parts);
+        }
         let mut record_bytes = 0_usize;
         for part in record.parts {
-            if encoding
-                .frame_offset(part, limits.max_parts, limits.max_record_bytes)
-                .is_none()
-            {
-                return Err(CodecError::Length);
-            }
             parts = add(parts, 1)?;
             count(parts)?;
             if parts > limits.max_parts {
@@ -168,13 +158,6 @@ pub(super) fn records_size(
             if record_bytes > limits.max_record_bytes {
                 return Err(CodecError::Limit);
             }
-        }
-        if !encoding.validate(
-            record.parts.len(),
-            limits.max_parts,
-            limits.max_record_bytes,
-        ) {
-            return Err(CodecError::Parts);
         }
     }
     Ok((metadata, payload))
@@ -191,7 +174,7 @@ pub(super) fn encode_records(
     write_record_entries(
         records
             .iter()
-            .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
+            .map(|r| (r.message_id, r.parts.iter().copied())),
         metadata,
         payload,
     );
@@ -207,16 +190,13 @@ pub(super) fn write_record_entries<'a, I, P>(
     metadata: &mut Vec<u8>,
     mut payload: Option<&mut Vec<u8>>,
 ) where
-    I: Iterator<Item = (MessageId, Encoding, P)>,
+    I: Iterator<Item = (MessageId, P)>,
     P: Iterator<Item = &'a [u8]>,
 {
-    for (id, encoding, parts) in records {
+    for (id, parts) in records {
         metadata.extend_from_slice(id.as_bytes());
         let count_at = metadata.len();
         metadata.extend_from_slice(&[0; 4]);
-        if let Encoding::Lz4 { decoded_bytes } = encoding {
-            metadata.extend_from_slice(&decoded_bytes.to_be_bytes());
-        }
         let mut count = 0_u32;
         for part in parts {
             count += 1;
@@ -226,7 +206,7 @@ pub(super) fn write_record_entries<'a, I, P>(
             }
         }
         // The placeholder above is in bounds, so this cannot fail.
-        let _ = crate::layout::patch(metadata, count_at, (count | encoding.tag()).to_be_bytes());
+        let _ = crate::layout::patch(metadata, count_at, count.to_be_bytes());
     }
 }
 
@@ -302,7 +282,7 @@ pub enum CodecError {
     /// Invalid confirmation position or progress beyond the received prefix.
     #[error("invalid data confirmation position")]
     Position,
-    /// Unsupported record encoding, command profile, or progress evidence.
+    /// Unsupported payload encoding, command profile, or progress evidence.
     #[error("unsupported encoding or command profile")]
     Profile,
 }
@@ -311,18 +291,4 @@ impl From<LayoutError> for CodecError {
     fn from(_: LayoutError) -> Self {
         Self::Length
     }
-}
-
-/// Read one record's part count and encoding. The count's high byte is the tag
-/// of the encoding.
-fn descriptor(cursor: &mut Reader<'_>) -> Result<(usize, Encoding), CodecError> {
-    let tagged = cursor.u32()?;
-    let encoding = match tagged >> 24 {
-        0 => Encoding::Raw,
-        1 => Encoding::Lz4 {
-            decoded_bytes: cursor.u32()?,
-        },
-        _ => return Err(CodecError::Profile),
-    };
-    Ok(((tagged & 0x00ff_ffff) as usize, encoding))
 }

@@ -53,7 +53,6 @@ fn append(first: u64, message: u8) -> OperationBody<'static> {
             first_offset: Offset::new(first),
             append_timestamp_millis: 123,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([message; 16]),
                 parts: vec![b"payload".as_slice()].into(),
             }]

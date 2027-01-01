@@ -36,7 +36,6 @@ impl AppendBuffer {
                     .iter()
                     .skip(count)
                     .map(|record| AppendRecord {
-                        encoding: record.encoding,
                         message_id: record.message_id,
                         parts: record.parts.iter().collect(),
                     })

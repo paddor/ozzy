@@ -231,7 +231,7 @@ fn check_carry(
 
 /// Whether a copied record matches its held row.
 fn same(record: ozzy_journal::operation::RecordRef<'_>, row: &PendingSchedule) -> bool {
-    let bytes = ozzy_journal::operation::encoded_record_bytes(record.encoding, record.parts.iter());
+    let bytes = ozzy_journal::operation::encoded_record_bytes(record.parts.iter());
     record.message_id == row.message_id && u32::try_from(bytes).ok() == Some(row.bytes)
 }
 

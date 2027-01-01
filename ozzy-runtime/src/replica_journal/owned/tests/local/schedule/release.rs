@@ -84,10 +84,7 @@ fn readable(controller: &mut Controller, journal: &mut OwnedJournal, driver: &Dr
         .unwrap();
     let done = drive(controller, work.read());
     let result = journal.complete_read(done).unwrap();
-    result
-        .records()
-        .map(|(id, _, _)| id.as_bytes()[0])
-        .collect()
+    result.records().map(|(id, _)| id.as_bytes()[0]).collect()
 }
 
 fn scheduled(
@@ -336,7 +333,6 @@ fn another_copy_refuses_held_records_out_of_release_order() {
         .records
         .iter()
         .map(|record| ozzy_journal::operation::AppendRecord {
-            encoding: record.encoding,
             message_id: record.message_id,
             parts: record.parts.iter().collect(),
         })

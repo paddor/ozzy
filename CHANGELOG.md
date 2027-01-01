@@ -9,6 +9,9 @@
 - `ozzy_proto::directory::TopicPage` has a new field `coordinators`, `Snapshot` and
   `Update` have `partitions`, and `ozzy_proto::group::Target` has `added`.
   `ozzy_config::RecordedTopic` has `first_partitions`.
+- `ozzy_proto::data::Encoding` and the `encoding` of records in `ozzy_proto`,
+  `ozzy_journal`, and `ozzy_journal_segment` are gone. Producers compress only whole
+  batches, so no record had another than `Raw`.
 - A reader's checkpoint may name fewer partitions than its topic has. It then goes
   on with the others from their first record, where it was refused before.
 

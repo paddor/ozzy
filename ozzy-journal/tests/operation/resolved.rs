@@ -21,12 +21,10 @@ fn batch<'a>() -> AppendBatch<'a> {
     let original = append.batches.remove(0);
     let records = vec![
         AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([0x41; 16]),
             parts: vec![b"ab".as_slice(), b"".as_slice(), b"c".as_slice()].into(),
         },
         AppendRecord {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([0x42; 16]),
             parts: vec![b"xyz".as_slice()].into(),
         },

@@ -26,11 +26,9 @@ pub const CARRY_FRAME_BYTES: usize = super::super::append_encoder::ONE_BATCH_HEA
 
 /// Bytes of one record in the general batch layout: its descriptor head,
 /// then a length and the bytes of each part. The tiny layout is never larger.
-pub fn encoded_record_bytes<'a>(
-    encoding: ozzy_proto::data::Encoding,
-    parts: impl IntoIterator<Item = &'a [u8]>,
-) -> usize {
-    encoding.head_bytes() + parts.into_iter().map(|part| 4 + part.len()).sum::<usize>()
+pub fn encoded_record_bytes<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> usize {
+    ozzy_proto::data::DESCRIPTOR_HEAD_BYTES
+        + parts.into_iter().map(|part| 4 + part.len()).sum::<usize>()
 }
 
 /// The body of a `Schedule`, `Release`, or `Carry`.

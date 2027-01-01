@@ -67,7 +67,6 @@ impl Replica {
                 first_offset: state.map_or(Offset::new(0), |state| state.next_offset),
                 append_timestamp_millis: 123,
                 records: vec![AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes(id.to_be_bytes()),
                     parts: vec![
                         b"order.created".as_slice(),

@@ -1,17 +1,17 @@
 use super::super::broker_links::{OwnerClock, readers::Input};
 use super::{
-    BrokerLinkError, BrokerLinks, Bytes, Context, Decoder, Duration, Offset, Poll, RouteGeneration,
+    BrokerLinkError, BrokerLinks, Bytes, Context, Duration, Offset, Poll, RouteGeneration,
     TopicReaderError, TopicRecord, TopicRoutes,
 };
 use omq_tokio::Message;
 use ozzy_core::live::{LiveCursor, Publication, Replayed};
+use ozzy_proto::data::{OwnedRecordIter, OwnedRecords};
 use ozzy_proto::{LinkSessionId, NodeId, directory::RouteState, reader};
 use std::{cell::Cell, future::Future, pin::Pin};
 
 mod batch;
 mod delivery;
 mod subscription;
-use batch::{Batch, FrameRecords};
 
 /// The route generation a reader poll captured before visiting any cursor,
 /// and the owner clock time of this visit.
@@ -171,11 +171,11 @@ pub(super) struct Cursor {
 /// gap is replayed. Also counts where delivered records came from.
 #[derive(Default)]
 pub(super) struct Staged {
-    pending: Option<Batch>,
+    pending: Option<OwnedRecordIter>,
     /// The pending batch came from live delivery.
     pending_live: bool,
-    held: Option<FrameRecords>,
-    ready: Option<Batch>,
+    held: Option<OwnedRecords>,
+    ready: Option<OwnedRecordIter>,
     pub(super) live_records: u64,
     pub(super) replayed_records: u64,
     pub(super) live_gaps: u64,
@@ -295,7 +295,6 @@ impl Cursor {
     pub(super) fn poll(
         &mut self,
         routes: &TopicRoutes,
-        decoder: &mut Decoder,
         observed: Observed<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<TopicRecord, TopicReaderError>> {
@@ -305,7 +304,7 @@ impl Cursor {
         // This per-record path reads no clock.
         if self.staged.pending.is_some()
             && self.seen.verified == Some(input.1)
-            && let Some(record) = self.deliver(links, routes, decoder)?
+            && let Some(record) = self.deliver(routes)?
         {
             return Poll::Ready(Ok(record));
         }
@@ -330,7 +329,7 @@ impl Cursor {
         if accepted.is_some() && self.accepted == accepted {
             self.seen.verified = Some(input.1);
         }
-        if let Some(record) = self.deliver(links, routes, decoder)? {
+        if let Some(record) = self.deliver(routes)? {
             return Poll::Ready(Ok(record));
         }
         self.staged.pending = None;

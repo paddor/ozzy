@@ -75,10 +75,7 @@ fn packed_records(records: &[Record<'_>]) -> (Vec<u8>, Vec<u8>) {
         DataLimits::default(),
     )
     .unwrap();
-    let descriptor_bytes: usize = records
-        .iter()
-        .map(|r| 20 + r.encoding.metadata_bytes() + 4 * r.parts.len())
-        .sum();
+    let descriptor_bytes: usize = records.iter().map(|r| 20 + 4 * r.parts.len()).sum();
     (
         metadata.split_off(metadata.len() - descriptor_bytes),
         payload,

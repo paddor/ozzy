@@ -54,7 +54,6 @@ pub(super) fn batch_body(first: u64, ids: &[MessageId]) -> Vec<u8> {
                 records: ids
                     .iter()
                     .map(|id| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: *id,
                         parts: vec![b"payload".as_slice()].into(),
                     })
@@ -92,7 +91,6 @@ pub(super) fn packed_append_body(first: u8) -> Vec<u8> {
                 append_timestamp_millis: 100,
                 records: (0..2)
                     .map(|index| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x40 + first + index; 16]),
                         parts: vec![&[7; 8192][..]].into(),
                     })
@@ -248,7 +246,6 @@ pub(super) fn schedule_body(number: u8) -> Vec<u8> {
                 append_timestamp_millis: 100 + u64::from(number),
                 records: (0..2)
                     .map(|index| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x50 + number * 2 + index; 16]),
                         parts: vec![b"payload".as_slice()].into(),
                     })
@@ -280,7 +277,6 @@ pub(super) fn carry_body() -> Vec<u8> {
                 records: records
                     .iter()
                     .map(|(number, _, _)| AppendRecord {
-                        encoding: ozzy_proto::data::Encoding::Raw,
                         message_id: MessageId::from_bytes([0x50 + number * 2; 16]),
                         parts: vec![b"payload".as_slice()].into(),
                     })
@@ -365,10 +361,7 @@ async fn async_multi_pass_index_sorts_scheduled_records_by_release_key() {
         .collect();
     expected.sort_unstable();
     assert_eq!(rows, expected);
-    let bytes = ozzy_journal::operation::encoded_record_bytes(
-        ozzy_proto::data::Encoding::Raw,
-        [b"payload".as_slice()],
-    );
+    let bytes = ozzy_journal::operation::encoded_record_bytes([b"payload".as_slice()]);
     assert!(
         index
             .view()

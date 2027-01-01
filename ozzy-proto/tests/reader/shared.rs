@@ -4,23 +4,19 @@
 use super::*;
 
 #[test]
-fn shared_descriptor_spans_match_record_encoding_and_reject_without_progress() {
-    use ozzy_proto::data::Encoding;
-    let compressed = [0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0xff];
+fn shared_descriptor_spans_match_single_records_and_reject_without_progress() {
+    let binary = [0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0xff];
     let records = [
         Record {
             message_id: MessageId::new(),
-            encoding: Encoding::Raw,
             parts: &[b"", b"abc", b""],
         },
         Record {
             message_id: MessageId::new(),
-            encoding: Encoding::Lz4 { decoded_bytes: 7 },
-            parts: &[&compressed],
+            parts: &[&binary],
         },
         Record {
             message_id: MessageId::new(),
-            encoding: Encoding::Raw,
             parts: &[b""],
         },
     ];
@@ -99,7 +95,6 @@ fn publication_forwards_one_exact_prepared_lz4_group() {
     let raw = vec![b'x'; 4096];
     let records = [Record {
         message_id: MessageId::from_bytes([7; 16]),
-        encoding: ozzy_proto::data::Encoding::Raw,
         parts: &[&raw],
     }];
     let (descriptors, decoded) = packed_records(&records);
@@ -172,7 +167,6 @@ fn publication_forwards_one_exact_prepared_lz4_group() {
 
 #[test]
 fn shared_payload_preserves_wire_bytes_and_mixed_backings_fall_back_to_copying() {
-    use ozzy_proto::data::Encoding;
     use ozzy_proto::reader::RecordsEncoder;
     let body = Bytes::from_static(b"abc\0\0\0\x01\0\0\x04\0\xffdef");
     let shapes: &[&[&[u8]]] = &[
@@ -192,13 +186,6 @@ fn shared_payload_preserves_wire_bytes_and_mixed_backings_fall_back_to_copying()
         .enumerate()
         .map(|(i, parts)| Record {
             message_id: MessageId::from_bytes([i as u8 + 1; 16]),
-            encoding: if i == 1 {
-                Encoding::Lz4 {
-                    decoded_bytes: 1024,
-                }
-            } else {
-                Encoding::Raw
-            },
             parts,
         })
         .collect();
@@ -230,7 +217,6 @@ fn shared_payload_preserves_wire_bytes_and_mixed_backings_fall_back_to_copying()
             let shared = output
                 .push_shared(
                     record.message_id,
-                    record.encoding,
                     &backing,
                     ranges[index].clone().into_iter(),
                 )
@@ -240,7 +226,6 @@ fn shared_payload_preserves_wire_bytes_and_mixed_backings_fall_back_to_copying()
                 output
                     .extend(std::iter::once((
                         record.message_id,
-                        record.encoding,
                         record.parts.iter().copied(),
                     )))
                     .unwrap();
@@ -289,7 +274,6 @@ fn reader_frames(
 
 #[test]
 fn shared_payload_rejection_preserves_credit_and_prefix() {
-    use ozzy_proto::data::Encoding;
     use ozzy_proto::reader::RecordsEncoder;
     let body = Bytes::from_static(b"abcdef");
     let limits = DataLimits {
@@ -322,19 +306,18 @@ fn shared_payload_rejection_preserves_credit_and_prefix() {
     let id = MessageId::from_bytes([9; 16]);
     assert!(
         !output
-            .push_shared(id, Encoding::Raw, &body, [0..1, 2..3].into_iter())
+            .push_shared(id, &body, [0..1, 2..3].into_iter())
             .unwrap()
     );
     assert!(
         output
-            .push_shared(id, Encoding::Raw, &body, std::iter::once(0..7))
+            .push_shared(id, &body, std::iter::once(0..7))
             .is_err()
     );
     assert!(
         output
             .push_shared(
                 id,
-                Encoding::Raw,
                 &body,
                 [std::ops::Range { start: 2, end: 1 }].into_iter()
             )
@@ -342,13 +325,13 @@ fn shared_payload_rejection_preserves_credit_and_prefix() {
     );
     assert!(
         output
-            .push_shared(id, Encoding::Raw, &body, std::iter::once(1..3))
+            .push_shared(id, &body, std::iter::once(1..3))
             .unwrap()
     );
     let remaining = output.remaining();
     assert!(
         output
-            .push_shared(id, Encoding::Raw, &body, std::iter::once(3..6))
+            .push_shared(id, &body, std::iter::once(3..6))
             .is_err()
     );
     assert_eq!(output.remaining(), remaining);

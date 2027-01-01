@@ -113,7 +113,6 @@ pub(super) struct Admission {
 /// table. Queue and table reservations cover the larger admission entry.
 #[derive(Debug)]
 pub(super) struct Queued {
-    pub(super) encoding: ozzy_proto::data::Encoding,
     /// Absolute Unix due time of a scheduled record.
     pub(super) due_millis: Option<u64>,
     /// Admission time, retained only when stage profiling needs it.
@@ -362,7 +361,6 @@ impl Shared {
         };
         let completion = sender.direct.completion(record.message_id);
         let queued = Queued {
-            encoding: ozzy_proto::data::Encoding::Raw,
             due_millis: record.due_millis(),
             admitted_at,
             sequence,

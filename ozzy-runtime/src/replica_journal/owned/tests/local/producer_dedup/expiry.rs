@@ -224,7 +224,6 @@ fn request_wide(writer: u8, first: u64, count: usize) -> ProducerAppend<'static>
                 bytes[0] = (id >> 8) as u8 + 1;
                 bytes[1] = id as u8;
                 ozzy_journal::operation::AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes(bytes),
                     parts: vec![b"opaque".as_slice(), b"\0\xff".as_slice()].into(),
                 }

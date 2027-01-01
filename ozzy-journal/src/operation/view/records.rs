@@ -3,7 +3,7 @@
 
 use std::iter::FusedIterator;
 
-use ozzy_proto::{MessageId, data::SingleRawParts};
+use ozzy_proto::{MessageId, data::SingleParts};
 
 use crate::operation::{
     AppendTotals, OperationCodecError, OperationLimits, ReadFields, Reader, TinyTable,
@@ -51,9 +51,9 @@ impl AppendRecordDescriptors<'_> {
         let table = self.descriptors.rest();
         if self.lengths.is_some() {
             bounds(table.as_chunks::<16>().0.iter().map(number))
-        } else if table.len() == self.remaining * SingleRawParts::ENTRY_BYTES {
+        } else if table.len() == self.remaining * SingleParts::ENTRY_BYTES {
             // No entry is shorter, so all have this layout.
-            let entries = table.as_chunks::<{ SingleRawParts::ENTRY_BYTES }>().0;
+            let entries = table.as_chunks::<{ SingleParts::ENTRY_BYTES }>().0;
             bounds(
                 entries
                     .iter()
@@ -84,8 +84,6 @@ fn bounds(mut ids: impl Iterator<Item = u128>) -> Option<(MessageId, MessageId)>
 /// One record identity and its logical multipart lengths.
 #[derive(Debug, Clone)]
 pub struct AppendRecordDescriptor<'a> {
-    /// Payload representation preserved through persistence and replay.
-    pub encoding: ozzy_proto::data::Encoding,
     /// Application record identity preserved through retry and replay.
     pub message_id: MessageId,
     /// Logical multipart lengths, available without payload decoding.
@@ -134,7 +132,6 @@ impl<'a> Iterator for AppendRecordDescriptors<'a> {
             .expect("validated descriptor");
         self.remaining -= 1;
         Some(AppendRecordDescriptor {
-            encoding: descriptor.encoding,
             message_id: descriptor.message_id,
             part_lengths: AppendPartLengths {
                 lengths: descriptor.lengths.iter(),
@@ -283,7 +280,6 @@ impl<'a> AppendRecords<'a> {
         let descriptor = Descriptor::read(&mut self.descriptors, self.lengths.as_mut())?;
         let payload = self.payload.take(descriptor.payload_bytes())?;
         Ok(AppendRecordView {
-            encoding: descriptor.encoding,
             message_id: descriptor.message_id,
             parts: AppendParts {
                 lengths: descriptor.lengths.iter(),
@@ -294,11 +290,10 @@ impl<'a> AppendRecords<'a> {
     }
 }
 
-/// One record's identity, encoding, and part lengths.
+/// One record's identity and part lengths.
 struct Descriptor<'a> {
     message_id: MessageId,
-    encoding: ozzy_proto::data::Encoding,
-    /// The one raw part length of a compact table entry.
+    /// The one part length of a compact table entry.
     single: Option<usize>,
     lengths: &'a [[u8; 4]],
 }
@@ -313,16 +308,14 @@ impl<'a> Descriptor<'a> {
         if let Some(lengths) = tiny_lengths {
             return Ok(Self {
                 message_id: MessageId::from_bytes(descriptors.id()?),
-                encoding: ozzy_proto::data::Encoding::Raw,
                 single: Some(usize::from(lengths.u8()?)),
                 lengths: &[],
             });
         }
-        let head = read_descriptor_head(descriptors)?;
-        let lengths = descriptors.take(head.parts * 4)?.as_chunks::<4>().0;
+        let (id, parts) = read_descriptor_head(descriptors)?;
+        let lengths = descriptors.take(parts * 4)?.as_chunks::<4>().0;
         Ok(Self {
-            message_id: MessageId::from_bytes(head.id),
-            encoding: head.encoding,
+            message_id: MessageId::from_bytes(id),
             single: None,
             lengths,
         })
@@ -341,8 +334,6 @@ impl<'a> Descriptor<'a> {
 /// One record with independently iterable borrowed parts.
 #[derive(Debug, Clone)]
 pub struct AppendRecordView<'a> {
-    /// Payload representation, preserved through persistence and replay.
-    pub encoding: ozzy_proto::data::Encoding,
     /// Stable message identity, not proof of an applied operation.
     pub message_id: MessageId,
     /// At least one part; a part may be empty.

@@ -42,7 +42,6 @@ fn data(
             first_offset: Offset::new(first),
             append_timestamp_millis: 123,
             records: vec![AppendRecord {
-                encoding: ozzy_proto::data::Encoding::Raw,
                 message_id: MessageId::from_bytes([(first + 14) as u8; 16]),
                 parts: vec![b"payload".as_slice(), b"\0".as_slice()].into(),
             }]
@@ -76,7 +75,7 @@ fn check(read: &ReadPartition, first: u64, count: usize) {
         Offset::new(first + count as u64)
     );
     assert_eq!(read.records().len(), count);
-    for (id, _, parts) in read.records() {
+    for (id, parts) in read.records() {
         assert!(!id.as_bytes().iter().all(|b| *b == 0));
         assert_eq!(
             parts.collect::<Vec<_>>(),
@@ -186,7 +185,6 @@ fn owned_read_leases_one_payload_arena_for_a_stored_group() {
             append_timestamp_millis: 123,
             records: (0..RECORDS)
                 .map(|record| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([record as u8 + 1; 16]),
                     parts: vec![payload.as_slice()].into(),
                 })
@@ -223,7 +221,7 @@ fn owned_read_leases_one_payload_arena_for_a_stored_group() {
     let done = drive(&mut controller, captured.read());
     let read = primary.journal.complete_read(done).unwrap();
     assert_eq!(read.records().len(), RECORDS);
-    for (_, _, parts) in read.records() {
+    for (_, parts) in read.records() {
         assert_eq!(parts.collect::<Vec<_>>(), [payload.as_slice()]);
     }
     // Growing per record leases one exact arena per record and keeps the

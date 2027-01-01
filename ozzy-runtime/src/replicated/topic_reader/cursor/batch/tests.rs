@@ -3,7 +3,7 @@ use bytes::Bytes;
 use omq_tokio::{Message, message::Payload};
 use ozzy_proto::{
     Envelope, LinkSessionId, MessageId, NodeId, Opcode, SubscriptionId,
-    data::Encoding,
+    data::DataLimits,
     reader::{PreparedBlock, RecordHeader, RecordsEncoder, Source, Subscription},
 };
 use std::sync::{
@@ -34,7 +34,6 @@ impl AsRef<[u8]> for Leased {
 #[derive(Clone, Copy)]
 enum WirePayload {
     Raw,
-    RecordLz4,
     BatchLz4,
     Batches,
 }
@@ -73,22 +72,7 @@ fn message(encoding: WirePayload, limits: DataLimits, dropped: Arc<AtomicBool>) 
     .unwrap();
     let id = MessageId::from_bytes([5; 16]);
     match encoding {
-        WirePayload::Raw | WirePayload::RecordLz4 => {
-            let (encoding, encoded) = if matches!(encoding, WirePayload::RecordLz4) {
-                let mut encoded = vec![0, 0, 0, 1, 0, 0, 0, 64];
-                encoded.extend_from_slice(&lz4rip::block::compress(&[7; 64]));
-                (Encoding::Lz4 { decoded_bytes: 64 }, encoded)
-            } else {
-                (Encoding::Raw, vec![7; 64])
-            };
-            output
-                .extend(std::iter::once((
-                    id,
-                    encoding,
-                    std::iter::once(encoded.as_slice()),
-                )))
-                .unwrap();
-        }
+        WirePayload::Raw => output.push_raw(id, &[7; 64]).unwrap(),
         WirePayload::BatchLz4 | WirePayload::Batches => {
             let mut descriptor = [0; 24];
             descriptor[..16].copy_from_slice(id.as_bytes());
@@ -137,7 +121,6 @@ fn decoded_record_alias_retains_the_original_frame_reservation() {
     };
     for encoding in [
         WirePayload::Raw,
-        WirePayload::RecordLz4,
         WirePayload::BatchLz4,
         WirePayload::Batches,
     ] {
@@ -152,18 +135,11 @@ fn decoded_record_alias_retains_the_original_frame_reservation() {
         .unwrap();
         let delivery =
             ozzy_proto::reader::decode_records(packet, &metadata, &payload, limits).unwrap();
-        let mut batch = FrameRecords::new(
-            delivery.records,
-            delivery.payload_encoding,
-            message.part_bytes(1).unwrap(),
-        )
-        .into_batch(0);
-        drop((message, metadata, payload));
-        let record = batch
-            .next(&mut Decoder::default(), limits)
-            .unwrap()
-            .unwrap();
-        assert_eq!(record.encoding, Encoding::Raw);
+        let header = message.part_bytes(1).unwrap();
+        let records = held(delivery.records, delivery.payload_encoding, &header);
+        let mut batch = after(&records, 0);
+        drop((message, header, metadata, payload, records));
+        let record = batch.next().unwrap();
         assert_eq!(record.payload[0].as_ref(), &[7; 64]);
         let alias = record.payload[0].clone();
         drop((batch, record));

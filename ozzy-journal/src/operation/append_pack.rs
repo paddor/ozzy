@@ -103,12 +103,6 @@ pub fn pack_append_payload(
     let BatchPayload::Raw(records) = batch.payload else {
         return Ok(AppendPackResult::Prepared);
     };
-    if records
-        .clone()
-        .any(|record| record.encoding != ozzy_proto::data::Encoding::Raw)
-    {
-        return Ok(AppendPackResult::Ineligible);
-    }
     let (descriptors, payload) = records.remaining_bytes();
     if payload.len() < ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD {
         return Ok(AppendPackResult::Ineligible);
@@ -248,12 +242,11 @@ mod tests {
     };
     use smallvec::smallvec;
 
-    fn encode(parts: &[Vec<u8>], encoding: ozzy_proto::data::Encoding) -> Vec<u8> {
+    fn encode(parts: &[Vec<u8>]) -> Vec<u8> {
         let records = parts
             .iter()
             .enumerate()
             .map(|(index, part)| AppendRecord {
-                encoding,
                 message_id: MessageId::from_bytes([(index + 1) as u8; 16]),
                 parts: smallvec![part.as_slice()],
             })
@@ -290,7 +283,7 @@ mod tests {
     fn body_validation_skips_only_the_lz4_block() {
         use crate::operation::{OperationKind, validate_operation_body};
         let threshold = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
-        let mut body = encode(&[vec![7; 4 * threshold]], ozzy_proto::data::Encoding::Raw);
+        let mut body = encode(&[vec![7; 4 * threshold]]);
         let mut scratch = AppendPackScratch::new(8 * threshold);
         assert!(matches!(
             pack_append_payload(&mut body, OperationLimits::default(), &mut scratch).unwrap(),
@@ -314,7 +307,7 @@ mod tests {
     #[test]
     fn threshold_is_inclusive_and_prepared_bytes_are_stable() {
         let threshold = ozzy_proto::append::ADAPTIVE_LZ4_THRESHOLD;
-        let mut below = encode(&[vec![7; threshold - 1]], ozzy_proto::data::Encoding::Raw);
+        let mut below = encode(&[vec![7; threshold - 1]]);
         let original = below.clone();
         let mut scratch = AppendPackScratch::new(2 * threshold);
         assert_eq!(
@@ -323,7 +316,7 @@ mod tests {
         );
         assert_eq!(below, original);
 
-        let mut at = encode(&[vec![7; threshold]], ozzy_proto::data::Encoding::Raw);
+        let mut at = encode(&[vec![7; threshold]]);
         assert!(matches!(
             pack_append_payload(&mut at, OperationLimits::default(), &mut scratch).unwrap(),
             AppendPackResult::Packed {
@@ -347,7 +340,7 @@ mod tests {
     #[test]
     fn tiny_records_expand_descriptors_only_when_complete_body_shrinks() {
         let parts = vec![vec![9; 16]; 128];
-        let mut body = encode(&parts, ozzy_proto::data::Encoding::Raw);
+        let mut body = encode(&parts);
         let original_bytes = body.len();
         let mut scratch = AppendPackScratch::new(4096);
         assert!(matches!(
@@ -369,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn incompressible_and_record_encoded_payloads_stay_raw() {
+    fn incompressible_payloads_stay_raw() {
         let mut state = 0x0917_5348_abcd_ef12_u64;
         let noise = (0..4096)
             .map(|_| {
@@ -379,7 +372,7 @@ mod tests {
                 state as u8
             })
             .collect::<Vec<_>>();
-        let mut body = encode(&[noise], ozzy_proto::data::Encoding::Raw);
+        let mut body = encode(&[noise]);
         let original = body.clone();
         let mut scratch = AppendPackScratch::new(8192);
         assert!(matches!(
@@ -387,18 +380,5 @@ mod tests {
             AppendPackResult::Raw { .. }
         ));
         assert_eq!(body, original);
-
-        let mut encoded = encode(
-            &[vec![3; 4096]],
-            ozzy_proto::data::Encoding::Lz4 {
-                decoded_bytes: 8192,
-            },
-        );
-        let original = encoded.clone();
-        assert_eq!(
-            pack_append_payload(&mut encoded, OperationLimits::default(), &mut scratch).unwrap(),
-            AppendPackResult::Ineligible
-        );
-        assert_eq!(encoded, original);
     }
 }

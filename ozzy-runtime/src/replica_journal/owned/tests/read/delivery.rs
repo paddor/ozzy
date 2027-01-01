@@ -102,7 +102,6 @@ fn compressed(
             append_timestamp_millis: 123,
             records: (0..2)
                 .map(|index| AppendRecord {
-                    encoding: ozzy_proto::data::Encoding::Raw,
                     message_id: MessageId::from_bytes([first + index + 14; 16]),
                     parts: vec![&[7; 2048][..size]].into(),
                 })

@@ -166,7 +166,6 @@ impl Codec {
         for (record, outcome) in batch.records.iter().zip(resolution.outcomes) {
             match outcome.disposition {
                 AppendDisposition::Stored => stored.push(AppendRecord {
-                    encoding: record.encoding,
                     message_id: record.message_id,
                     parts: record.parts.iter().collect(),
                 }),

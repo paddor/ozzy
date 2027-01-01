@@ -475,9 +475,8 @@ fn verify_retained(controller: &mut Controller, journal: &mut OwnedJournal, driv
     let read = journal.complete_read(done).unwrap();
     let mut records = read.records();
     assert_eq!(records.len(), 1);
-    let (id, encoding, parts) = records.next().unwrap();
+    let (id, parts) = records.next().unwrap();
     assert_eq!(id, ozzy_proto::MessageId::from_bytes([4; 16]));
-    assert_eq!(encoding, ozzy_proto::data::Encoding::Raw);
     assert_eq!(
         parts.collect::<Vec<_>>(),
         [b"opaque".as_slice(), b"\0\xff".as_slice()]

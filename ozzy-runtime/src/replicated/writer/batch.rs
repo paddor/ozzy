@@ -62,7 +62,6 @@ impl Sizing {
                 (
                     record.body.len(),
                     record.parts(),
-                    record.encoding,
                     record.due_millis.is_some(),
                 )
             }),
@@ -246,7 +245,6 @@ impl Batch {
             .map(|record| {
                 let end = start + record.parts();
                 let view = Record {
-                    encoding: record.encoding,
                     message_id: record.message_id(),
                     parts: &parts[start..end],
                 };

@@ -78,7 +78,6 @@ fn schedule(sequence: u64) -> Body {
                 .records
                 .iter()
                 .map(|record| ozzy_journal::operation::AppendRecord {
-                    encoding: record.encoding,
                     message_id: record.message_id,
                     parts: record.parts.iter().map(|part| &part[..]).collect(),
                 })

@@ -2,7 +2,6 @@
 
 use super::*;
 use ozzy_proto::append::PayloadEncoding::{self, Lz4, Raw, Zstd};
-use ozzy_proto::data::Encoding;
 use ozzy_proto::reader::{DeliveryEncoding, RecordsEncoder};
 
 const FIRST: u64 = 40;
@@ -38,7 +37,6 @@ fn stored(encoding: PayloadEncoding, records: &[Sent]) -> Stored {
     let borrowed: Vec<_> = (records.iter().zip(&parts))
         .map(|((id, _), parts)| Record {
             message_id: *id,
-            encoding: Encoding::Raw,
             parts,
         })
         .collect();
@@ -139,10 +137,9 @@ fn stored_batches_and_raw_records_share_a_message_in_any_order() {
             let records = records(index as u8 + 1, count, 700);
             let plain = stored(Raw, &records);
             let chunk = || {
-                let parts = records
+                records
                     .iter()
-                    .map(|(id, body)| (*id, std::iter::once(&body[..])));
-                parts.map(|(id, parts)| (id, Encoding::Raw, parts))
+                    .map(|(id, body)| (*id, std::iter::once(&body[..])))
             };
             match step {
                 Kept(encoding) => {
@@ -153,7 +150,7 @@ fn stored_batches_and_raw_records_share_a_message_in_any_order() {
                 SharedRecord => {
                     let range = std::iter::once(0..plain.body.len());
                     let id = records[0].0;
-                    let shared = output.push_shared(id, Encoding::Raw, &plain.body, range);
+                    let shared = output.push_shared(id, &plain.body, range);
                     // Only the first records of a message can share their backing.
                     assert_eq!(shared, Ok(index == 0));
                     if index != 0 {
@@ -241,11 +238,7 @@ fn a_refused_batch_changes_nothing() {
         assert_eq!(after(&output), before);
         // A raw chunk that fails leaves no head behind.
         let oversized = [9; 5000];
-        let chunk = (
-            MessageId::new(),
-            Encoding::Raw,
-            std::iter::once(&oversized[..]),
-        );
+        let chunk = (MessageId::new(), std::iter::once(&oversized[..]));
         assert!(output.extend(std::iter::once(chunk)).is_err());
         assert_eq!(after(&output), before);
         assert_eq!(push(&mut output, &small), Ok(true));

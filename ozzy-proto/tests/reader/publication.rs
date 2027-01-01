@@ -5,12 +5,10 @@ use super::*;
 fn publication_records() -> [Record<'static>; 2] {
     [
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([21; 16]),
             parts: &[b"first", b""],
         },
         Record {
-            encoding: ozzy_proto::data::Encoding::Raw,
             message_id: MessageId::from_bytes([22; 16]),
             parts: &[b"second"],
         },
@@ -48,7 +46,7 @@ fn publications_are_records_without_a_session_request_or_subscription() {
         .extend(
             records
                 .iter()
-                .map(|r| (r.message_id, r.encoding, r.parts.iter().copied())),
+                .map(|r| (r.message_id, r.parts.iter().copied())),
         )
         .unwrap();
     let envelope_bytes = output.finish().unwrap();

@@ -1,7 +1,6 @@
 //! Exact retry evidence for attempted records whose duplicate bytes are discarded.
 
 use super::{OperationCodecError, RecordRef};
-use ozzy_proto::data::Encoding;
 
 const DOMAIN: &[u8] = b"ozzy producer retry fingerprint\0";
 
@@ -23,9 +22,8 @@ impl RetryFingerprint {
 }
 
 /// Hash without concatenating or retaining payload parts. Include the message ID,
-/// encoding, part count, every part length, and every byte in record order.
-/// Whole-batch packing must be removed before calling; per-record encoding stays
-/// part of exact retry identity, as in ordinary byte-for-byte retry validation.
+/// part count, every part length, and every byte in record order. The payload of
+/// a compressed batch must be decoded before calling.
 pub fn retry_fingerprint(record: RecordRef<'_>) -> Result<RetryFingerprint, OperationCodecError> {
     if record.message_id.as_bytes() == &[0; 16] {
         return Err(OperationCodecError::EmptyValue("message identity"));
@@ -36,15 +34,8 @@ pub fn retry_fingerprint(record: RecordRef<'_>) -> Result<RetryFingerprint, Oper
     let mut hash = blake3::Hasher::new();
     hash.update(DOMAIN);
     hash.update(record.message_id.as_bytes());
-    match record.encoding {
-        Encoding::Raw => {
-            hash.update(&[0]);
-        }
-        Encoding::Lz4 { decoded_bytes } => {
-            hash.update(&[1]);
-            hash.update(&decoded_bytes.to_be_bytes());
-        }
-    }
+    // Reserved, and part of the evidence already stored.
+    hash.update(&[0]);
     let parts =
         u64::try_from(record.parts.len()).map_err(|_| OperationCodecError::LengthOverflow)?;
     hash.update(&parts.to_be_bytes());

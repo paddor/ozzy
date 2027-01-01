@@ -8,12 +8,10 @@ fn records_fixed_metadata_shared_bytes_and_owned_cursor() {
     let limits = DataLimits::default();
     let e = envelope(Opcode::Records, false);
     let record = Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([8; 16]),
         parts: &[b"ab", b"", b"c"],
     };
     let second = Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([9; 16]),
         parts: &[b"", b"d"],
     };
@@ -98,7 +96,6 @@ fn reader_records_reject_malformed_limits_sources_correlation_and_overflow() {
     let limits = DataLimits::default();
     let parts: &[&[u8]] = &[b"", b"x"];
     let records = [Record {
-        encoding: ozzy_proto::data::Encoding::Raw,
         message_id: MessageId::from_bytes([8; 16]),
         parts,
     }];

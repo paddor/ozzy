@@ -23,7 +23,6 @@ pub(in crate::replica_journal::owned::tests) fn resolved(
         let (disposition, offset) = if let Some(offset) = duplicate {
             proofs.push(
                 retry_fingerprint(RecordRef {
-                    encoding: record.encoding,
                     message_id: record.message_id,
                     parts: RecordParts::Described(&record.parts),
                 })
@@ -32,7 +31,6 @@ pub(in crate::replica_journal::owned::tests) fn resolved(
             (AppendDisposition::Duplicate, *offset)
         } else {
             stored.push(AppendRecord {
-                encoding: record.encoding,
                 message_id: record.message_id,
                 parts: record.parts.iter().map(|part| &part[..]).collect(),
             });

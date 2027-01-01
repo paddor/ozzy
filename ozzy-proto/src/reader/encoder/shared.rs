@@ -69,7 +69,7 @@ impl RecordsEncoder<'_> {
             encoded_payload.len(),
             self.limits.envelope.max_payload_bytes,
         )?;
-        let parts = data::validate_raw_record_entries(
+        let parts = data::validate_record_entries(
             descriptors,
             count,
             decoded_bytes,
@@ -122,9 +122,14 @@ impl RecordsEncoder<'_> {
             data::add(self.payload_bytes(), payload.len())?,
             self.limits.envelope.max_payload_bytes,
         )?;
-        let parts =
-            data::validate_record_entries(descriptors, payload, count, first, self.remaining())?.0;
-        let parts = data::add(self.parts, parts)?;
+        let entries = data::validate_record_entries(
+            descriptors,
+            count,
+            payload.len(),
+            first,
+            self.remaining(),
+        )?;
+        let parts = data::add(self.parts, entries.parts)?;
         self.metadata.extend_from_slice(descriptors);
         self.share(body, range);
         self.records = records;
@@ -163,7 +168,6 @@ impl RecordsEncoder<'_> {
     pub fn push_shared(
         &mut self,
         id: crate::MessageId,
-        encoding: data::Encoding,
         body: &Bytes,
         parts: impl ExactSizeIterator<Item = Range<usize>> + Clone,
     ) -> Result<bool, CodecError> {
@@ -174,7 +178,7 @@ impl RecordsEncoder<'_> {
             return Ok(false);
         }
         let count = parts.len();
-        if !encoding.validate(count, self.limits.max_parts, self.limits.max_record_bytes) {
+        if count == 0 {
             return Err(CodecError::Parts);
         }
         let Some(range) = contiguous(body.len(), parts.clone())? else {
@@ -188,21 +192,11 @@ impl RecordsEncoder<'_> {
         if range.len() > self.limits.max_record_bytes || total_parts > self.limits.max_parts {
             return Err(CodecError::Limit);
         }
-        if encoding
-            .frame_offset(
-                body.get(range.clone()).ok_or(CodecError::Length)?,
-                self.limits.max_parts,
-                self.limits.max_record_bytes,
-            )
-            .is_none()
-        {
-            return Err(CodecError::Length);
-        }
         let records = data::add(self.records, 1)?;
         data::record_count(records, self.first_offset, self.limits)?;
         let descriptor = count
             .checked_mul(4)
-            .and_then(|n| n.checked_add(encoding.head_bytes()))
+            .and_then(|n| n.checked_add(data::DESCRIPTOR_HEAD_BYTES))
             .ok_or(CodecError::Length)?;
         frame_capacity(
             self.metadata,
@@ -211,7 +205,7 @@ impl RecordsEncoder<'_> {
         )?;
         // Keep fallback capacity reserved even while sending shared bytes.
         frame_capacity(self.payload, bytes, self.limits.envelope.max_payload_bytes)?;
-        write_descriptor(self.metadata, id, encoding, parts)?;
+        write_descriptor(self.metadata, id, parts)?;
         self.share(body, range);
         self.records = records;
         self.parts = total_parts;
@@ -282,14 +276,10 @@ fn contiguous(
 fn write_descriptor(
     metadata: &mut Vec<u8>,
     id: crate::MessageId,
-    encoding: data::Encoding,
     parts: impl ExactSizeIterator<Item = Range<usize>>,
 ) -> Result<(), CodecError> {
     metadata.extend_from_slice(id.as_bytes());
-    metadata.extend_from_slice(&(data::count(parts.len())? | encoding.tag()).to_be_bytes());
-    if let data::Encoding::Lz4 { decoded_bytes } = encoding {
-        metadata.extend_from_slice(&decoded_bytes.to_be_bytes());
-    }
+    metadata.extend_from_slice(&data::count(parts.len())?.to_be_bytes());
     for part in parts {
         metadata.extend_from_slice(&(part.len() as u32).to_be_bytes());
     }

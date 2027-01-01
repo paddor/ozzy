@@ -1,7 +1,7 @@
 //! Descriptor tables of APPEND batches: tiny-record and general validation.
 
 use super::{OperationCodecError, OperationLimits, ReadFields, Reader, enforce_limit};
-use ozzy_proto::data::SingleRawParts;
+use ozzy_proto::data::SingleParts;
 
 /// A tiny-record descriptor table: 16-byte IDs, then one length byte per record.
 #[derive(Debug, Clone, Copy)]
@@ -49,76 +49,47 @@ pub(in crate::operation) fn validate_tiny_descriptors(
     ))
 }
 
-/// Identity, payload encoding, and part count opening a general descriptor.
-pub(in crate::operation) struct DescriptorHead {
-    pub(in crate::operation) id: [u8; 16],
-    pub(in crate::operation) encoding: ozzy_proto::data::Encoding,
-    pub(in crate::operation) parts: usize,
-}
-
+/// The message ID and part count that open a general descriptor.
 pub(in crate::operation) fn read_descriptor_head(
     decoder: &mut Reader<'_>,
-) -> Result<DescriptorHead, OperationCodecError> {
-    let id = decoder.id()?;
-    let tagged = decoder.u32()?;
-    let encoding = match tagged >> 24 {
-        0 => ozzy_proto::data::Encoding::Raw,
-        1 => ozzy_proto::data::Encoding::Lz4 {
-            decoded_bytes: decoder.u32()?,
-        },
-        _ => return Err(OperationCodecError::InvalidRecordEncoding),
-    };
-    Ok(DescriptorHead {
-        id,
-        encoding,
-        parts: (tagged & 0x00ff_ffff) as usize,
-    })
+) -> Result<([u8; 16], usize), OperationCodecError> {
+    Ok((decoder.id()?, decoder.u32()? as usize))
 }
 
 /// Check `record_count` general descriptors and move past them. Returns the
-/// payload bytes, whether all message IDs are nonzero, whether all records are
-/// raw, and the part length if each record is one raw part of the same length.
-/// Single raw parts take a faster way with the same result as the walk.
+/// payload bytes, whether all message IDs are nonzero, and the part length if
+/// each record is one part of the same length. Single parts take a faster way
+/// with the same result as the walk.
 pub(in crate::operation) fn validate_append_descriptors(
     decoder: &mut Reader<'_>,
     record_count: usize,
     totals: &mut AppendTotals,
-) -> Result<(usize, bool, bool, Option<usize>), OperationCodecError> {
-    if let Some(single) = SingleRawParts::scan(decoder.rest(), record_count) {
+) -> Result<(usize, bool, Option<usize>), OperationCodecError> {
+    if let Some(single) = SingleParts::scan(decoder.rest(), record_count) {
         totals.add_parts(record_count)?;
         totals.add_payload(single.bytes)?;
-        decoder.take(record_count * SingleRawParts::ENTRY_BYTES)?;
+        decoder.take(record_count * SingleParts::ENTRY_BYTES)?;
         let uniform = single.uniform.map(|bytes| bytes as usize);
-        return Ok((single.bytes, single.nonzero_message_ids, true, uniform));
+        return Ok((single.bytes, single.nonzero_message_ids, uniform));
     }
     walk_append_descriptors(decoder, record_count, totals)
 }
 
-/// Check every descriptor by itself, whatever parts and encoding it has.
+/// Check every descriptor by itself, whatever parts it has.
 fn walk_append_descriptors(
     decoder: &mut Reader<'_>,
     record_count: usize,
     totals: &mut AppendTotals,
-) -> Result<(usize, bool, bool, Option<usize>), OperationCodecError> {
+) -> Result<(usize, bool, Option<usize>), OperationCodecError> {
     let mut batch_payload_bytes = 0_usize;
     let mut nonzero_message_ids = true;
-    let mut all_raw = true;
     let mut uniform_part_bytes = None;
-    let limits = totals.limits();
     for index in 0..record_count {
         let payload_start = batch_payload_bytes;
-        let DescriptorHead {
-            id,
-            encoding,
-            parts: part_count,
-        } = read_descriptor_head(decoder)?;
+        let (id, part_count) = read_descriptor_head(decoder)?;
         nonzero_message_ids &= id != [0; 16];
-        all_raw &= encoding == ozzy_proto::data::Encoding::Raw;
         if part_count == 0 {
             return Err(OperationCodecError::EmptyRecordParts);
-        }
-        if !encoding.validate(part_count, limits.max_parts, limits.max_payload_bytes) {
-            return Err(OperationCodecError::InvalidRecordEncoding);
         }
         totals.add_parts(part_count)?;
         for _ in 0..part_count {
@@ -128,20 +99,14 @@ fn walk_append_descriptors(
                 .checked_add(length)
                 .ok_or(OperationCodecError::LengthOverflow)?;
         }
-        let single = (part_count == 1 && encoding == ozzy_proto::data::Encoding::Raw)
-            .then_some(batch_payload_bytes - payload_start);
+        let single = (part_count == 1).then_some(batch_payload_bytes - payload_start);
         if index == 0 {
             uniform_part_bytes = single;
         } else if uniform_part_bytes != single {
             uniform_part_bytes = None;
         }
     }
-    Ok((
-        batch_payload_bytes,
-        nonzero_message_ids,
-        all_raw,
-        uniform_part_bytes,
-    ))
+    Ok((batch_payload_bytes, nonzero_message_ids, uniform_part_bytes))
 }
 
 /// Running totals of one APPEND, checked against the limits of its operation.
@@ -210,13 +175,14 @@ mod tests {
     use super::*;
     use crate::operation::AppendRecordDescriptors;
 
-    fn entry(id: u8, tag: u32, words: &[u32]) -> Vec<u8> {
+    fn entry(id: u8, parts: u32, lengths: &[u32]) -> Vec<u8> {
         let mut entry = vec![id; 16];
-        entry.extend(tag.to_be_bytes());
-        entry.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+        entry.extend(parts.to_be_bytes());
+        entry.extend(lengths.iter().flat_map(|length| length.to_be_bytes()));
         entry
     }
 
+    /// Three valid tables, then others.
     fn tables() -> [Vec<Vec<u8>>; 7] {
         let single = |id, length| entry(id, 1, &[length]);
         [
@@ -268,7 +234,7 @@ mod tests {
                 }
             }
         };
-        for entries in &tables()[..4] {
+        for entries in &tables()[..3] {
             same(AppendRecordDescriptors::new(
                 &entries.concat(),
                 None,

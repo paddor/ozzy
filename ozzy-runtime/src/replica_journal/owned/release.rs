@@ -489,7 +489,7 @@ fn held_records<'a>(
             .ok_or(JournalError::AppendMismatch)?;
         let size = record.parts.iter().map(<[u8]>::len).sum::<usize>();
         let count = record.parts.len();
-        let total = bytes + encoded_record_bytes(record.encoding, record.parts.iter()) + extra;
+        let total = bytes + encoded_record_bytes(record.parts.iter()) + extra;
         payload += size;
         parts += count;
         // The first record always fits a `Release`: its `Schedule` or
@@ -501,7 +501,6 @@ fn held_records<'a>(
         }
         bytes = total;
         records.push(AppendRecord {
-            encoding: record.encoding,
             message_id: record.message_id,
             parts: record.parts.iter().collect(),
         });

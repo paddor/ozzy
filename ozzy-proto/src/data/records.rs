@@ -1,7 +1,8 @@
 //! Validated record collections: decoding against their exact payload and
 //! borrowed iteration over records and parts.
 
-use super::{CodecError, DataLimits, Encoding, add, descriptor, record_count};
+use super::descriptors::{RecordDescriptorIter, RecordEntries, validate_record_entries};
+use super::{CodecError, DataLimits, RecordDescriptor};
 use crate::{MessageId, layout::Reader};
 
 /// Validated record collection with no allocated descriptor table.
@@ -10,15 +11,9 @@ pub struct Records<'a> {
     pub(super) descriptors: &'a [u8],
     pub(super) payload: &'a [u8],
     pub(super) count: usize,
-    /// Totals the validating walk already computed, when this view came
-    /// straight from it. Derived views compute them on demand.
-    pub(super) summary: Option<RecordSummary>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RecordSummary {
-    parts: usize,
-    nonzero_message_ids: bool,
+    /// What the validation found, when this view came straight from it.
+    /// Derived views find it out on demand.
+    pub(super) summary: Option<RecordEntries>,
 }
 
 /// Validate a counted record descriptor table against the exact payload it
@@ -31,77 +26,13 @@ pub fn decode_records<'a>(
 ) -> Result<Records<'a>, CodecError> {
     let mut cursor = Reader::new(metadata);
     let count = cursor.u32()? as usize;
-    let (parts, nonzero_message_ids) =
-        validate_record_entries(cursor.rest(), payload, count, first, limits)?;
+    let entries = validate_record_entries(cursor.rest(), count, payload.len(), first, limits)?;
     Ok(Records {
         descriptors: cursor.rest(),
         payload,
         count,
-        summary: Some(RecordSummary {
-            parts,
-            nonzero_message_ids,
-        }),
+        summary: Some(entries),
     })
-}
-
-/// Validate a descriptor table without its collection count. Returns the
-/// total part count and whether every record identity is nonzero.
-pub(crate) fn validate_record_entries(
-    descriptors: &[u8],
-    payload: &[u8],
-    count: usize,
-    first: u64,
-    limits: DataLimits,
-) -> Result<(usize, bool), CodecError> {
-    record_count(count, first, limits)?;
-    let mut cursor = Reader::new(descriptors);
-    let mut payload_bytes = 0_usize;
-    let mut total_parts = 0_usize;
-    let mut nonzero_message_ids = true;
-    for _ in 0..count {
-        let payload_before = payload_bytes;
-        nonzero_message_ids &= cursor.take(16)? != [0; 16];
-        let (parts, encoding) = descriptor(&mut cursor)?;
-        if !encoding.validate(parts, limits.max_parts, limits.max_record_bytes) {
-            return Err(CodecError::Limit);
-        }
-        if parts == 0 {
-            return Err(CodecError::Parts);
-        }
-        total_parts = add(total_parts, parts)?;
-        if total_parts > limits.max_parts {
-            return Err(CodecError::Limit);
-        }
-        let lengths = cursor.take(parts.checked_mul(4).ok_or(CodecError::Length)?)?;
-        let mut record_bytes = 0_usize;
-        for length in lengths.as_chunks::<4>().0 {
-            let length = u32::from_be_bytes(*length) as usize;
-            payload_bytes = add(payload_bytes, length)?;
-            record_bytes = add(record_bytes, length)?;
-            if payload_bytes > payload.len() {
-                return Err(CodecError::Length);
-            }
-            if record_bytes > limits.max_record_bytes {
-                return Err(CodecError::Limit);
-            }
-        }
-        if encoding
-            .frame_offset(
-                payload
-                    .get(payload_before..payload_bytes)
-                    .ok_or(CodecError::Length)?,
-                limits.max_parts,
-                limits.max_record_bytes,
-            )
-            .is_none()
-        {
-            return Err(CodecError::Length);
-        }
-    }
-    if !cursor.rest().is_empty() || payload_bytes != payload.len() {
-        return Err(CodecError::Length);
-    }
-    Ok((total_parts, nonzero_message_ids))
 }
 
 impl<'a> Records<'a> {
@@ -156,7 +87,7 @@ impl<'a> Records<'a> {
         Self {
             descriptors: iter.descriptors.rest(),
             payload: iter.payload,
-            count: iter.remaining,
+            count: iter.len(),
             summary: None,
         }
     }
@@ -164,9 +95,8 @@ impl<'a> Records<'a> {
     /// Iterate over validated records without copying payloads or allocating.
     pub fn iter(self) -> RecordIter<'a> {
         RecordIter {
-            descriptors: Reader::new(self.descriptors),
+            descriptors: RecordDescriptorIter::new(self.descriptors, self.count),
             payload: self.payload,
-            remaining: self.count,
         }
     }
 }
@@ -174,8 +104,6 @@ impl<'a> Records<'a> {
 /// One decoded record with an independent iterator over its borrowed parts.
 #[derive(Debug, Clone)]
 pub struct DecodedRecord<'a> {
-    /// Payload representation.
-    pub encoding: Encoding,
     /// Stable record identity.
     pub message_id: MessageId,
     /// Ordered parts, including empty ones.
@@ -185,41 +113,36 @@ pub struct DecodedRecord<'a> {
 /// Iterator over a previously validated collection.
 #[derive(Debug, Clone)]
 pub struct RecordIter<'a> {
-    pub(super) descriptors: Reader<'a>,
+    pub(super) descriptors: RecordDescriptorIter<'a>,
     pub(super) payload: &'a [u8],
-    pub(super) remaining: usize,
 }
 
 impl<'a> Iterator for RecordIter<'a> {
     type Item = DecodedRecord<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let remaining = self.remaining.checked_sub(1)?;
-        // The collection was validated, so no read below fails.
-        let message_id = MessageId::from_bytes(self.descriptors.array().ok()?);
-        let (count, encoding) = descriptor(&mut self.descriptors).ok()?;
-        let lengths = self.descriptors.take(count.checked_mul(4)?).ok()?;
-        let bytes = lengths
-            .as_chunks::<4>()
-            .0
+        let RecordDescriptor {
+            message_id,
+            part_lengths,
+        } = self.descriptors.next()?;
+        let bytes = part_lengths
             .iter()
             .map(|part| u32::from_be_bytes(*part) as usize)
             .sum();
+        // The collection was validated, so its payload is long enough.
         let (payload, rest) = self.payload.split_at_checked(bytes)?;
         self.payload = rest;
-        self.remaining = remaining;
         Some(DecodedRecord {
-            encoding,
             message_id,
             parts: Parts {
-                lengths: lengths.as_chunks::<4>().0.iter(),
+                lengths: part_lengths.iter(),
                 payload,
             },
         })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        self.descriptors.size_hint()
     }
 }
 
