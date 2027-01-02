@@ -42,6 +42,9 @@ pub(super) const HELD_WINDOW: usize = 65_536;
 /// rolls the segment early by default, so they move to its index file.
 pub(super) const HELD_ACTIVE: usize = 262_144;
 
+/// Assumed size of a held operation whose place is not kept.
+const UNPLACED_BYTES: u64 = 256 << 10;
+
 type Rows = BTreeMap<ReleaseKey, PendingSchedule>;
 
 /// A sealed operation range holding scheduled records.
@@ -293,6 +296,15 @@ impl Held {
     /// Keep the places of a written group's held operations.
     pub(super) fn written(&mut self, operations: impl Iterator<Item = WrittenOperation>) {
         self.sources.locations.written(operations);
+    }
+
+    /// Bytes to read from storage for the records of a held operation.
+    fn source_bytes(&self, number: u64) -> u64 {
+        if self.sources.bodies.holds(number) {
+            return 0;
+        }
+        self.location(number)
+            .map_or(UNPLACED_BYTES, |written| written.location.entry_bytes)
     }
 
     /// Where a held operation was written, while it is kept.

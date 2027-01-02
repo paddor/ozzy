@@ -25,7 +25,7 @@ mod run;
 mod sources;
 
 use cache::Cache;
-pub use operation::{OperationRead, WrittenOperation};
+pub use operation::{OpenOperationRead, OperationRead, WrittenOperation};
 pub use read::Read;
 pub use run::{OperationRun, RunLimits};
 use sources::{cached_operations, load_index, scan_index};

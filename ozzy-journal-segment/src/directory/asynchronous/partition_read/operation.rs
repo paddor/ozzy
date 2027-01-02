@@ -3,8 +3,9 @@
 
 use super::{Journal, Scope, Source, sources::extent_reader};
 use crate::JournalIndexError as Error;
+use crate::reader::asynchronous::ExtentReader;
 use crate::retention::PreparedSegmentLease;
-use crate::{DecodedOperation, DirectoryError, OperationLocation};
+use crate::{DecodedOperation, DirectoryError, OperationLocation, SegmentHeader};
 use ozzy_journal::progress::JournalGeneration;
 
 /// Where one operation was written: the writer incarnation, the segment
@@ -26,16 +27,23 @@ const SPAN_BYTES: u64 = 256 * 1024;
 /// less than another read.
 const GAP_BYTES: u64 = 32 * 1024;
 
-/// One captured read of an operation and others close behind it. Their segment
-/// stays protected until it settles; execution borrows no journal owner.
+/// Captured reads of operations in one segment. The segment stays protected
+/// until they settle; execution borrows no journal owner.
 #[derive(Debug)]
 pub struct OperationRead {
     scope: Scope,
     source: Source,
     generation: JournalGeneration,
-    /// In file order.
-    locations: Vec<OperationLocation>,
+    /// In file order. One read takes each span.
+    spans: Vec<Vec<OperationLocation>>,
     _lease: PreparedSegmentLease,
+}
+
+/// Reads of operations in one segment whose header was read and checked.
+#[derive(Debug)]
+pub struct OpenOperationRead {
+    read: OperationRead,
+    header: SegmentHeader,
 }
 
 impl Journal {
@@ -97,45 +105,69 @@ impl Journal {
             scope: self.read_scope(),
             source,
             generation: written.generation,
-            locations: vec![written.location],
+            spans: vec![vec![written.location]],
             _lease: lease,
         }))
     }
 }
 
 impl OperationRead {
-    /// Read `next` along with the operations before it. `false` if it is
-    /// elsewhere or too far behind them, so it needs a read of its own.
+    /// Read `next` too, along with the operations before it if it lies close
+    /// behind them. `false` if it is in another file or not behind them.
     pub fn join(&mut self, next: WrittenOperation) -> bool {
-        let (Some(first), Some(last)) = (self.locations.first(), self.locations.last()) else {
+        let Some(span) = self.spans.last_mut() else {
+            return false;
+        };
+        let (Some(first), Some(last)) = (span.first(), span.last()) else {
             return false;
         };
         let reference = self.source.reference;
         let at = next.location;
         let extent = |it: &OperationLocation| (it.entry_offset, it.entry_bytes);
-        let end = last.entry_offset + last.entry_bytes;
-        let gap = at.entry_offset.checked_sub(end);
-        let close = extent(last) == extent(&at) || gap.is_some_and(|gap| gap <= GAP_BYTES);
-        let joins = next.generation == self.generation
-            && at.segment_id == reference.segment_id
-            && next.file_generation == reference.file_generation
-            && at.op_number > last.op_number
-            && close
-            && at.entry_bytes <= SPAN_BYTES
-            && at.entry_offset + at.entry_bytes - first.entry_offset <= SPAN_BYTES;
-        if joins {
-            self.locations.push(at);
+        let shared = extent(last) == extent(&at);
+        let gap = at
+            .entry_offset
+            .checked_sub(last.entry_offset + last.entry_bytes);
+        if next.generation != self.generation
+            || at.segment_id != reference.segment_id
+            || next.file_generation != reference.file_generation
+            || at.op_number <= last.op_number
+            || (gap.is_none() && !shared)
+        {
+            return false;
         }
-        joins
+        let close = gap.is_some_and(|gap| gap <= GAP_BYTES)
+            && at.entry_offset + at.entry_bytes - first.entry_offset <= SPAN_BYTES;
+        if shared || close {
+            span.push(at);
+        } else {
+            self.spans.push(vec![at]);
+        }
+        true
     }
 
-    /// Read the operations and verify their framing, numbers, and digests.
-    pub async fn read(self) -> Result<Vec<DecodedOperation<'static>>, Error> {
+    /// Read the header of the segment and check it.
+    pub async fn open(self) -> Result<OpenOperationRead, Error> {
+        let header = self.reader().header().await?;
+        Ok(OpenOperationRead { read: self, header })
+    }
+
+    fn reader(&self) -> ExtentReader<'_> {
         let scope = &self.scope;
-        Ok(
-            extent_reader(&scope.access, &scope.root, self.source, scope.limits)
-                .operations(&self.locations)
-                .await?,
-        )
+        extent_reader(&scope.access, &scope.root, self.source, scope.limits)
+    }
+}
+
+impl OpenOperationRead {
+    /// Read the operations and verify their framing, numbers, and digests.
+    /// Each item is one read, of those that lie close together.
+    pub fn reads(
+        &self,
+    ) -> impl Iterator<Item = impl Future<Output = Result<Vec<DecodedOperation<'static>>, Error>>>
+    {
+        self.read.spans.iter().map(async |span| {
+            let reader = self.read.reader();
+            Ok(reader.span_operations(&self.header, span).await?)
+        })
     }
 }

@@ -32,6 +32,9 @@
   broker reads records that were scheduled together with one read, and up to 8 others
   at the same time, where it read them one after another once they no longer fit in
   memory. Records with many different delays could fall behind by seconds.
+- One release of a topic with delays takes records that were scheduled at up to 1024
+  different times, where it was 64, and reads at most 16 MiB for that. At high rates of
+  records with many different delays, three brokers could not keep up before.
 
 ### Fixed
 
