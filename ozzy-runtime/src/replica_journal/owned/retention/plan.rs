@@ -233,7 +233,6 @@ impl OwnedJournal {
     }
 }
 
-/// Whether `policy` ever expires a record.
 /// The turn that found nothing to do in `plan`, and how long no other can.
 /// Held records and deduplication windows need their turns, as do files
 /// that are left to clean and a device without room.
@@ -252,6 +251,7 @@ pub(super) fn rest(owner: &OwnedJournal, plan: &Plan) -> Result<RetentionTurn, J
     })
 }
 
+/// Whether `policy` ever expires a record.
 const fn limited(policy: ozzy_journal::operation::RetentionPolicy) -> bool {
     policy.max_age_millis.is_some() || policy.max_bytes.is_some()
 }
