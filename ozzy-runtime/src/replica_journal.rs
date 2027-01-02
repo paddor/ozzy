@@ -447,6 +447,16 @@ pub(crate) struct RetentionNeeds {
     pub(crate) trimmed: Option<ozzy_proto::Offset>,
     /// Segments beyond those that a leader fills.
     pub(crate) excess: u64,
+    /// What record retention decides by, besides time.
+    pub(crate) basis: RetentionBasis,
+}
+
+/// While this stays the same, only time changes what record retention finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionBasis {
+    /// Generation of the manifest, which names the segments.
+    pub(crate) manifest: u64,
+    pub(crate) policy: ozzy_journal::operation::RetentionPolicy,
 }
 
 /// Bounded owner-local retention turn, using the mode's normal proposal path.
@@ -462,6 +472,9 @@ pub struct RetentionTurn {
     pub more_work: bool,
     /// Retry-floor and trim operations awaiting ordinary confirmation.
     pub proposal: Option<ProposalBuffer>,
+    /// How long no turn can find more than this one, which found nothing,
+    /// while the basis stays. `None` if that is not known.
+    pub rest: Option<(RetentionBasis, std::time::Duration)>,
 }
 
 impl ReplicaJournal {

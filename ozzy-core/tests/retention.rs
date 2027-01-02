@@ -177,3 +177,38 @@ fn an_owner_trim_retires_only_segments_wholly_below_its_floor() {
     // An uncommitted segment stays whatever the floor.
     assert_eq!(plan(Some(16), 15).retire, [1]);
 }
+
+/// Until then a plan that retires nothing stays the same, unless the segments
+/// or the policy change.
+#[test]
+fn a_plan_tells_when_the_age_target_could_act_next() {
+    let policy = |age| RetentionPolicy {
+        max_age_millis: NonZeroU64::new(age),
+        max_bytes: NonZeroU64::new(1 << 20),
+    };
+    let segment = |id, sealed, newest_append_millis| Segment {
+        id,
+        capacity: 1024,
+        sealed,
+        last_operation: id,
+        record_end: Offset::new(id),
+        newest_append_millis,
+    };
+    let next = |oldest, active, age, now| {
+        let segments = [segment(1, true, oldest), segment(2, false, active)];
+        let plan = Plan::select(&segments, policy(age), now, kept(2, None), 8).unwrap();
+        plan.expires_in
+    };
+    let now = Some(1000);
+    assert_eq!(next(Some(700), Some(900), 500, now), Some(200));
+    // The active segment may roll first when the clock went back.
+    assert_eq!(next(Some(900), Some(600), 500, now), Some(100));
+    // A record written now to an empty active segment is that old later.
+    assert_eq!(next(Some(990), None, 500, now), Some(490));
+    assert_eq!(next(Some(1000), None, 500, now), Some(500));
+    // It already could, or nobody knows.
+    assert_eq!(next(Some(500), Some(900), 500, now), Some(0));
+    assert_eq!(next(None, Some(900), 500, now), Some(0));
+    assert_eq!(next(Some(700), Some(900), 500, None), Some(0));
+    assert_eq!(next(Some(1), Some(1), 0, now), None, "no age target");
+}

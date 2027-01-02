@@ -120,8 +120,8 @@ fn a_proposal_behind_a_due_retention_turn_waits_without_rounds() {
     };
     let mut actors =
         PartitionActors::new(vec![PartitionActor::Local(Box::new(actor))], 1, 1).unwrap();
-    let wakes = std::sync::Arc::new(Wakes(AtomicUsize::new(0)));
-    let waker = Waker::from(wakes.clone());
+    let counted = std::sync::Arc::new(Wakes(AtomicUsize::new(0)));
+    let waker = Waker::from(counted.clone());
     let mut turns = |millis, count| {
         for _ in 0..count {
             let polled = actors.poll_progress(
@@ -140,9 +140,9 @@ fn a_proposal_behind_a_due_retention_turn_waits_without_rounds() {
     );
     let mut second = submit(1);
     turns(2000, 20);
-    let before = wakes.0.load(Ordering::Relaxed);
+    let before = counted.0.load(Ordering::Relaxed);
     turns(2000, 20);
-    assert_eq!(wakes.0.load(Ordering::Relaxed), before);
+    assert_eq!(counted.0.load(Ordering::Relaxed), before);
     for _ in 0..1000 {
         turns(2000, 1);
         for (id, _) in controller.jobs() {

@@ -40,6 +40,11 @@
 - The leader of a partition asks a follower that does not answer what it lacks after
   50 ms, where it was 10 ms. On a slow disk or a busy broker, followers often take
   longer than that, and each question added to their load.
+- Partitions with a retention limit no longer pause once per second to look for old
+  records when there can be none. A pause lasts until all writes are on the disk, so it
+  made some confirmations several times slower on a slow disk. Topics with delays or
+  deduplication still take it.
+- A single broker no longer uses a whole CPU while records wait for the disk.
 - One release of a topic with delays takes records that were scheduled at up to 1024
   different times, where it was 64, and reads at most 16 MiB for that. At high rates of
   records with many different delays, three brokers could not keep up before.

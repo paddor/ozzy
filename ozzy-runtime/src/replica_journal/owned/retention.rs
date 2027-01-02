@@ -220,6 +220,7 @@ impl RetentionTurn {
             more_work: false,
             proposal: None,
             released: None,
+            rest: None,
         }
     }
 }
@@ -379,7 +380,7 @@ impl OwnedJournal {
         if leader && plan.roll_active && self.can_roll()? && self.space.spare.claim() {
             return self.roll_for_retention().await;
         }
-        Ok(RetentionTurn::idle(true))
+        plan::rest(self, &plan)
     }
 
     /// Seal the active segment; the next turn plans with it sealed.

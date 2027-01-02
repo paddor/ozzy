@@ -33,6 +33,16 @@ impl Periodic {
         self.next = self.next.min(now.saturating_add(interval));
     }
 
+    /// The next turn is not due before `next`.
+    pub(super) fn defer(&mut self, next: Duration) {
+        self.next = self.next.max(next);
+    }
+
+    /// The next turn is due at `next` if it was due later.
+    pub(super) fn hasten(&mut self, next: Duration) {
+        self.next = self.next.min(next);
+    }
+
     /// The turn left work behind: due again right away.
     pub(super) fn repeat(&mut self, now: Duration) {
         self.next = now;

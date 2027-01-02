@@ -2,11 +2,16 @@
 
 use super::ingress::Proposals;
 use super::periodic::Periodic;
-use crate::replica_journal::{IdentityRetention, RetentionNeeds, RetentionTurn};
+use crate::replica_journal::{IdentityRetention, RetentionBasis, RetentionNeeds, RetentionTurn};
 use std::time::Duration;
 
 /// The longest time between turns of a partition with a limit.
 const LIMITED: Duration = Duration::from_secs(1);
+
+/// The longest time between turns of a partition whose last turn found nothing
+/// that time alone could change. Each turn holds up the partition until its
+/// writes are on the disk.
+const RESTED: Duration = Duration::from_secs(60);
 
 /// How long after a view change that replaced nothing its old manifests go.
 const KEPT: Duration = Duration::from_secs(1);
@@ -29,6 +34,9 @@ pub(super) struct RetentionDue {
     trimmed: ozzy_proto::Offset,
     /// The last [`RetentionNeeds::excess`].
     excess: u64,
+    /// Set while turns rest: what the last one went by, and when the next one
+    /// is due if that changes.
+    rest: Option<(RetentionBasis, Duration)>,
 }
 
 /// The retention work to start now.
@@ -51,6 +59,7 @@ impl RetentionDue {
             identities: false,
             trimmed: ozzy_proto::Offset::ZERO,
             excess: 0,
+            rest: None,
         }
     }
 
@@ -60,16 +69,23 @@ impl RetentionDue {
     /// below can retire, so a turn is due now. One is also due for each
     /// segment beyond those that a leader fills: a copy that is repaired could
     /// fill the store before its next turn, and then it could not settle for
-    /// one.
+    /// one. Turns that rest come at their usual time again once what the last
+    /// one went by changes.
     pub(super) fn observe(&mut self, needs: Option<RetentionNeeds>, now: Duration) {
         let Some(RetentionNeeds {
             limited,
             trimmed,
             excess,
+            basis,
         }) = needs
         else {
             return;
         };
+        if let Some((_, due)) = self.rest.take_if(|(rested, _)| *rested != basis)
+            && let Some(schedule) = &mut self.schedule
+        {
+            schedule.hasten(due);
+        }
         if limited != self.limited
             && let Some(schedule) = &mut self.schedule
         {
@@ -136,6 +152,7 @@ impl RetentionDue {
             return None;
         };
         self.identities = false;
+        self.rest = None;
         if let Some(schedule) = &mut self.schedule {
             schedule.restart(now);
         }
@@ -159,6 +176,12 @@ impl RetentionDue {
             // record retention repeats its settled turn.
             self.identities = turn.expired_identities != 0;
             self.repeat(now);
+        } else if turn.proposal.is_none()
+            && let Some((basis, time)) = turn.rest
+            && let Some(schedule) = &mut self.schedule
+        {
+            self.rest = Some((basis, schedule.next()));
+            schedule.defer(now.saturating_add(time.min(RESTED).min(self.interval)));
         }
         if let Some(buffer) = turn.proposal {
             proposals.set_maintenance(buffer);
@@ -196,6 +219,66 @@ impl RetentionDue {
 mod tests {
     use super::*;
 
+    fn basis(manifest: u64, bytes: u64) -> RetentionBasis {
+        RetentionBasis {
+            manifest,
+            policy: ozzy_journal::operation::RetentionPolicy {
+                max_age_millis: None,
+                max_bytes: std::num::NonZeroU64::new(bytes),
+            },
+        }
+    }
+
+    #[test]
+    fn turns_rest_until_time_or_what_they_go_by_changes() {
+        let at = Duration::from_millis;
+        let needs = |basis| {
+            Some(RetentionNeeds {
+                limited: true,
+                trimmed: None,
+                excess: 0,
+                basis,
+            })
+        };
+        let turn = |time| RetentionTurn {
+            released: None,
+            enabled: true,
+            expired_identities: 0,
+            more_work: false,
+            proposal: None,
+            rest: Some((basis(1, 10), time)),
+        };
+        let mut proposals = Proposals::default();
+        let mut rested = |interval, time| {
+            let mut due = RetentionDue::new(Some(interval));
+            due.observe(needs(basis(1, 10)), Duration::ZERO);
+            assert_eq!(due.start(at(1000), true, true), Some(RetentionStep::Turn));
+            due.complete_turn(turn(time), at(1010), &mut proposals);
+            due
+        };
+        let hour = Duration::from_secs(3600);
+        // The next turn comes when time changes something, never early, and
+        // within a minute or the configured time.
+        for (interval, time, next) in [
+            (hour, at(5000), 6010),
+            (hour, at(3), 2000),
+            (hour, Duration::MAX, 61010),
+            (at(4000), Duration::MAX, 5010),
+        ] {
+            assert_eq!(rested(interval, time).at(), Some(at(next)));
+        }
+        // A new segment or another policy brings it back to its usual time.
+        for changed in [basis(2, 10), basis(1, 20)] {
+            let mut due = rested(hour, Duration::MAX);
+            due.observe(needs(basis(1, 10)), at(1500));
+            assert_eq!(due.at(), Some(at(61010)));
+            due.observe(needs(changed), at(1500));
+            assert_eq!(due.at(), Some(at(2000)));
+            due.observe(needs(basis(3, 30)), at(1600));
+            assert_eq!(due.at(), Some(at(2000)));
+        }
+    }
+
     #[test]
     fn a_policy_that_starts_to_limit_a_partition_brings_its_turns_forward() {
         let at = Duration::from_secs;
@@ -204,6 +287,7 @@ mod tests {
                 limited,
                 trimmed: None,
                 excess: 0,
+                basis: basis(1, 10),
             })
         };
         let mut due = RetentionDue::new(Some(at(200)));
