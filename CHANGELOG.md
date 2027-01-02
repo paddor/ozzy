@@ -29,8 +29,9 @@
   ten times a second, where it was a hundred times. A new connection still does so at
   once.
 - Topics with long delays release their records sooner and with less CPU time. The
-  broker reads records that were scheduled together with one read, where it read them
-  one after another once they no longer fit in memory.
+  broker reads records that were scheduled together with one read, and up to 8 others
+  at the same time, where it read them one after another once they no longer fit in
+  memory. Records with many different delays could fall behind by seconds.
 
 ### Fixed
 

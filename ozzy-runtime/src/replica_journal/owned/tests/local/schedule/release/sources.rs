@@ -97,3 +97,35 @@ fn one_read_takes_sources_that_lie_close_together() {
     assert_eq!(held(&journal), (0, 4, Offset::new(4)));
     assert_eq!(reads, 1);
 }
+
+#[test]
+fn sources_that_lie_apart_are_read_at_the_same_time() {
+    use crate::replica_journal::owned::release::ReleaseStep;
+
+    let (mut controller, mut journal, mut driver) = delayed(64);
+    // One due record in each of four segments needs four reads.
+    for sequence in 0..4 {
+        let due = [NOW + sequence];
+        scheduled(&mut controller, &mut journal, &mut driver, sequence, &due);
+        roll(&mut controller, &mut journal);
+    }
+    journal.delayed.held_mut().unwrap().keep_no_bodies();
+    let ticket = driver.begin_validation().unwrap();
+    let now = NOW + 3;
+    let step = drive(&mut controller, journal.prepare_release(ticket, Some(now)));
+    let ReleaseStep::Read(read) = step.unwrap() else {
+        panic!("due records need a read");
+    };
+    let mut run = Box::pin(read.execute());
+    assert!(poll(run.as_mut()).is_pending());
+    assert_eq!(controller.jobs().len(), 4);
+
+    let completed = drive(&mut controller, run);
+    let turn = journal.complete_release(completed).unwrap();
+    let proposal = turn.proposal.unwrap();
+    let result = validate(&mut controller, &mut journal, &driver, proposal, now);
+    accept(&mut controller, &mut journal, &mut driver, result);
+    assert_eq!(held(&journal), (0, 4, Offset::new(4)));
+    let ids = readable(&mut controller, &mut journal, &driver);
+    assert_eq!(ids, [1, 2, 3, 4]);
+}

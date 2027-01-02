@@ -11,6 +11,7 @@ use super::held::{Due, ReleaseBounds};
 use super::{JournalError, OwnedJournal};
 use crate::replica_journal::{ClockReading, ProposalBuffer};
 use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
 use ozzy_core::state::PendingSchedule;
 use ozzy_journal::operation::{
     AppendBatch, AppendRecord, OperationBody, OperationKind, OperationLimits, RELEASE_FRAME_BYTES,
@@ -28,6 +29,9 @@ pub use memory::MemoryWait;
 
 /// Distinct `Schedule` or `Carry` operations one release may read.
 const MAX_SOURCES: usize = 64;
+
+/// Reads of one release or carry that run at the same time.
+const MAX_READS: usize = 8;
 
 /// Wait between release checks while the clocks disagree.
 const PAUSED_WAIT_MILLIS: u64 = ozzy_replication::clock::SAMPLE_INTERVAL.as_millis() as u64;
@@ -430,23 +434,23 @@ async fn read_sources(
         located,
         cold,
     } = sources;
-    for read in located {
-        for operation in read.read().await? {
+    let located = located.into_iter().map(OperationRead::read);
+    let mut reads = futures::stream::iter(located).buffer_unordered(MAX_READS);
+    while let Some(operations) = reads.try_next().await? {
+        for operation in operations {
             let body = Bytes::from(operation.body.into_owned());
             hot.push((operation.op_number, operation.kind, body));
         }
     }
     if let Some(stored) = stored {
-        for number in cold {
-            let operation = stored
-                .read_operation_number(number)
-                .await?
-                .ok_or(JournalIndexError::MissingOperationNumber(number))?;
-            hot.push((
-                number,
-                operation.kind,
-                Bytes::from(operation.body.into_owned()),
-            ));
+        let cold = cold.into_iter().map(async |number| {
+            let operation = stored.read_operation_number(number).await?;
+            operation.ok_or(JournalIndexError::MissingOperationNumber(number))
+        });
+        let mut reads = futures::stream::iter(cold).buffer_unordered(MAX_READS);
+        while let Some(operation) = reads.try_next().await? {
+            let body = Bytes::from(operation.body.into_owned());
+            hot.push((operation.op_number, operation.kind, body));
         }
     }
     hot.sort_unstable_by_key(|(number, _, _)| *number);
