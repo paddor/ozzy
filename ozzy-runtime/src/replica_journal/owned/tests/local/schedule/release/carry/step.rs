@@ -310,10 +310,7 @@ fn a_paused_clock_still_carries_and_stamps_no_time_of_its_own() {
         policy(Some(10_000), None),
     );
     // A paused retention turn sees no aged segment, so aims no carry.
-    let ticket = driver.begin_validation().unwrap();
-    let (_, plan) = drive(&mut controller, journal.plan_retention(ticket, None, 2))
-        .unwrap()
-        .unwrap();
+    let (_, plan) = plan_retention(&mut controller, &mut journal, &driver, None, 2).unwrap();
     assert_eq!(plan.carry, None);
     assert_eq!(plan.retire, Vec::<u64>::new());
 

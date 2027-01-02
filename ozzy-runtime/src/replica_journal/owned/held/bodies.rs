@@ -1,7 +1,7 @@
 //! Bodies of held `Schedule` and `Carry` operations kept in memory, so a
 //! release step reads no storage for them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 use ozzy_journal::operation::{OperationKind, ReleaseKey};
@@ -24,8 +24,10 @@ impl Held {
     /// Drop every kept body and keep no more.
     #[cfg(test)]
     pub(in crate::replica_journal::owned) fn keep_no_bodies(&mut self) {
-        self.sources.bodies.budget = 0;
-        self.sources.bodies.retain(|_, _| false);
+        self.sources.bodies = Bodies {
+            budget: 0,
+            ..Bodies::default()
+        };
     }
 }
 
@@ -41,6 +43,8 @@ struct Body {
 #[derive(Debug)]
 pub(super) struct Bodies {
     by_operation: BTreeMap<u64, Body>,
+    /// Numbers of `by_operation` by last release key.
+    by_last: BTreeSet<(ReleaseKey, u64)>,
     bytes: usize,
     budget: usize,
 }
@@ -49,6 +53,7 @@ impl Default for Bodies {
     fn default() -> Self {
         Self {
             by_operation: BTreeMap::new(),
+            by_last: BTreeSet::new(),
             bytes: 0,
             budget: HELD_BODY_BYTES,
         }
@@ -64,6 +69,7 @@ impl Bodies {
         self.bytes += body.len();
         let bytes = Bytes::copy_from_slice(body);
         self.by_operation.insert(number, Body { kind, bytes, last });
+        self.by_last.insert((last, number));
     }
 
     pub(super) fn get(&self, number: u64) -> Option<(OperationKind, Bytes)> {
@@ -74,22 +80,26 @@ impl Bodies {
 
     /// Drop the bodies whose records are all released through `through`.
     pub(super) fn release(&mut self, through: ReleaseKey) {
-        self.retain(|_, body| body.last > through);
+        while let Some(&(last, number)) = self.by_last.first()
+            && last <= through
+        {
+            self.remove(number);
+        }
     }
 
     /// Drop the bodies before `operation`, whose records a carry moved.
     pub(super) fn carried(&mut self, operation: u64) {
-        self.retain(|number, _| number >= operation);
+        while let Some((&number, _)) = self.by_operation.first_key_value()
+            && number < operation
+        {
+            self.remove(number);
+        }
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(u64, &Body) -> bool) {
-        let bytes = &mut self.bytes;
-        self.by_operation.retain(|number, body| {
-            let kept = keep(*number, body);
-            if !kept {
-                *bytes -= body.bytes.len();
-            }
-            kept
-        });
+    fn remove(&mut self, number: u64) {
+        if let Some(body) = self.by_operation.remove(&number) {
+            self.by_last.remove(&(body.last, number));
+            self.bytes -= body.bytes.len();
+        }
     }
 }

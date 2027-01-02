@@ -83,8 +83,8 @@ struct Records {
 struct Sources {
     /// Kinds and bodies in memory: still in writeback, or kept.
     hot: Vec<(u64, OperationKind, Bytes)>,
-    /// Operations to read where they were written.
-    located: Vec<(u64, OperationRead)>,
+    /// Reads of operations where they were written.
+    located: Vec<OperationRead>,
     /// Operations whose place is not kept.
     cold: Vec<u64>,
 }
@@ -256,11 +256,18 @@ impl OwnedJournal {
                 continue;
             }
             let read = match held.and_then(|held| held.location(number)) {
-                Some(written) => self.journal.readable()?.prepare_operation_read(written)?,
+                Some(written) => {
+                    // Records due together were mostly written together.
+                    let mut last = sources.located.last_mut();
+                    if last.as_mut().is_some_and(|read| read.join(written)) {
+                        continue;
+                    }
+                    self.journal.readable()?.prepare_operation_read(written)?
+                }
                 None => None,
             };
             match read {
-                Some(read) => sources.located.push((number, read)),
+                Some(read) => sources.located.push(read),
                 None => sources.cold.push(number),
             }
         }
@@ -423,13 +430,11 @@ async fn read_sources(
         located,
         cold,
     } = sources;
-    for (number, read) in located {
-        let operation = read.read().await?;
-        hot.push((
-            number,
-            operation.kind,
-            Bytes::from(operation.body.into_owned()),
-        ));
+    for read in located {
+        for operation in read.read().await? {
+            let body = Bytes::from(operation.body.into_owned());
+            hot.push((operation.op_number, operation.kind, body));
+        }
     }
     if let Some(stored) = stored {
         for number in cold {

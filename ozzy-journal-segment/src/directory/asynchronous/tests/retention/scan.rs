@@ -1,6 +1,14 @@
 use super::super::*;
 use ozzy_journal::operation::{ChainPosition, logical_operation_digest};
 
+/// What a scan of the first segment says about the partition of the rows.
+pub(in super::super) async fn summarize(
+    journal: &Journal,
+) -> Result<ozzy_core::retention::Segment, DirectoryError> {
+    let scan = journal.prepare_segment_summary(1, indexes::partition())?;
+    scan.run().await
+}
+
 fn sealed(controller: &mut Controller, mut journal: Journal) -> Journal {
     journal.limits.decode.max_entries = 32;
     journal.limits.decode.max_group_decoded_body_bytes = 4096;
@@ -43,11 +51,7 @@ fn held_records_age_their_segment_by_acceptance_and_carry_time() {
         drive(&mut controller, journal.sync_through(written)).unwrap();
     }
     drive(&mut controller, journal.roll_active(32768, 4)).unwrap();
-    let summary = drive(
-        &mut controller,
-        journal.retention_segment(1, indexes::partition()),
-    )
-    .unwrap();
+    let summary = drive(&mut controller, summarize(&journal)).unwrap();
     // Neither stores a record, but carried records stay for the age.
     assert_eq!(summary.newest_append_millis, Some(500));
     assert_eq!(summary.record_end, ozzy_proto::Offset::ZERO);
@@ -70,7 +74,7 @@ fn retention_checks_all_groups_after_canceled_reads_and_ignores_the_tail() {
     let journal = sealed(&mut controller, journal);
     let before = journal.current;
     // A canceled observer never releases the backend's queued read or handle.
-    let mut future = Box::pin(journal.retention_segment(1, indexes::partition()));
+    let mut future = Box::pin(summarize(&journal));
     loop {
         assert!(poll(future.as_mut()).is_pending());
         let (id, _) = controller.jobs()[0];
@@ -86,16 +90,12 @@ fn retention_checks_all_groups_after_canceled_reads_and_ignores_the_tail() {
         controller.execute(id, Effect::Normal).unwrap();
         controller.deliver(id).unwrap();
     }
-    let summary = drive_with(
-        &mut controller,
-        journal.retention_segment(1, indexes::partition()),
-        |operation| {
-            if let Operation::Read { length, .. } = operation.unprotected() {
-                assert!(*length <= journal.limits.io.chunk_bytes);
-            }
-            Effect::Normal
-        },
-    )
+    let summary = drive_with(&mut controller, summarize(&journal), |operation| {
+        if let Operation::Read { length, .. } = operation.unprotected() {
+            assert!(*length <= journal.limits.io.chunk_bytes);
+        }
+        Effect::Normal
+    })
     .unwrap();
     assert_eq!(summary.last_operation, 60);
     assert_eq!(summary.record_end, ozzy_proto::Offset::ZERO);
@@ -117,11 +117,7 @@ fn retention_checks_all_groups_after_canceled_reads_and_ignores_the_tail() {
         journal.access.write_all(&handle, 32767, &[1]),
     )
     .unwrap();
-    drive(
-        &mut controller,
-        journal.retention_segment(1, indexes::partition()),
-    )
-    .unwrap();
+    drive(&mut controller, summarize(&journal)).unwrap();
     // Damage inside the sealed bytes still fails the scan.
     let body = crate::SEGMENT_HEADER_BYTES as u64 + crate::ENTRY_HEADER_BYTES as u64;
     let mut byte = drive(
@@ -135,13 +131,7 @@ fn retention_checks_all_groups_after_canceled_reads_and_ignores_the_tail() {
         journal.access.write_all(&handle, body, &byte),
     )
     .unwrap();
-    assert!(
-        drive(
-            &mut controller,
-            journal.retention_segment(1, indexes::partition())
-        )
-        .is_err()
-    );
+    assert!(drive(&mut controller, summarize(&journal)).is_err());
     assert_eq!(journal.current, before);
 }
 
@@ -193,10 +183,7 @@ async fn sparse_gib_segment_scans_under_a_group_sized_reservation() {
     file.set_len(config.io.max_segment_bytes).unwrap();
     drop(file);
     assert!(journal.retention_scratch_bytes().unwrap() < 256 * 1024);
-    let summary = journal
-        .retention_segment(1, indexes::partition())
-        .await
-        .unwrap();
+    let summary = summarize(&journal).await.unwrap();
     assert_eq!(summary.capacity, 1024 * 1024 * 1024);
     assert_eq!(summary.last_operation, 1);
     drop(journal);

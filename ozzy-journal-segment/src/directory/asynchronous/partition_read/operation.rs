@@ -1,4 +1,4 @@
-//! Detached reads of one operation at the extent its write returned, with no
+//! Detached reads of operations at the extents their writes returned, with no
 //! index snapshot.
 
 use super::{Journal, Scope, Source, sources::extent_reader};
@@ -19,13 +19,22 @@ pub struct WrittenOperation {
     pub location: OperationLocation,
 }
 
-/// One captured operation read. Its segment stays protected until it
-/// settles; execution borrows no journal owner.
+/// Bytes that one read spans at most, unless its one operation is larger.
+const SPAN_BYTES: u64 = 256 * 1024;
+
+/// Bytes between two operations that one read takes along. To copy these costs
+/// less than another read.
+const GAP_BYTES: u64 = 32 * 1024;
+
+/// One captured read of an operation and others close behind it. Their segment
+/// stays protected until it settles; execution borrows no journal owner.
 #[derive(Debug)]
 pub struct OperationRead {
     scope: Scope,
     source: Source,
-    location: OperationLocation,
+    generation: JournalGeneration,
+    /// In file order.
+    locations: Vec<OperationLocation>,
     _lease: PreparedSegmentLease,
 }
 
@@ -87,19 +96,45 @@ impl Journal {
         Ok(Some(OperationRead {
             scope: self.read_scope(),
             source,
-            location: written.location,
+            generation: written.generation,
+            locations: vec![written.location],
             _lease: lease,
         }))
     }
 }
 
 impl OperationRead {
-    /// Read and verify the operation's framing, number, and digest.
-    pub async fn read(self) -> Result<DecodedOperation<'static>, Error> {
+    /// Read `next` along with the operations before it. `false` if it is
+    /// elsewhere or too far behind them, so it needs a read of its own.
+    pub fn join(&mut self, next: WrittenOperation) -> bool {
+        let (Some(first), Some(last)) = (self.locations.first(), self.locations.last()) else {
+            return false;
+        };
+        let reference = self.source.reference;
+        let at = next.location;
+        let extent = |it: &OperationLocation| (it.entry_offset, it.entry_bytes);
+        let end = last.entry_offset + last.entry_bytes;
+        let gap = at.entry_offset.checked_sub(end);
+        let close = extent(last) == extent(&at) || gap.is_some_and(|gap| gap <= GAP_BYTES);
+        let joins = next.generation == self.generation
+            && at.segment_id == reference.segment_id
+            && next.file_generation == reference.file_generation
+            && at.op_number > last.op_number
+            && close
+            && at.entry_bytes <= SPAN_BYTES
+            && at.entry_offset + at.entry_bytes - first.entry_offset <= SPAN_BYTES;
+        if joins {
+            self.locations.push(at);
+        }
+        joins
+    }
+
+    /// Read the operations and verify their framing, numbers, and digests.
+    pub async fn read(self) -> Result<Vec<DecodedOperation<'static>>, Error> {
         let scope = &self.scope;
         Ok(
             extent_reader(&scope.access, &scope.root, self.source, scope.limits)
-                .operation(self.location)
+                .operations(&self.locations)
                 .await?,
         )
     }

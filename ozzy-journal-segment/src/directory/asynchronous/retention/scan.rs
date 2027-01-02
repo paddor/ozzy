@@ -45,17 +45,6 @@ impl Journal {
             })
             .ok_or(DirectoryError::RetentionScanBudget)
     }
-
-    pub(super) async fn scan_retention(
-        &self,
-        reference: SegmentReference,
-        partition: Option<PartitionIncarnation>,
-        floors: Option<(&RetentionFloors, u64)>,
-    ) -> Result<Summary, DirectoryError> {
-        self.group_scope(reference)?
-            .scan_retention(partition, floors)
-            .await
-    }
 }
 
 impl GroupScope {

@@ -63,6 +63,12 @@ impl ShardJournal {
                 .push(job(work.run(), OwnedJournal::complete_cleanup));
             return true;
         }
+        if let Some(work) = owner.retention.take_summary_work() {
+            self.detached.push(job(work.run(), |owner, done| {
+                owner.retention.complete_summary(done);
+            }));
+            return true;
+        }
         let timestamp = || (self.timestamp)().wall_millis;
         if holds_writes && let Some(work) = owner.take_space_work(timestamp) {
             self.detached
