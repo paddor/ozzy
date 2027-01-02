@@ -468,9 +468,11 @@ generation.
   including operations without a commit announcement. It is published after
   the writes it covers, off the confirmation path; until then, later group
   seals mark those writes durable.
-- A partition publishes it after 20 ms with no write in flight, after half a
+- A partition publishes it after 500 ms with no write in flight, after half a
   window of writes, when maintenance is due, and before elections and
-  shutdown. Under load it no longer competes with every write for the disk.
+  shutdown. Reads of history that a follower waits for publish it once no write
+  is in flight. So it does not compete with every write for the disk, neither
+  under load nor when records are sparse.
 - Each copy sits in one 512-byte sector. A publication rewrites both in place,
   older first, under one data barrier and without rename. Sector writes are
   assumed atomic. The writes and the barrier are one job for a disk worker, so

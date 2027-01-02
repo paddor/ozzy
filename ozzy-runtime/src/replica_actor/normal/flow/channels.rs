@@ -142,9 +142,6 @@ impl ReplicaActor {
     pub(in crate::replica_actor::normal) fn schedule_flow_verification(
         &mut self,
     ) -> Result<bool, ActorError> {
-        if self.work.sync.needed {
-            return Ok(false);
-        }
         for voter in 0..3 {
             let Some(request) = self.work.flow.peers[voter]
                 .as_ref()
@@ -156,6 +153,13 @@ impl ReplicaActor {
             let snapshot = require_normal(&self.driver)?.snapshot();
             if report.received.op > snapshot.accepted.op {
                 continue;
+            }
+            if self.work.sync.needed {
+                // This read does not wait for the evidence's quiet moment.
+                if !self.jobs.writes.unsettled() {
+                    self.schedule_sync()?;
+                }
+                return Ok(false);
             }
             if self.jobs.writes.unsettled() {
                 return Ok(true); // Reserve quiescence only for an eligible lookup.

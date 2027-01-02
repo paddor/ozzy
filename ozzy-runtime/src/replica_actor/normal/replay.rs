@@ -179,6 +179,10 @@ impl ReplicaActor {
                 return Ok(false);
             }
             if self.work.sync.needed {
+                // This read does not wait for the evidence's quiet moment.
+                if !self.jobs.writes.unsettled() {
+                    self.schedule_sync()?;
+                }
                 return Ok(false);
             }
             if self.jobs.writes.syncing() {

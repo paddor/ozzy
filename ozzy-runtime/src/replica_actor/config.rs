@@ -77,12 +77,21 @@ pub struct ActorConfig {
     pub data: QueueLimits,
     /// Local selected-history staging policy.
     pub installation: InstallationConfig,
-    /// Primary only: how long a lagging backup waits for a PREPARE to carry
-    /// the commit before it gets a COMMIT alone, and how long a backup may
-    /// trail without durable progress before a probe looks for loss (its
-    /// `PREPARE_OK` reports receipt of PUB data). Backups apply up to that much
-    /// later; replies and reads do not wait. Zero acts at once.
-    pub commit_wait: Duration,
+    /// Primary only: when a lagging backup gets more than the next PREPARE.
+    pub backup_waits: BackupWaits,
+}
+
+/// How long a primary waits before it sends a lagging backup a message of its
+/// own. Zero acts at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupWaits {
+    /// For a PREPARE to carry the commit, before a COMMIT goes alone. Backups
+    /// apply up to that much later; replies and reads do not wait.
+    pub commit: Duration,
+    /// For durable progress, before a probe looks for loss. A `PREPARE_OK`
+    /// reports receipt of PUB data, so this should exceed what a vote takes on
+    /// a busy broker.
+    pub probe: Duration,
 }
 
 impl ActorConfig {

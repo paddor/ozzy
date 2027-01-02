@@ -92,7 +92,7 @@ sequenceDiagram
   no receipt of its own. Followers send unasked receipts for PEER data (the
   leader frees PEER credit only through one) and for a new receive epoch.
 - The leader probes a follower only after it trailed the accepted prefix for
-  10 ms without durable progress. Unasked receipt progress also holds the
+  50 ms without durable progress. Unasked receipt progress also holds the
   next probe one probe delay.
 - Votes go out when they change. Every PREPARE carries the commit, so a
   COMMIT goes alone only to a follower that heard no commit for 10 ms while

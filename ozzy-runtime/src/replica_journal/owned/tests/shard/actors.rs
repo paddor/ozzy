@@ -1,6 +1,6 @@
 use super::*;
 use crate::replica_actor::{
-    ActorConfig, PendingProposal, ProposalOutcome, ReplicaActor, SyncBatchTarget,
+    ActorConfig, BackupWaits, PendingProposal, ProposalOutcome, ReplicaActor, SyncBatchTarget,
 };
 use crate::replica_journal::{ClockReading, InstallationConfig};
 use crate::replica_transport::QueueLimits;
@@ -48,7 +48,10 @@ pub(in crate::replica_journal::owned::tests) fn actor_config() -> ActorConfig {
             max_orphan_probes: 16,
         },
         // These tests step one instant at a time; see `normal/announce.rs`.
-        commit_wait: Duration::ZERO,
+        backup_waits: BackupWaits {
+            commit: Duration::ZERO,
+            probe: Duration::ZERO,
+        },
     }
 }
 
@@ -209,7 +212,7 @@ struct ActorSettings {
     deduplication: Option<ozzy_core::dedup::Limits>,
     delay: Option<crate::replica_journal::DelayLimits>,
     retention_interval: Option<Duration>,
-    commit_wait: Duration,
+    backup_waits: BackupWaits,
     /// How often one of the brokers started again before.
     restarts: u64,
     evidence_quiet: Duration,
@@ -225,7 +228,7 @@ impl Default for ActorSettings {
             deduplication: None,
             delay: None,
             retention_interval: None,
-            commit_wait: actor_config().commit_wait,
+            backup_waits: actor_config().backup_waits,
             restarts: 0,
             evidence_quiet: actor_config().evidence_quiet,
             segments: 16,
@@ -350,7 +353,7 @@ fn started_actor(
         ActorConfig {
             sessions: settings.sessions,
             retention_interval: settings.retention_interval,
-            commit_wait: settings.commit_wait,
+            backup_waits: settings.backup_waits,
             evidence_quiet: settings.evidence_quiet,
             ..actor_config()
         },

@@ -42,7 +42,7 @@ pub(in crate::replica_actor) struct Flow {
     /// room for it. Repair waits, as it could not make that room.
     pub(in crate::replica_actor) pending_publication: Option<ozzy_replication::OpNumber>,
     /// Primary: since when each backup trails `accepted` without durable
-    /// progress, and its durable cursor then. A probe waits `commit_wait`.
+    /// progress, and its durable cursor then. A probe waits `BackupWaits::probe`.
     behind: [Option<(Duration, Option<ozzy_replication::OpNumber>)>; 3],
     /// Backup: PEER data arrived since the last receipt. The primary frees
     /// PEER credit only through a receipt.
@@ -324,7 +324,7 @@ impl ReplicaActor {
     }
 
     /// Probe a backup whose durable cursor trails `accepted` once it made no
-    /// durable progress for `commit_wait`. A `PREPARE_OK` proves receipt of
+    /// durable progress for `BackupWaits::probe`. A `PREPARE_OK` proves receipt of
     /// what it covers, so backups report PUB receipt only through it.
     fn send_probe(
         &mut self,
@@ -353,7 +353,7 @@ impl ReplicaActor {
                     now
                 }
             };
-            if now < since.saturating_add(self.config.commit_wait) {
+            if now < since.saturating_add(self.config.backup_waits.probe) {
                 return Ok(());
             }
         }

@@ -162,7 +162,7 @@ impl Work {
             sync: SyncBatch::default(),
             last_persisted: None,
             cursors: [None; 3],
-            announcements: announce::Announcements::new(config.commit_wait),
+            announcements: announce::Announcements::new(config.backup_waits.commit),
             deferred_commit: None,
             replay: replay::Replays::default(),
             receive: receive::Receive::new(receive_buffer, channel, config.pipeline)?,

@@ -67,7 +67,7 @@ pub use partitions::{
 mod routes;
 pub use routes::{LeaderMoves, RoutePublicationError, RoutePublisher};
 
-pub use config::{ActorConfig, MAX_TRANSFER_OPERATIONS, SyncBatchTarget};
+pub use config::{ActorConfig, BackupWaits, MAX_TRANSFER_OPERATIONS, SyncBatchTarget};
 pub use recovery::{RecoveryActor, RecoveryTiming, ScheduledRecovery};
 use status::SharedStatus;
 pub use status::{ActorStatus, CheckpointWait};
