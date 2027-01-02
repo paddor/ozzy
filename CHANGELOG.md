@@ -23,6 +23,12 @@
   and the protocol version. `ozzy-tui` and `ozzy-admin status` show the release of
   each broker, and `ozzy::admin::Admin::release` returns it.
 
+### Changed
+
+- Brokers need less CPU time while another broker is down. They try to link up with it
+  ten times a second, where it was a hundred times. A new connection still does so at
+  once.
+
 ### Fixed
 
 - A reader whose checkpoint or filter names partitions that its topic got later no

@@ -17,8 +17,10 @@ use ozzy_runtime::{
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
-/// How often an unfinished handshake with another broker is tried again.
-const HANDSHAKE_RETRY: Duration = Duration::from_millis(10);
+/// How often an unfinished handshake with another broker is tried again. A new
+/// connection starts one at once, so this is only for a lost message. It also
+/// runs all the time that a broker is down or speaks another protocol version.
+const HANDSHAKE_RETRY: Duration = Duration::from_millis(100);
 
 /// What each of `shards` shards registers, in the order of their IDs.
 async fn registered(
