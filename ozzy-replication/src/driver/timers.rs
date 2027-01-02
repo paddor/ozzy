@@ -47,7 +47,7 @@ impl Timers {
     pub(super) fn restart(&mut self, now: Duration, timing: Timing, progress: Duration) {
         self.contact_deadline = now.saturating_add(timing.primary_timeout);
         self.backup_heard_at = now;
-        self.persistence_deadline = now.saturating_add(timing.primary_timeout);
+        self.persistence_deadline = now.saturating_add(timing.slow_timeout);
         self.progress_deadline = now.saturating_add(progress);
         self.election_deadline = now.saturating_add(self.election_delay);
     }

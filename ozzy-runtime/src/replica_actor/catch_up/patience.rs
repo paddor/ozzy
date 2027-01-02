@@ -72,6 +72,7 @@ mod tests {
             heartbeat: Duration::from_millis(100),
             retransmit: Duration::from_millis(100),
             primary_timeout: Duration::from_secs(1),
+            slow_timeout: Duration::from_secs(1),
             election_timeout: Duration::from_secs(2),
             max_election_timeout: LONGEST,
         }

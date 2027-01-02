@@ -44,6 +44,11 @@
   records when there can be none. A pause lasts until all writes are on the disk, so it
   made some confirmations several times slower on a slow disk. Topics with delays or
   deduplication still take it.
+- Three brokers no longer move leaders only because a disk is busy. A partition that
+  confirms nothing keeps its leader for 4 s, where it was 1 s, as long as the leader
+  answers and its disk completes work. Many partitions that wrote at once to a slow
+  disk lost their leaders together, and the elections kept the disk busy. A leader
+  that fell silent is still replaced after 1 s.
 - A single broker no longer uses a whole CPU while records wait for the disk.
 - Three brokers exchange a fifth fewer messages for a record of a partition that was
   idle before.

@@ -7,7 +7,8 @@ use ozzy_proto::NodeId;
 use std::time::Duration;
 
 /// Why a voter asks the others to leave a normal view: what did not happen
-/// for the primary timeout. Of several, the first in this order.
+/// for the primary timeout, or for the last two the slow timeout. Of several,
+/// the first in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suspicion {
     /// A backup heard nothing from its primary.
