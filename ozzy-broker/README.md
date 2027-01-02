@@ -32,6 +32,15 @@ flags.
 | `replace` | Ready a broker that lost the devices named with `--device` |
 | `expand` | Turn a stopped single broker into the first of three |
 
+`quickstart` is for trying Ozzy:
+
+- It serves topics `orders` and `delayed`, 4 partitions each, on loopback TCP ports it
+  picks, and does not authenticate clients.
+- Setting up writes 160 MiB per broker. Retention keeps at most 256 MiB per partition.
+- `delayed` takes delays up to an hour and 1,000,000 held records per partition.
+- A directory keeps the configuration it was set up with. Remove it to get what a
+  newer release adds. One with files but no `deployment.toml` is refused.
+
 Features `lz4-transport` and `zstd-transport` serve `lz4+tcp://` and
 `zstd+tcp://` endpoints.
 Optional ingress and egress byte limits under `topology.omq` backpressure
@@ -59,7 +68,9 @@ aggregate broker network traffic; see the configuration keys below.
 ## Docs
 
 - [Getting started](https://github.com/paddor/ozzy/blob/main/GETTING_STARTED.md):
-  build, provision, run, containers, and recovery.
+  try it, connect a program, install.
+- [Operations](https://github.com/paddor/ozzy/blob/main/doc/OPERATIONS.md):
+  provision, run, containers, upgrade, and recovery.
 - [Project README](https://github.com/paddor/ozzy/blob/main/README.md): broker
   modes and features.
 - [Configuration](https://github.com/paddor/ozzy/blob/main/ozzy-config/README.md):

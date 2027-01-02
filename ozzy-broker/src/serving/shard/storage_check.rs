@@ -181,7 +181,7 @@ fn damaged(stored: &Stored<'_>, segment: u64, damage: &str) -> String {
          into another topic before you stop it"
     } else {
         "This copy goes on, but the broker does not start again with it. Take the segment from \
-         the other two brokers while they have it: GETTING_STARTED.md says how, under \
+         the other two brokers while they have it: doc/OPERATIONS.md says how, under \
          \"Recover a partition\""
     };
     let partition = stored.name;

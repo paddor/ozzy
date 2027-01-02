@@ -66,7 +66,7 @@ labels. Field names and enum values are fixed.
 | --- | --- |
 | `[cluster]` | `mode`: `"single"` or `"three"`; `max_clock_offset_millis` (1000); `expanded_from` (unset) |
 | `[limits]` | `max_topics` (1024), `max_partitions` (65536), `max_clients` (1024, at most 4096) |
-| `[brokers.NAME]` | `public_key` (unset): on every broker or on none; see [keys](../GETTING_STARTED.md#authenticate-with-keys) |
+| `[brokers.NAME]` | `public_key` (unset): on every broker or on none; see [keys](../doc/OPERATIONS.md#authenticate-with-keys) |
 | `[admins.NAME]` | `keys`: needs brokers with a `public_key` |
 | `[brokers.NAME.endpoints]` | `peer` (control), `data_peer` (APPEND, replay), `reader_pub` (live records); with three brokers `broker_peer` and `follower_pub`, which only the other brokers use; optional `admin`, `kafka`, `kafka_advertised` |
 | `[brokers.NAME.endpoints.local]` | Optional `peer`, `data_peer`, `reader_pub` for clients on the broker's host; all three |
@@ -267,7 +267,7 @@ max_entries = 100000
 
 ## Docs
 
-- [Getting started](https://github.com/paddor/ozzy/blob/main/GETTING_STARTED.md):
+- [Operations](https://github.com/paddor/ozzy/blob/main/doc/OPERATIONS.md):
   provisioning and startup commands.
 - [Deployment configuration](https://github.com/paddor/ozzy/blob/main/doc/RUNTIME.md#deployment-configuration):
   endpoint schemes, compression, and `max_clients`.

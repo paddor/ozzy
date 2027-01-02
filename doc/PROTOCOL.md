@@ -97,7 +97,7 @@ when programs of two releases could misread each other, so most releases keep it
 
 Brokers, clients, gateways, and consoles of one protocol version work together,
 whatever their releases are. Nothing speaks two versions: with a new one, everything
-changes at once ([upgrade](../GETTING_STARTED.md#upgrade)).
+changes at once ([upgrade](OPERATIONS.md#upgrade)).
 
 It covers everything one program writes and another one reads:
 

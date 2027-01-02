@@ -410,7 +410,7 @@ stateDiagram-v2
 ## Nonvoting recovery
 
 The `recover` subcommand serves with selected partitions nonvoting. See
-[getting started](../GETTING_STARTED.md) for the full command.
+[operations](OPERATIONS.md#recover-a-partition) for the full command.
 
 | Flag | Required state | Effect |
 | --- | --- | --- |
@@ -486,8 +486,7 @@ Sealed-file repair:
 A broker that lost its local identity and stores may have voted in any
 replicated log, and its new stores do not say in which. `ozzy replace`, or
 `provision_replacement` in place of `provision`, makes it ready. The
-[commands](../GETTING_STARTED.md#replace-a-broker-or-a-disk) are in getting
-started.
+[commands](OPERATIONS.md#replace-a-broker-or-a-disk) are in operations.
 
 - It formats no replicated store. At start, every replicated partition
   without a store begins as `--replace` does. So does one whose store a stop
@@ -547,8 +546,7 @@ single log fails the start.
 
 `expand` turns a stopped single broker into the first of three. It keeps
 its stores, and the two new brokers take their history from it. See
-[getting started](../GETTING_STARTED.md#expand-a-single-broker) for the
-commands.
+[operations](OPERATIONS.md#expand-a-single-broker) for the commands.
 
 ```mermaid
 sequenceDiagram
