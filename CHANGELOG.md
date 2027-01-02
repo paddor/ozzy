@@ -32,6 +32,26 @@
   broker reads records that were scheduled together with one read, and up to 8 others
   at the same time, where it read them one after another once they no longer fit in
   memory. Records with many different delays could fall behind by seconds.
+- Partitions that get a record every now and then no longer pay a second write and a
+  disk sync for each. A partition notes how far its log is safely on disk once it was
+  quiet for 500 ms, where it was 20 ms. Confirmations never depended on that note, but
+  waited for the disk. With 10 partitions on a slow disk, the median record is
+  confirmed in a quarter of the time.
+- The leader of a partition asks a follower that does not answer what it lacks after
+  50 ms, where it was 10 ms. On a slow disk or a busy broker, followers often take
+  longer than that, and each question added to their load.
+- Partitions with a retention limit no longer pause once per second to look for old
+  records when there can be none. A pause lasts until all writes are on the disk, so it
+  made some confirmations several times slower on a slow disk. Topics with delays or
+  deduplication still take it.
+- Three brokers no longer move leaders only because a disk is busy. A partition that
+  confirms nothing keeps its leader for 4 s, where it was 1 s, as long as the leader
+  answers and its disk completes work. Many partitions that wrote at once to a slow
+  disk lost their leaders together, and the elections kept the disk busy. A leader
+  that fell silent is still replaced after 1 s.
+- A single broker no longer uses a whole CPU while records wait for the disk.
+- Three brokers exchange a fifth fewer messages for a record of a partition that was
+  idle before.
 - One release of a topic with delays takes records that were scheduled at up to 1024
   different times, where it was 64, and reads at most 16 MiB for that. At high rates of
   records with many different delays, three brokers could not keep up before.

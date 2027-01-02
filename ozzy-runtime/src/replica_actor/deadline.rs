@@ -88,7 +88,7 @@ impl ReplicaActor {
             .chain(
                 self.work
                     .flow
-                    .probe_gates(self.config.commit_wait)
+                    .probe_gates(self.config.backup_waits.probe)
                     .filter(move |_| primary),
             )
     }

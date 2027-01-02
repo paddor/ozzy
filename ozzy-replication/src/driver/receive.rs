@@ -187,12 +187,12 @@ impl ReplicaDriver {
             && previous.accepted == previous.committed
             && previous.ready_for_appends
         {
-            self.timers.progress_deadline = now.saturating_add(self.timing.primary_timeout);
+            self.timers.progress_deadline = now.saturating_add(self.timing.slow_timeout);
         }
         if normal.snapshot().accepted != previous.accepted
             && previous.accepted.op == previous.journal.durable
         {
-            self.timers.persistence_deadline = now.saturating_add(self.timing.primary_timeout);
+            self.timers.persistence_deadline = now.saturating_add(self.timing.slow_timeout);
         }
         self.timers.contact_deadline = now.saturating_add(self.timing.primary_timeout);
         Ok(admitted)

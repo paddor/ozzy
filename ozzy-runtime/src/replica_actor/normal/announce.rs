@@ -11,7 +11,7 @@ mod tests;
 #[derive(Debug)]
 pub(in crate::replica_actor) struct Announcements {
     /// How long a lagging backup waits for a PREPARE to carry the commit
-    /// before it gets a COMMIT alone (`ActorConfig::commit_wait`).
+    /// before it gets a COMMIT alone (`BackupWaits::commit`).
     wait: Duration,
     /// Last COMMIT queued for each backup.
     sent: [Option<Commit>; 3],

@@ -710,6 +710,61 @@ fn a_vote_ends_the_suspicion_of_an_unheard_primary() {
     ));
 }
 
+/// Writes and commits that wait in the queue of a slow disk are no reason for
+/// an election, which would only make that queue longer. Silence and storage
+/// that completes nothing still are after the primary timeout.
+#[test]
+fn slow_work_has_longer_than_silence() {
+    let at = Duration::from_millis;
+    let timing = Timing {
+        slow_timeout: at(400),
+        ..timing()
+    };
+    let admit = || {
+        let mut primary = ReplicaDriver::from_normal(normal(0), at(0), timing).unwrap();
+        let scope = configuration().scope();
+        let admitted = primary
+            .prepare(node(0), scope, &[operation()], at(0))
+            .unwrap();
+        let Admission::Write { ticket, .. } = admitted else {
+            panic!("new operation");
+        };
+        (primary, ticket)
+    };
+    // The backups are heard, but confirm nothing new.
+    let reason = |primary: &mut ReplicaDriver, now| {
+        let ack = driver(normal(1))
+            .normal()
+            .unwrap()
+            .acknowledgment()
+            .unwrap();
+        primary
+            .receive(node(1), Control::PrepareOk { ack }, now)
+            .unwrap();
+        while primary.poll(now).unwrap().is_some() {}
+        primary.take_suspicion()
+    };
+    for (durable, why) in [
+        (false, Suspicion::NotDurable),
+        (true, Suspicion::NotCommitted),
+    ] {
+        let (mut primary, ticket) = admit();
+        if durable {
+            primary.complete_durable_write(ticket, at(0)).unwrap();
+        }
+        for now in [100, 200, 300, 399] {
+            assert_eq!(reason(&mut primary, at(now)), None, "at {now} ms");
+        }
+        assert_eq!(primary.next_deadline(), Some(at(400)));
+        assert_eq!(reason(&mut primary, at(400)), Some(why));
+    }
+    let (mut primary, _) = admit();
+    primary.observe_storage(Some(at(0)), at(0)).unwrap();
+    assert_eq!(reason(&mut primary, at(99)), None);
+    let stalled = Some(Suspicion::StorageStalled);
+    assert_eq!(reason(&mut primary, at(100)), stalled);
+}
+
 /// A voter says why it suspects a view, once until the suspicion ends.
 #[test]
 fn a_suspicion_names_what_did_not_happen() {

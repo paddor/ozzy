@@ -40,8 +40,12 @@ use crate::{
 pub struct Timing {
     /// Period between primary idle commit announcements.
     pub heartbeat: Duration,
-    /// Maximum primary silence, missing commit progress, or stalled local persistence.
+    /// Maximum primary silence, or time in which busy storage completes nothing.
     pub primary_timeout: Duration,
+    /// Maximum standstill of commits, or of local writes, while the primary is
+    /// heard. Longer than `primary_timeout`: another primary makes a slow disk
+    /// no faster, and each election costs every disk more writes.
+    pub slow_timeout: Duration,
     /// Minimum interval between repeated first/second-phase election sends.
     pub retransmit: Duration,
     /// Initial deadline for election, selected-log publication, or tail activation.
@@ -55,13 +59,14 @@ impl Timing {
         if self.heartbeat.is_zero()
             || self.retransmit.is_zero()
             || self.heartbeat >= self.primary_timeout
+            || self.slow_timeout < self.primary_timeout
             || self.retransmit >= self.election_timeout
             || self.election_timeout > self.max_election_timeout
         {
             return Err(DriverError::InvalidTiming);
         }
         if now
-            .checked_add(self.max_election_timeout.max(self.primary_timeout))
+            .checked_add(self.max_election_timeout.max(self.slow_timeout))
             .is_none()
         {
             return Err(DriverError::TimeExhausted);
@@ -191,7 +196,7 @@ impl ReplicaDriver {
         let progress = if activating {
             timing.election_timeout
         } else {
-            timing.primary_timeout
+            timing.slow_timeout
         };
         let retry = if changing {
             timing.retransmit
@@ -335,7 +340,7 @@ impl ReplicaDriver {
             .normal()
             .is_some_and(|normal| normal.snapshot().ready_for_appends)
         {
-            self.timing.primary_timeout
+            self.timing.slow_timeout
         } else {
             self.timers.election_delay
         }
@@ -351,7 +356,7 @@ impl ReplicaDriver {
             self.timers.progress_deadline = now.saturating_add(self.progress_timeout());
         }
         if current.journal.durable > previous.journal.durable {
-            self.timers.persistence_deadline = now.saturating_add(self.timing.primary_timeout);
+            self.timers.persistence_deadline = now.saturating_add(self.timing.slow_timeout);
         }
     }
 

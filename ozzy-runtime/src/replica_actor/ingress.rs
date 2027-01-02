@@ -322,11 +322,8 @@ impl Ingress {
         self.pollable = true;
     }
 
-    /// Ready once queued work is actionable, when another scheduling round can
-    /// inspect ingress. Election, full sync groups and admission pressure
-    /// resume on their own completions, traffic or timers, not queue backlog.
-    /// The registration outlives this poll: a later submission still wakes it.
-    pub(super) fn poll_ready(&self, cx: &Context<'_>) -> Poll<()> {
+    /// Wake the caller for each later submission.
+    pub(super) fn watch(&self, cx: &Context<'_>) {
         let mut registered = self.queue.waker.borrow_mut();
         if !registered
             .as_ref()
@@ -334,7 +331,14 @@ impl Ingress {
         {
             *registered = Some(cx.waker().clone());
         }
-        drop(registered);
+    }
+
+    /// Ready once queued work is actionable, when another scheduling round can
+    /// inspect ingress. Election, full sync groups and admission pressure
+    /// resume on their own completions, traffic or timers, not queue backlog.
+    /// The registration outlives this poll: a later submission still wakes it.
+    pub(super) fn poll_ready(&self, cx: &Context<'_>) -> Poll<()> {
+        self.watch(cx);
         if self.pollable && !self.queue.submissions.borrow().is_empty() {
             Poll::Ready(())
         } else {

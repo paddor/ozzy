@@ -468,9 +468,11 @@ generation.
   including operations without a commit announcement. It is published after
   the writes it covers, off the confirmation path; until then, later group
   seals mark those writes durable.
-- A partition publishes it after 20 ms with no write in flight, after half a
+- A partition publishes it after 500 ms with no write in flight, after half a
   window of writes, when maintenance is due, and before elections and
-  shutdown. Under load it no longer competes with every write for the disk.
+  shutdown. Reads of history that a follower waits for publish it once no write
+  is in flight. So it does not compete with every write for the disk, neither
+  under load nor when records are sparse.
 - Each copy sits in one 512-byte sector. A publication rewrites both in place,
   older first, under one data barrier and without rename. Sector writes are
   assumed atomic. The writes and the barrier are one job for a disk worker, so
@@ -740,8 +742,14 @@ Topics set `retention.max_age_secs` and `retention.max_bytes`; see
   catalog offset of the change plus one, so a leader that missed a change
   cannot bring older targets back. For a configured topic, it is one more than
   before.
-- A partition with a limit takes a turn at least every second. The others take
-  one as often as idle producers are looked for.
+- A turn waits until all writes are on the disk, and new records wait for it.
+  A partition with a limit takes one at least every second while there may be
+  something to do. After a turn that found nothing, the next one comes once a
+  segment was added or removed, the policy changed, or a segment may have
+  reached the age limit, and after a minute at the latest. Partitions with delays
+  or deduplication keep their turn every second.
+- A partition without a limit takes a turn as often as idle producers are looked
+  for.
 - Retirement never changes application state. Surviving predecessor digests
   are never renumbered. Expired readers receive explicit gaps.
 - After a crash, a retry whose confirmation was lost resolves to its original

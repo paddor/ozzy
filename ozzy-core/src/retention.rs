@@ -34,9 +34,24 @@ pub struct Plan {
     pub selected_bytes: u64,
     /// Seal an aged, fully committed active segment before a subsequent plan.
     pub roll_active: bool,
+    /// Milliseconds until the age target could take a segment or roll the
+    /// active one, if there is such a target. Zero if it could any time.
+    pub expires_in: Option<u64>,
     /// The first sealed segment a target would retire but held records keep.
     /// Carrying them forward frees it.
     pub carry: Option<Carry>,
+}
+
+impl Segment {
+    /// Milliseconds until all its records are `age` old. Zero if a sealed one
+    /// does not tell. An active one without records could get one now.
+    fn expires_in(&self, age: u64, now: u64) -> u64 {
+        match self.newest_append_millis {
+            Some(newest) => newest.saturating_add(age).saturating_sub(now),
+            None if self.sealed => 0,
+            None => age,
+        }
+    }
 }
 
 /// A segment to free by carrying its held records forward.
@@ -87,14 +102,9 @@ impl Plan {
         let mut selected_bytes = segments.iter().try_fold(0u64, |total, segment| {
             total.checked_add(segment.capacity).ok_or(PlanError)
         })?;
-        let expired = |segment: &Segment| {
-            policy.max_age_millis.zip(now).is_some_and(|(age, now)| {
-                segment.newest_append_millis.is_none_or(|newest| {
-                    now.checked_sub(newest)
-                        .is_some_and(|elapsed| elapsed >= age.get())
-                })
-            })
-        };
+        let age = policy.max_age_millis;
+        let expires_in = |segment: &Segment| Some(segment.expires_in(age?.get(), now?));
+        let expired = |segment: &Segment| expires_in(segment) == Some(0);
         let mut retire = Vec::new();
         let mut record_floor = Offset::ZERO;
         let mut operation_floor = 0;
@@ -131,6 +141,10 @@ impl Plan {
         }
         Ok(Self {
             retire,
+            expires_in: age.map(|_| {
+                let next = [segments.first(), Some(active)].into_iter().flatten();
+                next.filter_map(expires_in).min().unwrap_or(0)
+            }),
             record_floor,
             operation_floor,
             selected_bytes,

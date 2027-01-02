@@ -196,10 +196,36 @@ fn lost_final_publication_repairs_and_confirms_without_another_append() {
     }
 }
 
+/// The three copies of one partition, and a proposal of its leader.
+fn configured_cluster(
+    controller: &mut Controller,
+    io: &Local,
+    settings: ActorSettings,
+) -> (Vec<Actor>, PendingProposal) {
+    let mut leader = configured_actor(controller, io, 0, 0, settings);
+    let mut buffer = leader.lease_proposal_buffer().unwrap();
+    buffer
+        .push(ozzy_journal::operation::OperationKind::Barrier, &[1; 16])
+        .unwrap();
+    let pending = leader.take_submitter().unwrap().try_submit(buffer).unwrap();
+    let mut actors = vec![Actor::new(leader)];
+    for broker in 1..3 {
+        let actor = configured_actor(controller, io, 0, broker, settings);
+        actors.push(Actor::new(actor));
+    }
+    (actors, pending)
+}
+
+/// The repair reads the journal, so the evidence does not wait for its quiet
+/// moment.
 #[test]
 fn one_slow_follower_does_not_gate_the_healthy_pair() {
     let (mut controller, io) = setup();
-    let (mut actors, pending) = cluster(&mut controller, &io, 0);
+    let settings = ActorSettings {
+        evidence_quiet: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let (mut actors, pending) = configured_cluster(&mut controller, &io, settings);
     let mut pending = std::pin::pin!(pending);
     let (mut publications, mut repairs) = (0, 0);
     let mut confirmed = false;
@@ -523,24 +549,15 @@ fn settled_publication_repeats_no_commit_or_vote_within_an_instant() {
 fn a_commit_no_prepare_carried_goes_alone_after_the_wait() {
     let wait = Duration::from_millis(10);
     let (mut controller, io) = setup();
-    let mut actors = Vec::new();
-    let mut pending = None;
-    for broker in 0..3 {
-        let settings = ActorSettings {
-            commit_wait: wait,
-            ..Default::default()
-        };
-        let mut actor = configured_actor(&mut controller, &io, 0, broker, settings);
-        if broker == 0 {
-            let mut buffer = actor.lease_proposal_buffer().unwrap();
-            buffer
-                .push(ozzy_journal::operation::OperationKind::Barrier, &[1; 16])
-                .unwrap();
-            pending = Some(actor.take_submitter().unwrap().try_submit(buffer).unwrap());
-        }
-        actors.push(Actor::new(actor));
-    }
-    let pending = std::pin::pin!(pending.unwrap());
+    let settings = ActorSettings {
+        backup_waits: BackupWaits {
+            commit: wait,
+            ..actor_config().backup_waits
+        },
+        ..Default::default()
+    };
+    let (mut actors, pending) = configured_cluster(&mut controller, &io, settings);
+    let pending = std::pin::pin!(pending);
     let mut sent = Vec::new();
     let now = Duration::from_millis(1);
     confirm_publication(&mut controller, &mut actors, pending, now, &mut sent);
@@ -562,4 +579,68 @@ fn a_commit_no_prepare_carried_goes_alone_after_the_wait() {
     for actor in actors {
         close(&mut controller, actor);
     }
+}
+
+#[test]
+fn backups_that_do_not_vote_get_a_probe_after_the_wait() {
+    let (mut controller, io) = setup();
+    let wait = Duration::from_millis(50);
+    let settings = ActorSettings {
+        backup_waits: BackupWaits {
+            probe: wait,
+            ..actor_config().backup_waits
+        },
+        ..Default::default()
+    };
+    let (mut actors, pending) = configured_cluster(&mut controller, &io, settings);
+    let mut pending = std::pin::pin!(pending);
+    // Votes get lost, all else arrives.
+    let mut probes = |now: Duration| {
+        let mut probes = 0;
+        for _ in 0..30 {
+            for (to, message) in collect(&mut actors, now) {
+                let vote = message.len() == 4 && opcode(&message) == Opcode::PrepareOk;
+                if !vote {
+                    deliver(&mut actors[to], &message, now);
+                }
+                probes +=
+                    usize::from(message.len() == 4 && opcode(&message) == Opcode::ReplicaOpen);
+            }
+            settle(&mut controller, &[]);
+        }
+        probes
+    };
+    let start = Duration::from_millis(1);
+    assert_eq!(probes(start), 2, "one opens the channel of each backup");
+    assert_eq!(probes(wait), 0, "1 ms is left");
+    assert_eq!(probes(start + wait), 2);
+    assert!(poll(pending.as_mut()).is_pending());
+    for actor in actors {
+        close(&mut controller, actor);
+    }
+}
+
+#[test]
+fn a_shutdown_publishes_the_evidence_that_waits_for_a_quiet_moment() {
+    let (mut controller, io) = setup();
+    let settings = ActorSettings {
+        evidence_quiet: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let (mut actors, pending) = configured_cluster(&mut controller, &io, settings);
+    let pending = std::pin::pin!(pending);
+    let now = Duration::from_millis(1);
+    confirm_publication(&mut controller, &mut actors, pending, now, &mut Vec::new());
+    let written = actors[0].status().normal.unwrap().journal.written.0;
+    assert!(written > 0);
+    let proven = |controller: &Controller| {
+        [0, 1, 2].map(|broker| {
+            let path = actor_journal(0, broker, settings).root.join("DURABLE");
+            let evidence = controller.image().bytes(&path, true).unwrap();
+            u64::from_be_bytes(evidence[72..80].try_into().unwrap())
+        })
+    };
+    assert_eq!(proven(&controller), [0; 3]);
+    close_all(&mut controller, actors);
+    assert_eq!(proven(&controller), [written; 3]);
 }

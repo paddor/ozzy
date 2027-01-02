@@ -392,8 +392,9 @@ impl OwnedJournal {
     }
 
     /// After the actor stops voting and admission, synchronize its installed
-    /// history and close asynchronously. The shared backend remains available
-    /// to other partitions. Dropping this future supplies no shutdown evidence.
+    /// history, publish evidence of it and close asynchronously. The shared
+    /// backend remains available to other partitions. Dropping this future
+    /// supplies no shutdown evidence.
     pub fn shutdown(mut self) -> impl std::future::Future<Output = Result<(), JournalError>> {
         // Cold consuming transition. Keep the owner's canonical images out of
         // every caller's inline future layout; normal operations stay unboxed.
@@ -409,7 +410,11 @@ impl OwnedJournal {
             self.donors = std::array::from_fn(|_| None);
             self.delayed.take();
             self.standing = Standing::default();
-            self.journal.take_ready()?.close().await?;
+            let mut journal = self.journal.take_ready()?;
+            let written = journal.writer().written_position();
+            journal.sync_through(written).await?;
+            journal.publish_durable_progress().await?;
+            journal.close().await?;
             Ok(())
         })
     }

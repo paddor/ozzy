@@ -92,7 +92,7 @@ sequenceDiagram
   no receipt of its own. Followers send unasked receipts for PEER data (the
   leader frees PEER credit only through one) and for a new receive epoch.
 - The leader probes a follower only after it trailed the accepted prefix for
-  10 ms without durable progress. Unasked receipt progress also holds the
+  50 ms without durable progress. Unasked receipt progress also holds the
   next probe one probe delay.
 - Votes go out when they change. Every PREPARE carries the commit, so a
   COMMIT goes alone only to a follower that heard no commit for 10 ms while
@@ -138,11 +138,20 @@ is gone, but a process that dies closes its connections at once. So a follower
 that loses the link waits for contact for a quarter of the primary timeout at
 most. A leader that still runs has a new link by then. A host without power or
 network closes nothing, and its silence takes the whole timeout to notice.
-Storage stalls when an admitted write stays undurable, or when a journal
-command, such as a sync or maintenance step, is pending and the shard's storage
-lane completes no job for the primary timeout; such a command can hold new
-writes back. A long command whose jobs complete is not a stall, nor is one that
-completes a job after the timeout passed. A suspicious leader stops heartbeats.
+Storage stalls when a journal command, such as a sync or maintenance step, is
+pending and the shard's storage lane completes no job for the primary timeout;
+such a command can hold new writes back. A long command whose jobs complete is
+not a stall, nor is one that completes a job after the timeout passed. A
+suspicious leader stops heartbeats.
+
+Silence and stalled storage count after the primary timeout of 1 s. Slowness
+gets 4 s: an admitted write that stays undurable, or a ready view that commits
+nothing it accepted, while the leader is heard. Both happen when a disk works
+off a long queue, such as when many partitions get their first records at once.
+Another leader makes no disk faster, and each election costs every copy more
+writes. With 1 s for both, a busy disk moved leaders again and again, and
+those moves kept it busy.
+
 The event counters `suspected_silent_leader`, `suspected_silent_followers`,
 `suspected_stalled_storage`, `suspected_not_durable`, and
 `suspected_not_committed` tell why copies suspected their view. In an election,
@@ -297,6 +306,8 @@ and votes per partition.
   its resting partitions fail over as fast as its busy ones.
 - Any other replica control from the peer ends the rest, and so does local
   work: an accepted operation makes the leader and its followers speak again.
+  Its PREPARE is the first thing the leader says; the next heartbeat follows one
+  interval later. A rest that ends for any other reason sends one at once.
 - A voter that leaves its view, its role, or its shard while a peer may still
   trust it changes the epoch of its part. A shard makes such changes at most
   once per beat interval. One that fails changes all its epochs at once. A

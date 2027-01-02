@@ -116,8 +116,15 @@ impl ReplicaDriver {
     /// announces commits and answers elections. A view change ends the rest.
     pub fn rest(&mut self, resting: bool) {
         if self.resting() && !resting {
-            // The next poll sends the heartbeat the rest held back.
-            self.timers.retry_at = self.now;
+            // The next poll sends the heartbeat the rest held back, unless
+            // accepted work ended the rest: its PREPARE speaks for this
+            // primary, and the heartbeat keeps its time.
+            let wait = if self.settled() {
+                Duration::ZERO
+            } else {
+                self.timing.heartbeat
+            };
+            self.timers.retry_at = self.now.saturating_add(wait);
         }
         self.quiet.resting = resting;
     }

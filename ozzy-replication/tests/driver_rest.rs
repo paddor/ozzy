@@ -142,6 +142,28 @@ fn a_resting_primary_sends_no_heartbeat_and_a_covered_one_has_no_doubt() {
     assert!(primary.primary_doubt());
 }
 
+/// Its PREPARE tells the backups that the primary is there.
+#[test]
+fn accepted_work_ends_a_rest_without_a_heartbeat_of_its_own() {
+    let mut primary = driver(0);
+    primary.cover(node(1)).unwrap();
+    primary.cover(node(2)).unwrap();
+    primary.rest(true);
+    assert_eq!(primary.poll(at(900)).unwrap(), None);
+    let (scope, operation) = (configuration().scope(), crate::driver::operation());
+    primary
+        .prepare(node(0), scope, &[operation], at(900))
+        .unwrap();
+    assert!(!primary.settled());
+    primary.rest(false);
+    assert_eq!(primary.poll(at(900)).unwrap(), None);
+    assert_eq!(primary.poll(at(909)).unwrap(), None);
+    assert!(matches!(
+        primary.poll(at(910)).unwrap(),
+        Some(Action::Broadcast(Control::Commit(_)))
+    ));
+}
+
 /// A process that dies closes its connections at once.
 #[test]
 fn a_backup_waits_less_for_a_primary_whose_link_broke() {

@@ -21,7 +21,7 @@ use ozzy_replication::{
 use ozzy_runtime::{
     frontend::{ClockNow, ClockTrust},
     replica_actor::{
-        ActorConfig, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
+        ActorConfig, BackupWaits, NativeArenas, NativeIntake, NativeIntakeConfig, PartitionActor,
         SharedReaderConfig, SyncBatchTarget,
     },
     replica_journal::{
@@ -174,6 +174,7 @@ pub(super) fn actor_config(
             heartbeat: Duration::from_millis(100),
             retransmit: Duration::from_millis(100),
             primary_timeout: Duration::from_secs(1),
+            slow_timeout: Duration::from_secs(4),
             election_timeout: Duration::from_secs(2),
             max_election_timeout: Duration::from_secs(8),
         },
@@ -185,7 +186,7 @@ pub(super) fn actor_config(
         replay_cache: PIPELINE,
         transfer: PIPELINE,
         sync_batch_target: SyncBatchTarget::half_window(PIPELINE),
-        evidence_quiet: Duration::from_millis(20),
+        evidence_quiet: Duration::from_millis(500),
         // Barrier clients, the bootstrap, and native intake.
         proposal_lanes: clients + 2,
         proposal_capacity: PIPELINE.max_operations,
@@ -205,7 +206,10 @@ pub(super) fn actor_config(
             max_orphan_probes: 16,
         },
         // As the broker sets it.
-        commit_wait: Duration::from_millis(10),
+        backup_waits: BackupWaits {
+            commit: Duration::from_millis(10),
+            probe: Duration::from_millis(50),
+        },
     }
 }
 

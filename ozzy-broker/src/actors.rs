@@ -6,8 +6,8 @@ use ozzy_proto::{LinkSessionId, PartitionIncarnation};
 use ozzy_replication::{PipelineLimits, driver::Timing, flow::ProbeTiming};
 use ozzy_runtime::{
     replica_actor::{
-        ActorConfig, ActorIds, LocalActor, LocalActorConfig, PartitionActor, ProposalSubmitter,
-        ReplicaActor, ScheduledReplica, SyncBatchTarget,
+        ActorConfig, ActorIds, BackupWaits, LocalActor, LocalActorConfig, PartitionActor,
+        ProposalSubmitter, ReplicaActor, ScheduledReplica, SyncBatchTarget,
     },
     replica_journal::{InstallationConfig, OwnedConfig, ProposalBuffer, ShardJournalConfig},
     replica_transport::QueueLimits,
@@ -15,12 +15,19 @@ use ozzy_runtime::{
 use std::time::Duration;
 
 /// Quiet time before a partition with no write in flight publishes `DURABLE`.
-/// Votes and confirmations never wait for it.
-const EVIDENCE_QUIET: Duration = Duration::from_millis(20);
+/// Votes and confirmations never wait for it. A partition whose records come
+/// further apart than this pays a second write and a sync for each.
+const EVIDENCE_QUIET: Duration = Duration::from_millis(500);
 
 /// How long a lagging backup waits for a PREPARE to carry the commit before
 /// the primary sends it a COMMIT alone. Replies and reads never wait for it.
 const COMMIT_WAIT: Duration = Duration::from_millis(10);
+
+/// How long a backup may trail without durable progress before the primary asks
+/// what it received. Votes take longer than usual on a busy broker, and a probe
+/// of each operation would add to its load. Publications are rarely lost, and a
+/// confirmation needs only one of the two backups.
+const PROBE_WAIT: Duration = Duration::from_millis(50);
 
 /// Native per-partition work bounds. Shared shard memory admission bounds
 /// aggregate live work. Replicated session entries are filled
@@ -150,6 +157,7 @@ impl ActorSettings {
                     heartbeat: Duration::from_millis(100),
                     retransmit: Duration::from_millis(100),
                     primary_timeout: Duration::from_secs(1),
+                    slow_timeout: Duration::from_secs(4),
                     election_timeout: Duration::from_secs(2),
                     max_election_timeout: Duration::from_secs(8),
                 },
@@ -171,7 +179,10 @@ impl ActorSettings {
                 },
                 data,
                 installation,
-                commit_wait: COMMIT_WAIT,
+                backup_waits: BackupWaits {
+                    commit: COMMIT_WAIT,
+                    probe: PROBE_WAIT,
+                },
             }),
         })
     }

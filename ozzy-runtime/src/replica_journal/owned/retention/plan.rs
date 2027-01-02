@@ -3,12 +3,14 @@
 
 use super::super::room::excess_segments;
 use super::super::{JournalError, OwnedJournal};
-use crate::replica_journal::{ProposalBuffer, RetentionNeeds};
+use super::Shortage;
+use crate::replica_journal::{ProposalBuffer, RetentionBasis, RetentionNeeds, RetentionTurn};
 use ozzy_core::retention::{Plan, Segment};
 use ozzy_core::state::CanonicalProducer;
 use ozzy_journal::operation::{OperationBody, ProducerResultFloor, Trim, encode_operation_body};
 use ozzy_proto::{Offset, OperationId, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
+use std::time::Duration;
 
 /// The retained partition and the bounds its plan starts from.
 struct Retained {
@@ -107,6 +109,10 @@ impl OwnedJournal {
             limited: limited(state.retention),
             trimmed: owner_trimmed(state),
             excess: excess_segments(self),
+            basis: RetentionBasis {
+                manifest: self.journal.readable().ok()?.manifest().generation,
+                policy: state.retention,
+            },
         })
     }
 
@@ -225,6 +231,24 @@ impl OwnedJournal {
         }
         Ok((!buffer.is_empty()).then_some(buffer))
     }
+}
+
+/// The turn that found nothing to do in `plan`, and how long no other can.
+/// Held records and deduplication windows need their turns, as do files
+/// that are left to clean and a device without room.
+pub(super) fn rest(owner: &OwnedJournal, plan: &Plan) -> Result<RetentionTurn, JournalError> {
+    let owed = owner.delayed.held().is_some()
+        || owner.dedup.limits.is_some()
+        || owner.retention.shortage != Shortage::None
+        || owner.cleanup_pending()?;
+    let time = plan.expires_in.map_or(Duration::MAX, Duration::from_millis);
+    let basis = owner.retention_needs().map(|needs| needs.basis);
+    Ok(RetentionTurn {
+        rest: basis
+            .filter(|_| !owed && !time.is_zero())
+            .map(|basis| (basis, time)),
+        ..RetentionTurn::idle(true)
+    })
 }
 
 /// Whether `policy` ever expires a record.
