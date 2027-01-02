@@ -39,6 +39,7 @@ brokers own journals, replication, and confirmation.
 | Threads | Each thread owns its mutable state. No cross-thread locks on hot state; immutable `Arc` and `Bytes` may cross. |
 | Messaging | OMQ inproc connects dispatchers and shards. Calls within one thread are direct. |
 | Local rings | SDK caller lanes and reader inboxes, storage job rings, and embedder log queues are the only raw rings; see [runtime](doc/RUNTIME.md#local-ring-exceptions). |
+| Payloads | Brokers store and deliver record bytes and never interpret them. Schemas, filters, and transformations belong to clients. |
 | Shards | Shards are symmetric; shard 0 has no special duties. |
 | Sans-I/O | Codecs and replication state do no I/O. |
 | Modes | All modes share one intake, journal, reader, and storage pipeline. Only authority and confirmation policy differ. |
@@ -63,6 +64,7 @@ replication specification.
 | [Runtime](doc/RUNTIME.md) | Thread ownership, batching, queues, pressure, cancellation, deployment config |
 | [Storage](doc/STORAGE.md) | On-disk formats, segments, barriers, retention, recovery, failure model |
 | [Replication](doc/REPLICATION.md) | Fixed-three authority, voting, elections, repair |
-| [Getting started](GETTING_STARTED.md) | Build, provision, run, containers, recovery commands |
+| [Getting started](GETTING_STARTED.md) | Trying it, connecting a program, installing |
+| [Operations](doc/OPERATIONS.md) | Commands to provision, run, secure, upgrade, replace, and recover |
 | [Development](DEVELOPMENT.md) | Contributor checks, test layers, soaks |
 | [Benchmark tools](ozzy-bench/README.md) | Benchmark commands and measurement rules |

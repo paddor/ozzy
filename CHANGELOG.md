@@ -13,7 +13,7 @@
 - The protocol version is now a number of its own, apart from the release. Brokers,
   clients, gateways, and consoles of one protocol version work together, so brokers
   can be upgraded one at a time while clients write and read. 0.18.0 and this release
-  have protocol version 1. See "Upgrade" in `GETTING_STARTED.md`.
+  have protocol version 1. See "Upgrade" in `doc/OPERATIONS.md`.
 - Programs of different protocol versions say so. A broker logs which version it
   refuses and counts it as `version_refusal`, and `ozzy-tui` and `ozzy-admin status`
   show that as a problem. A client whose brokers all speak another version ends with
