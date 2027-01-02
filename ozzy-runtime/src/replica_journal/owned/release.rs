@@ -17,7 +17,9 @@ use ozzy_journal::operation::{
     AppendBatch, AppendRecord, OperationBody, OperationKind, OperationLimits, RELEASE_FRAME_BYTES,
     Release, ReleaseKey, decode_operation_body, encode_operation_body, encoded_record_bytes,
 };
-use ozzy_journal_segment::{GroupJournal, JournalIndexError, JournalIndexSnapshot, OperationRead};
+use ozzy_journal_segment::{
+    GroupJournal, JournalIndexError, JournalIndexSnapshot, OpenOperationRead, OperationRead,
+};
 use ozzy_proto::{Offset, ProducerEpoch, ProducerId, ProducerSequence};
 use ozzy_replication::driver::ValidationTicket;
 use std::rc::Rc;
@@ -27,8 +29,12 @@ mod memory;
 
 pub use memory::MemoryWait;
 
-/// Distinct `Schedule` or `Carry` operations one release may read.
-const MAX_SOURCES: usize = 64;
+/// Distinct `Schedule` or `Carry` operations one release may take records
+/// from.
+const MAX_SOURCES: usize = 1024;
+
+/// Bytes of these operations that one release may read from storage.
+const MAX_SOURCE_BYTES: u64 = 16 << 20;
 
 /// Reads of one release or carry that run at the same time.
 const MAX_READS: usize = 8;
@@ -87,7 +93,7 @@ struct Records {
 struct Sources {
     /// Kinds and bodies in memory: still in writeback, or kept.
     hot: Vec<(u64, OperationKind, Bytes)>,
-    /// Reads of operations where they were written.
+    /// Reads of operations where they were written, one per segment.
     located: Vec<OperationRead>,
     /// Operations whose place is not kept.
     cold: Vec<u64>,
@@ -201,6 +207,7 @@ impl OwnedJournal {
             records: limits.max_records,
             bytes: budget,
             sources: MAX_SOURCES,
+            source_bytes: MAX_SOURCE_BYTES,
         };
         let Some(due) = self.delayed.due(self.images()?, now_millis, bounds)? else {
             return Ok(ReleaseStep::Idle);
@@ -261,7 +268,6 @@ impl OwnedJournal {
             }
             let read = match held.and_then(|held| held.location(number)) {
                 Some(written) => {
-                    // Records due together were mostly written together.
                     let mut last = sources.located.last_mut();
                     if last.as_mut().is_some_and(|read| read.join(written)) {
                         continue;
@@ -434,7 +440,10 @@ async fn read_sources(
         located,
         cold,
     } = sources;
-    let located = located.into_iter().map(OperationRead::read);
+    let located = located.into_iter().map(OperationRead::open);
+    let located = futures::stream::iter(located).buffer_unordered(MAX_READS);
+    let located = located.try_collect::<Vec<_>>().await?;
+    let located = located.iter().flat_map(OpenOperationRead::reads);
     let mut reads = futures::stream::iter(located).buffer_unordered(MAX_READS);
     while let Some(operations) = reads.try_next().await? {
         for operation in operations {

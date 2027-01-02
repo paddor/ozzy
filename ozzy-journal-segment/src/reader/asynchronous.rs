@@ -213,6 +213,16 @@ impl ExtentReader<'_> {
         self,
         locations: &[OperationLocation],
     ) -> Result<Vec<DecodedOperation<'static>>, IndexedReadError> {
+        let header = self.header().await?;
+        self.span_operations(&header, locations).await
+    }
+
+    /// `operations` once the header is known, which a segment never changes.
+    pub(crate) async fn span_operations(
+        &self,
+        header: &SegmentHeader,
+        locations: &[OperationLocation],
+    ) -> Result<Vec<DecodedOperation<'static>>, IndexedReadError> {
         let mut previous: Option<OperationLocation> = None;
         let mut end = 0;
         for location in locations {
@@ -232,7 +242,7 @@ impl ExtentReader<'_> {
             .ok_or(IndexedReadError::InvalidSelector)?
             .entry_offset;
         let length = usize::try_from(end - start).map_err(|_| IndexedReadError::InvalidLocation)?;
-        let (header, bytes) = self.span(start, length).await?;
+        let bytes = self.bytes(start, length).await?;
         locations
             .iter()
             .map(|location| {
@@ -240,7 +250,7 @@ impl ExtentReader<'_> {
                     .map_err(|_| IndexedReadError::InvalidLocation)?;
                 let count = usize::try_from(location.entry_bytes)
                     .map_err(|_| IndexedReadError::InvalidLocation)?;
-                self.verified(&header, *location, &bytes[at..at + count])
+                self.verified(header, *location, &bytes[at..at + count])
             })
             .collect()
     }
@@ -314,6 +324,12 @@ impl ExtentReader<'_> {
         offset: u64,
         count: usize,
     ) -> Result<(SegmentHeader, Vec<u8>), IndexedReadError> {
+        let header = self.header().await?;
+        Ok((header, self.bytes(offset, count).await?))
+    }
+
+    /// Load the segment header and check that the file is the expected one.
+    pub(crate) async fn header(&self) -> Result<SegmentHeader, IndexedReadError> {
         let file = self
             .access
             .read_handle(self.path.clone(), self.source)
@@ -325,7 +341,7 @@ impl ExtentReader<'_> {
             .await?;
         let header = decode_segment_header(&header_bytes)?;
         validate_source_header(&header, self.source, length)?;
-        Ok((header, self.bytes(offset, count).await?))
+        Ok(header)
     }
 
     /// Load a span of validated extents of a segment whose header is known.

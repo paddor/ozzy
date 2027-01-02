@@ -86,8 +86,9 @@ pub use directory::asynchronous::{
     forget_index_prefix, index_reopened, index_sealed, room_for_log, sealed_indexed,
 };
 pub use directory::asynchronous::{
-    OperationRead, OperationRun, OperationRunLimits, PartitionIndex as JournalPartitionIndex,
-    PartitionRead, PartitionReadLimits, PartitionReadRange, WrittenOperation,
+    OpenOperationRead, OperationRead, OperationRun, OperationRunLimits,
+    PartitionIndex as JournalPartitionIndex, PartitionRead, PartitionReadLimits,
+    PartitionReadRange, WrittenOperation,
 };
 pub use directory::{
     DirectoryError, GROUP_CONFIGURATION_MAX_BYTES, JournalGroupEncoding, OrphanCleanupStep,

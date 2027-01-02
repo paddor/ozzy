@@ -72,6 +72,10 @@ impl Bodies {
         self.by_last.insert((last, number));
     }
 
+    pub(super) fn holds(&self, number: u64) -> bool {
+        self.by_operation.contains_key(&number)
+    }
+
     pub(super) fn get(&self, number: u64) -> Option<(OperationKind, Bytes)> {
         self.by_operation
             .get(&number)

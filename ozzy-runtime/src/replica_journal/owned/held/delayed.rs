@@ -10,6 +10,7 @@ use ozzy_journal_segment::{
     GroupJournal, IndexBuildLimits, JournalIdentityIndex, JournalIndexBoundary, SegmentReference,
 };
 use ozzy_proto::{OwnerEpoch, PartitionIncarnation};
+use std::collections::HashSet;
 
 type Images = CanonicalImages<JournalIdentityIndex>;
 
@@ -40,6 +41,9 @@ pub(in crate::replica_journal::owned) struct ReleaseBounds {
     pub(in crate::replica_journal::owned) bytes: usize,
     /// Operations that the records come from.
     pub(in crate::replica_journal::owned) sources: usize,
+    /// Bytes of these operations to read from storage. The first operation is
+    /// taken anyway.
+    pub(in crate::replica_journal::owned) source_bytes: u64,
 }
 
 /// The one partition of `state` with delay, if it has one.
@@ -208,23 +212,28 @@ impl Delayed {
             .partition(partition)
             .ok_or(JournalError::AppendMismatch)?;
         let mut entries = Vec::new();
-        let mut sources = Vec::<u64>::new();
-        let mut bytes = 0_usize;
+        let mut sources = HashSet::<u64>::new();
+        let (mut bytes, mut source_bytes) = (0_usize, 0_u64);
         let due = held
             .prefix()
             .take_while(|(key, _)| key.millis <= now_millis);
         for (key, pending) in due {
             let total = bytes.saturating_add(pending.bytes as usize);
-            let fresh = !sources.contains(&pending.operation);
             if pending.operation > committed
                 || entries.len() == bounds.records
                 || (total > bounds.bytes && !entries.is_empty())
-                || (fresh && sources.len() == bounds.sources)
             {
                 break;
             }
-            if fresh {
-                sources.push(pending.operation);
+            if !sources.contains(&pending.operation) {
+                let read = source_bytes + held.source_bytes(pending.operation);
+                if sources.len() == bounds.sources
+                    || (read > bounds.source_bytes && !entries.is_empty())
+                {
+                    break;
+                }
+                sources.insert(pending.operation);
+                source_bytes = read;
             }
             bytes = total;
             entries.push((key, *pending));

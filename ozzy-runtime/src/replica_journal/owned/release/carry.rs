@@ -7,9 +7,7 @@
 
 use super::super::held::{Between, boundary};
 use super::super::{JournalError, OwnedJournal};
-use super::{
-    Built, MAX_SOURCES, MemoryWait, ReleaseStep, Sources, Work, batches, held_records, read_sources,
-};
+use super::{Built, MemoryWait, ReleaseStep, Sources, Work, batches, held_records, read_sources};
 use crate::replica_journal::ProposalBuffer;
 use bytes::Bytes;
 use ozzy_core::retention::Carry as Target;
@@ -25,6 +23,9 @@ use ozzy_proto::{
 
 /// Bytes of one carried record's release key.
 const KEY_BYTES: usize = 16;
+
+/// Distinct `Schedule` or `Carry` operations one carry may read.
+const MAX_SOURCES: usize = 64;
 
 /// A carry step's detached work.
 #[derive(Debug)]

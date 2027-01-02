@@ -501,16 +501,17 @@ Only the leader releases, one step at a time.
   since it holds no ingress permit.
 - The next step starts once this `Release` commits. Under load, each step
   takes more records.
-- A step fills at most one proposal arena from at most 64 operations. It
-  waits for shard memory when none is free. That wait is no stalled storage,
-  so the leader keeps its view. It ends when the broker stops or another copy
-  leads.
+- A step fills at most one proposal arena from at most 1024 operations, and
+  reads at most 16 MiB of them from storage.
+- It waits for shard memory when none is free. That wait is no stalled
+  storage, so the leader keeps its view. It ends when the broker stops or
+  another copy leads.
 - Each delay partition keeps up to 4 MiB of held operation bodies in
   memory, so most steps read no storage.
 - Held state also keeps where up to 65536 held operations per partition
   were written. Steps read those there, in the detached job. One read takes
   operations that lie close together, up to 256 KiB, and up to 8 reads run at
-  the same time.
+  the same time. A step reads the header of each segment once.
 - Other operations, as after a restart or a pack, are read through a
   journal index snapshot. Steps reuse it while it covers their operations.
   It pins its segments until the next build or storage cleanup.
