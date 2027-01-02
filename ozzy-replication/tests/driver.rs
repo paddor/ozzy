@@ -124,7 +124,7 @@ fn partitioned_minority_cannot_select_but_healed_quorum_resumes_after_lost_votes
 }
 
 /// The first operation of the log.
-fn operation() -> PreparedOperation {
+pub(crate) fn operation() -> PreparedOperation {
     barrier(1, 10, Digest::ZERO)
 }
 

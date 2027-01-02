@@ -45,6 +45,8 @@
   made some confirmations several times slower on a slow disk. Topics with delays or
   deduplication still take it.
 - A single broker no longer uses a whole CPU while records wait for the disk.
+- Three brokers exchange a fifth fewer messages for a record of a partition that was
+  idle before.
 - One release of a topic with delays takes records that were scheduled at up to 1024
   different times, where it was 64, and reads at most 16 MiB for that. At high rates of
   records with many different delays, three brokers could not keep up before.

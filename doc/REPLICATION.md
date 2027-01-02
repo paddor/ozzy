@@ -297,6 +297,8 @@ and votes per partition.
   its resting partitions fail over as fast as its busy ones.
 - Any other replica control from the peer ends the rest, and so does local
   work: an accepted operation makes the leader and its followers speak again.
+  Its PREPARE is the first thing the leader says; the next heartbeat follows one
+  interval later. A rest that ends for any other reason sends one at once.
 - A voter that leaves its view, its role, or its shard while a peer may still
   trust it changes the epoch of its part. A shard makes such changes at most
   once per beat interval. One that fails changes all its epochs at once. A
