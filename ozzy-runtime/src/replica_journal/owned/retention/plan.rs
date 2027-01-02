@@ -24,25 +24,41 @@ struct Retained {
     trimmed: Option<Offset>,
 }
 
+/// What planning found.
+#[derive(Debug)]
+pub(in crate::replica_journal) enum Planned {
+    /// Nothing limits the partition, and its owner trimmed nothing.
+    Unlimited,
+    /// What may retire, and the floors that must advance first.
+    Plan(PartitionIncarnation, Plan),
+    /// A job reads a segment first, whose records no summary tells yet.
+    Reading,
+}
+
 impl OwnedJournal {
-    /// Read at most `maximum_segments` immutable summaries; cache each exact
-    /// generation once. Selected capacities include unexamined and active space.
-    pub async fn plan_retention(
+    /// Plan with at most the `maximum_segments` oldest segments; the capacities
+    /// include unexamined and active space. Reads no file: a job captured here
+    /// reads a segment without a summary, and a later turn plans with it.
+    pub(in crate::replica_journal) fn plan_retention(
         &mut self,
         ticket: ValidationTicket,
         now_millis: Option<u64>,
         maximum_segments: usize,
-    ) -> Result<Option<(PartitionIncarnation, Plan)>, JournalError> {
+    ) -> Result<Planned, JournalError> {
         self.healthy()?;
         self.validate_image(ticket)?;
         self.observe_held()?;
         let Some(retained) = self.retained_partition()? else {
-            return Ok(None);
+            return Ok(Planned::Unlimited);
         };
-        let _scratch = self.charge_retention()?;
-        let segments = self
-            .retention_segments(ticket, &retained, maximum_segments)
-            .await?;
+        let journal = self.journal.ready()?;
+        if let Some(segment) = self.retention.unsummarized(journal, maximum_segments) {
+            let scratch = self.charge_retention()?;
+            self.retention
+                .summarize(journal, segment, retained.partition, scratch)?;
+            return Ok(Planned::Reading);
+        }
+        let segments = self.retention_segments(ticket, &retained)?;
         let plan = Plan::select(
             &segments,
             retained.policy,
@@ -54,7 +70,7 @@ impl OwnedJournal {
             },
             maximum_segments,
         )?;
-        Ok(Some((retained.partition, plan)))
+        Ok(Planned::Plan(retained.partition, plan))
     }
 
     /// The journal's only partition, when its policy limits retention or
@@ -94,13 +110,12 @@ impl OwnedJournal {
         })
     }
 
-    /// Summaries of every selected segment. Reads at most
-    /// `maximum_segments` sealed summaries not cached yet.
-    async fn retention_segments(
+    /// Every selected segment, as its summary tells it, or else only by what
+    /// the selection does.
+    fn retention_segments(
         &mut self,
         ticket: ValidationTicket,
         retained: &Retained,
-        maximum_segments: usize,
     ) -> Result<Vec<Segment>, JournalError> {
         let journal = self.journal.ready()?;
         let references = journal.manifest().segments.clone();
@@ -113,15 +128,6 @@ impl OwnedJournal {
         let mut segments = Vec::with_capacity(references.len());
         let mut record_end = retained.floor;
         for (index, reference) in references.iter().enumerate() {
-            if reference.sealed.is_some()
-                && index < maximum_segments
-                && !self.retention.sealed.contains_key(&reference.segment_id)
-            {
-                let summary = journal
-                    .retention_segment(reference.segment_id, retained.partition)
-                    .await?;
-                self.retention.sealed.insert(reference.segment_id, summary);
-            }
             let last_operation = references
                 .get(index + 1)
                 .map_or(ticket.accepted().op.0, |next| {

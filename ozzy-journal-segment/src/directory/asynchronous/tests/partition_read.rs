@@ -258,7 +258,7 @@ fn a_rolled_read_index_proves_what_a_retention_scan_finds() {
     assert_eq!(summary.record_end, Offset::new(2));
     assert_eq!(
         summary,
-        drive(&mut controller, journal.retention_segment(1, partition)).unwrap()
+        drive(&mut controller, super::retention::scan::summarize(&journal)).unwrap()
     );
     let position = journal.written_position().unwrap();
     let budget = crate::RetirementBudget {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{RetentionFloors, RetirementBudget};
 
-mod scan;
+pub(super) mod scan;
 
 fn budget() -> RetirementBudget {
     RetirementBudget {

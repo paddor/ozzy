@@ -6,6 +6,7 @@ mod job;
 mod packing;
 mod plan;
 mod retirement;
+mod summary;
 
 use super::{JournalError, OwnedJournal};
 use crate::profiling::{Level, log};
@@ -17,8 +18,10 @@ use ozzy_core::retention::{Plan, Segment};
 use ozzy_journal_segment::{RetirementBudget, RetirementProof};
 use ozzy_proto::{CheckpointId, OperationId, PartitionIncarnation};
 use ozzy_replication::driver::ValidationTicket;
+pub(super) use plan::Planned;
 use retirement::{RetirementDone, RetirementWork};
 use std::{collections::BTreeMap, time::Duration};
+use summary::SummaryWork;
 
 #[derive(Debug, Default)]
 /// The maintenance jobs of a journal and what its last turns found.
@@ -42,6 +45,9 @@ pub(in crate::replica_journal) struct Retention {
     cleaning: Job<CleanupWork, std::convert::Infallible>,
     /// File bytes that cleanup removed since this owner opened.
     pub(in crate::replica_journal) reclaimed: Reclaimed,
+    /// A read of a sealed segment for its summary, beside writes, or why the
+    /// last one failed.
+    summarizing: Job<SummaryWork, JournalError>,
     /// A pack of sparse sealed segments that runs beside writes.
     packing: Job<std::convert::Infallible, ozzy_journal_segment::PackedSegments>,
     /// Manifest generation at which no run was worth packing.
@@ -79,9 +85,10 @@ impl Retention {
     }
 
     /// Whether a retirement or cleanup job is captured, running, or awaits
-    /// installation.
+    /// installation, or a segment is read for its summary.
     pub(in crate::replica_journal) fn busy(&self) -> bool {
-        self.retiring() || self.cleaning()
+        let summarizing = self.summarizing.busy() && !self.summarizing.done();
+        self.retiring() || self.cleaning() || summarizing
     }
 
     /// Whether a cleanup pass is captured or running.
@@ -126,12 +133,13 @@ impl Retention {
         self.attempts
     }
 
-    /// Drop a retirement and a pack that were captured before the journal's
-    /// selection changed. Their files become unselected leftovers.
+    /// Drop a retirement, a summary, and a pack that were captured before the
+    /// journal's selection changed. Their files become unselected leftovers.
     pub(super) fn abandon(&mut self) {
         self.left_checkpoint |= self.retiring.busy();
         self.shortage.take_cleared();
         self.retiring = Job::Idle;
+        self.summarizing = Job::Idle;
         self.packing = Job::Idle;
     }
 
@@ -218,8 +226,8 @@ impl RetentionTurn {
 
 impl OwnedJournal {
     /// Keep a sealed segment's retirement proof and the retention summary it
-    /// gives, so neither planning nor retirement scans the segment. A delayed
-    /// partition with no stored record there is scanned once instead: its
+    /// gives, so neither planning nor retirement scans the segment. One where a
+    /// delayed partition stored no record is read once by a job instead: its
     /// `Schedule` operations carry acceptance times the proof does not hold.
     pub(super) fn keep_retirement_proof(&mut self, proof: RetirementProof) {
         let summary = self.standing.images().and_then(|images| {
@@ -317,9 +325,19 @@ impl OwnedJournal {
         if self.delayed.crowded(next) && self.can_roll()? && self.space.spare.claim() {
             return self.roll_for_retention().await;
         }
-        let planned = match self.plan_retention(ticket, clock.decision(), 1).await {
+        let planned = match self.plan_retention(ticket, clock.decision(), 1) {
             Err(JournalError::AppendCapacity) => return Ok(deferred()),
             result => result?,
+        };
+        let planned = match planned {
+            Planned::Unlimited => None,
+            Planned::Plan(partition, plan) => Some((partition, plan)),
+            Planned::Reading => {
+                return Ok(RetentionTurn {
+                    more_work: true,
+                    ..RetentionTurn::idle(true)
+                });
+            }
         };
         // The leader carries held records forward from a segment a target
         // would retire.

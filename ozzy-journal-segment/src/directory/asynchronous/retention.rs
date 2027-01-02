@@ -18,13 +18,13 @@ pub struct RetirementBudget {
 }
 
 impl Journal {
-    /// Validate one selected sealed generation and summarize its append metadata.
-    /// Scratch retains one decoder-bounded group; physical reads and CPU work yield.
-    pub async fn retention_segment(
+    /// Capture one selected sealed segment for a scan that borrows no journal
+    /// and summarizes what it holds of `partition`. Reads no files.
+    pub fn prepare_segment_summary(
         &self,
         segment_id: u64,
-        partition: ozzy_proto::PartitionIncarnation,
-    ) -> Result<ozzy_core::retention::Segment, DirectoryError> {
+        partition: PartitionIncarnation,
+    ) -> Result<SegmentSummaryScan, DirectoryError> {
         self.healthy()?;
         let reference = self
             .manifest
@@ -32,10 +32,11 @@ impl Journal {
             .iter()
             .find(|reference| reference.segment_id == segment_id && reference.sealed.is_some())
             .ok_or(DirectoryError::SegmentNotSealed(segment_id))?;
-        Ok(self
-            .scan_retention(*reference, Some(partition), None)
-            .await?
-            .segment)
+        Ok(SegmentSummaryScan {
+            scope: self.group_scope(*reference)?,
+            partition,
+            _lease: self.run.pins.protect_prepared_segment(segment_id)?,
+        })
     }
 
     /// Revalidate selected authority before deleting or retiring any artifact.
@@ -181,6 +182,26 @@ impl Journal {
             scanned_segments: prefix.scanned_segments,
             scanned_bytes: prefix.scanned_bytes,
         }))
+    }
+}
+
+/// One sealed segment captured with deletion protection, to summarize it.
+#[derive(Debug)]
+pub struct SegmentSummaryScan {
+    scope: GroupScope,
+    partition: PartitionIncarnation,
+    _lease: PreparedSegmentLease,
+}
+
+impl SegmentSummaryScan {
+    /// Validate the segment and summarize its append metadata. Scratch retains
+    /// one decoder-bounded group; physical reads and CPU work yield.
+    pub async fn run(self) -> Result<ozzy_core::retention::Segment, DirectoryError> {
+        let summary = self
+            .scope
+            .scan_retention(Some(self.partition), None)
+            .await?;
+        Ok(summary.segment)
     }
 }
 

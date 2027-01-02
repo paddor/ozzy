@@ -1,4 +1,4 @@
-use super::super::retention::{limit, limit_bytes, roll, run_retention_jobs};
+use super::super::retention::{limit, limit_bytes, plan_retention, roll, run_retention_jobs};
 use super::*;
 use crate::replica_journal::ValidatedAppend;
 use ozzy_journal::operation::{CanonicalOperation, ReleaseKey};
@@ -434,12 +434,7 @@ fn retention_keeps_a_held_schedule_until_its_release() {
     roll(&mut controller, &mut journal);
     limit_bytes(&mut controller, &mut journal, &mut driver, 65536);
     let plan = |controller: &mut Controller, journal: &mut OwnedJournal, driver: &Driver| {
-        drive(
-            controller,
-            journal.plan_retention(driver.begin_validation().unwrap(), Some(NOW), 2),
-        )
-        .unwrap()
-        .map(|(_, plan)| plan.retire)
+        plan_retention(controller, journal, driver, Some(NOW), 2).map(|(_, plan)| plan.retire)
     };
     assert_eq!(
         plan(&mut controller, &mut journal, &driver),
@@ -470,12 +465,7 @@ fn retention_ages_a_schedule_only_segment_from_its_acceptance_time() {
         },
     );
     let mut plan = |now| {
-        drive(
-            &mut controller,
-            journal.plan_retention(driver.begin_validation().unwrap(), now, 2),
-        )
-        .unwrap()
-        .map(|(_, plan)| plan.retire)
+        plan_retention(&mut controller, &mut journal, &driver, now, 2).map(|(_, plan)| plan.retire)
     };
     // The segment holds no stored record, but retries of its schedule
     // resolve for the retention age.

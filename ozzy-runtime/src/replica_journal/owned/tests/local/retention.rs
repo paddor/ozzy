@@ -1,5 +1,6 @@
 use super::*;
-use crate::replica_journal::DelayLimits;
+use crate::replica_journal::{DelayLimits, owned::retention::Planned};
+use ozzy_core::retention::Plan;
 use ozzy_journal::operation::PartitionPolicy;
 use ozzy_proto::{CheckpointId, ProducerSequence};
 use std::num::NonZeroU64;
@@ -96,6 +97,10 @@ fn append(
 /// Run captured cleanup and retirement work and install it, as the shard does
 /// between writes.
 pub(super) fn run_retention_jobs(controller: &mut Controller, journal: &mut OwnedJournal) {
+    if let Some(work) = journal.retention.take_summary_work() {
+        let done = drive(controller, Box::pin(work.run()));
+        journal.retention.complete_summary(done);
+    }
     if let Some(work) = journal.retention.take_cleanup_work() {
         let done = drive(controller, Box::pin(work.run()));
         journal.complete_cleanup(done);
@@ -106,6 +111,28 @@ pub(super) fn run_retention_jobs(controller: &mut Controller, journal: &mut Owne
         drive(controller, journal.finish_retirement())
             .unwrap()
             .unwrap();
+    }
+}
+
+/// Plan with the `segments` oldest segments, after jobs read those that have no
+/// summary. `None` when nothing limits the partition.
+pub(super) fn plan_retention(
+    controller: &mut Controller,
+    journal: &mut OwnedJournal,
+    driver: &Driver,
+    now_millis: Option<u64>,
+    segments: usize,
+) -> Option<(PartitionIncarnation, Plan)> {
+    loop {
+        let ticket = driver.begin_validation().unwrap();
+        match journal
+            .plan_retention(ticket, now_millis, segments)
+            .unwrap()
+        {
+            Planned::Unlimited => return None,
+            Planned::Plan(partition, plan) => return Some((partition, plan)),
+            Planned::Reading => run_retention_jobs(controller, journal),
+        }
     }
 }
 
@@ -400,11 +427,13 @@ fn an_aged_active_segment_rolls_into_a_spare_allocated_for_it() {
     assert_eq!(allocated, [false, true, false]);
     let selected = journal.journal.readable().unwrap().manifest();
     assert_eq!(selected.segments.len(), 2);
-    let (_, plan) = drive(
+    let (_, plan) = plan_retention(
         &mut controller,
-        journal.plan_retention(driver.begin_validation().unwrap(), Some(u64::MAX / 2), 1),
+        &mut journal,
+        &driver,
+        Some(u64::MAX / 2),
+        1,
     )
-    .unwrap()
     .unwrap();
     assert_eq!(plan.record_floor, Offset::new(2));
     drive(&mut controller, journal.shutdown()).unwrap();
@@ -424,23 +453,10 @@ fn retention_plans_rolled_segments_without_reading_them() {
     append(&mut controller, &mut journal, &mut driver, 12, 2, 1);
     roll(&mut controller, &mut journal);
     limit_bytes(&mut controller, &mut journal, &mut driver, 65536);
-    let mut read = false;
-    let (_, plan) = drive_except(
-        &mut controller,
-        journal.plan_retention(driver.begin_validation().unwrap(), Some(999), 2),
-        None,
-        |operation| {
-            if let Operation::Open { path, .. } = operation
-                && path.components().any(|part| part.as_os_str() == "segments")
-            {
-                read = true;
-            }
-            Effect::Normal
-        },
-    )
-    .unwrap()
-    .unwrap();
-    assert!(!read, "planning read a rolled segment");
+    let ticket = driver.begin_validation().unwrap();
+    let Planned::Plan(_, plan) = journal.plan_retention(ticket, Some(999), 2).unwrap() else {
+        panic!("a rolled segment needs a read");
+    };
     assert_eq!(plan.retire, [1]);
     assert_eq!(plan.record_floor, Offset::new(2));
     drive(&mut controller, journal.shutdown()).unwrap();
@@ -482,13 +498,8 @@ fn retention_confirms_retry_floors_before_checkpoint_retirement_and_identity_res
         )
         .unwrap();
     commit(&mut controller, &mut journal, &mut driver, buffer);
-    let ticket = driver.begin_validation().unwrap();
-    let (partition, plan) = drive(
-        &mut controller,
-        journal.plan_retention(ticket, Some(999), 1),
-    )
-    .unwrap()
-    .unwrap();
+    let (partition, plan) =
+        plan_retention(&mut controller, &mut journal, &driver, Some(999), 1).unwrap();
     assert_eq!(plan.retire, [1]);
     assert_eq!(plan.record_floor, Offset::new(2));
     let buffer = journal

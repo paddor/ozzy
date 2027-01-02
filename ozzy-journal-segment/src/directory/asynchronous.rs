@@ -50,7 +50,9 @@ pub use snapshot::{
 mod spare;
 pub use spare::{SparePreparation, discard_spare};
 mod suffix;
-pub use retention::{RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix};
+pub use retention::{
+    RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix, SegmentSummaryScan,
+};
 pub use suffix::{CanonicalCheckpointImport, CheckpointRecovery, Installer, SuffixRequest};
 pub use unselected::UnselectedFiles;
 #[cfg(test)]

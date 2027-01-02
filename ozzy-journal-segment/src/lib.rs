@@ -81,9 +81,9 @@ pub use directory::asynchronous::{
     Prepared as PreparedJournalWrite, PreparedRoll as PreparedJournalRoll,
     PreparedSync as PreparedJournalSync, RecoveryDirectory, Repair as SealedRepair,
     RetirementBudget, RetirementProof, RetirementScan, ScannedPrefix, SealedSchedules,
-    SegmentCheck, Shortage as RecoveryShortage, SparePreparation, StoreExpansion, SuffixRequest,
-    UnselectedFiles, capture_sealed, discard_spare, expand_store, forget_index_prefix,
-    index_reopened, index_sealed, room_for_log, sealed_indexed,
+    SegmentCheck, SegmentSummaryScan, Shortage as RecoveryShortage, SparePreparation,
+    StoreExpansion, SuffixRequest, UnselectedFiles, capture_sealed, discard_spare, expand_store,
+    forget_index_prefix, index_reopened, index_sealed, room_for_log, sealed_indexed,
 };
 pub use directory::asynchronous::{
     OperationRead, OperationRun, OperationRunLimits, PartitionIndex as JournalPartitionIndex,
