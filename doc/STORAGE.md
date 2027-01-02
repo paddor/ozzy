@@ -880,7 +880,7 @@ A spare the device has no room for (`ENOSPC`, `EDQUOT`) is no fault.
   otherwise far less than its limit. A copy that waits for it keeps its old log
   and its vote, and frees nothing. Only space from elsewhere ends that, or an
   operator who [gives up the old log
-  first](../GETTING_STARTED.md#a-copy-without-room-to-catch-up).
+  first](OPERATIONS.md#a-copy-without-room-to-catch-up).
 - A view change's installation has no intact log to go on with. It may use the
   last space, and lack of it fences the owner.
 - A quarantined copy has its old files until it publishes the recovered log, so

@@ -588,7 +588,7 @@ process-crash tests, not power-loss tests.
 
 1. Create a fresh directory per broker with the same `ozzy` binary,
    `deployment.toml`, and `shared.identity`, plus that broker's
-   `local.identity`. Provision as in [GETTING_STARTED.md](GETTING_STARTED.md).
+   `local.identity`. Provision as in [operations](doc/OPERATIONS.md).
 2. Use topic `orders` with four partitions and bounded retention.
 3. Give the controller `ssh` key login to every host. It starts each broker
    with `taskset`.
