@@ -28,9 +28,15 @@
 - Brokers need less CPU time while another broker is down. They try to link up with it
   ten times a second, where it was a hundred times. A new connection still does so at
   once.
+- Topics with long delays release their records sooner and with less CPU time. The
+  broker reads records that were scheduled together with one read, where it read them
+  one after another once they no longer fit in memory.
 
 ### Fixed
 
+- A partition with a retention limit no longer stops taking records while the broker
+  reads one of its old segments. That happened for each segment of a delayed topic
+  that held no released record yet, and for the oldest segment after a restart.
 - A reader whose checkpoint or filter names partitions that its topic got later no
   longer fails with "invalid topic reader configuration" right after its client
   started, when the first broker it reached does not have them yet. It asks the
