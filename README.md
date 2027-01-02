@@ -4,14 +4,26 @@
 
 # Ozzy
 
-Ozzy is a message streaming system in Rust for durable event logs. Brokers store
-the log, and [OMQ](https://github.com/paddor/omq.rs) carries the messages. Run
-one broker or a three-broker cluster.
+Ozzy is a durable, replicated message streaming system in Rust. Programs write records
+to topics, and any number of readers follow them live or start from an earlier point.
+Run one broker, or three that survive the loss of one.
+[OMQ](https://github.com/paddor/omq.rs) carries the messages.
 
-Requires Linux and Rust 1.93. [Try it](GETTING_STARTED.md#try-it) in three
-commands: a broker, the admin console, and a demo writer and reader. Then
-connect applications with the [Rust SDK](ozzy/README.md) or
-[Python SDK](bindings/python/README.md) or [Java SDK](bindings/java/README.md).
+[Try it](GETTING_STARTED.md#try-it) in three commands: a broker, the admin console,
+and a demo writer and reader. It needs Linux and Rust 1.93. Then connect your programs
+with the [Rust](ozzy/README.md), [Python](bindings/python/README.md), or
+[Java](bindings/java/README.md) SDK, or with the Kafka clients you have, through the
+[Kafka gateway](gateways/kafka/README.md).
+
+## Brokers never look inside
+
+What a record means is between your writers and readers. To a broker it is bytes with an
+ID, a size, and a time.
+
+- Any format works: JSON, Avro, Protobuf, images, or bytes that you encrypted. Brokers
+  do not parse, validate, or change them.
+- Schemas, filters, and transformations belong in your programs, or in services beside
+  the brokers such as a schema registry.
 
 ## Goals
 
@@ -81,7 +93,8 @@ and are not published.
 
 | Document | Covers |
 | --- | --- |
-| [Getting started](GETTING_STARTED.md) | Build, provision, run, containers, recovery |
+| [Getting started](GETTING_STARTED.md) | Try it, connect a program, install |
+| [Operations](doc/OPERATIONS.md) | Provision, run, secure, watch, upgrade, replace, recover |
 | [Rust SDK](ozzy/README.md) | Producing, resume, deduplication, consuming, checkpoints, consumer groups |
 | [Overview](doc/OVERVIEW.md) | Terms, modes, placement, record flow |
 | [Architecture](DESIGN.md) | Component boundaries and reference map |

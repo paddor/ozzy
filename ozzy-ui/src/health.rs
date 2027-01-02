@@ -338,7 +338,7 @@ impl Findings {
             let hint = "read their records out before this broker stops: it will not start again";
             (Severity::Critical, hint)
         } else {
-            let hint = "restart that broker with recover --quarantine; GETTING_STARTED.md says how";
+            let hint = "restart that broker with recover --quarantine; doc/OPERATIONS.md says how";
             (Severity::Warning, hint)
         };
         let what = format!("{name} has damaged segments");
@@ -351,7 +351,7 @@ impl Findings {
             (
                 CheckpointWait::Room,
                 "has no room to catch up",
-                "add space on that broker; GETTING_STARTED.md says how much, and what else helps",
+                "add space on that broker; doc/OPERATIONS.md says how much, and what else helps",
             ),
             (
                 CheckpointWait::Memory,
